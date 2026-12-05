@@ -13,34 +13,59 @@ pub enum PrimeResponse {
     AmIRegistered {
         /// Registration error, omitted when the device is registered.
         #[serde(skip_serializing_if = "Option::is_none")]
-        error: Option<NotRegisteredError>,
+        error: Option<XpErrorPayload>,
     },
     /// Acknowledges an `ApplySettings` message.
     #[serde(rename = "ApplySettingsResponse")]
-    ApplySettings,
+    ApplySettings {
+        /// Error, omitted when the settings were applied.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<XpErrorPayload>,
+    },
     /// Acknowledges a `Preload` message.
     #[serde(rename = "PreloadResponse")]
-    Preload,
+    Preload {
+        /// Error, omitted when the preload was accepted.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<XpErrorPayload>,
+    },
     /// Acknowledges a `Register` message.
     #[serde(rename = "RegisterResponse")]
-    Register,
+    Register {
+        /// Error, omitted when registration succeeded.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<XpErrorPayload>,
+    },
 }
 
-/// The `error` payload of an `AmIRegisteredResponse` for an unregistered device.
+/// Prime's uniform wire error object (the receiver SDK's `XpError` shape).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct NotRegisteredError {
+pub struct XpErrorPayload {
     /// Machine-readable error code.
-    pub code: &'static str,
-    /// Internal error name (mirrors `code`).
-    pub internal_name: &'static str,
+    pub code: String,
+    /// Internal error name (mirrors `code` for receiver-raised errors).
+    pub internal_name: String,
     /// Human-readable description.
     pub message: String,
     /// Whether the error is fatal to the session.
     pub is_fatal: bool,
 }
 
-// -- Cast custom namespace: inbound (sender -> receiver) --------------------
+impl XpErrorPayload {
+    /// Build a non-fatal error payload.
+    #[must_use]
+    pub fn new(code: &str, internal_name: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_owned(),
+            internal_name: internal_name.to_owned(),
+            message: message.into(),
+            is_fatal: false,
+        }
+    }
+}
+
+// -- Cast custom namespace: inbound (sender -> receiver) ---------------------
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type")]
@@ -84,12 +109,19 @@ pub struct ApplySettingsMessage {
     pub settings: Option<serde_json::Value>,
 }
 
+/// A sender-provided playback envelope: the opaque envelope string plus the
+/// correlation id Prime's TAGS service needs to refresh it and the content
+/// classification the sender derived when minting it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreloadEnvelope {
     pub envelope: String,
     #[serde(default)]
     pub correlation_id: Option<String>,
+    /// `VOD`, `LIVE`, or `LINEAR`; selects which PRS pipeline may serve the
+    /// title (`LINEAR` forces the live-linear API).
+    #[serde(default)]
+    pub playback_resource_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -101,7 +133,18 @@ pub struct PreloadMessage {
     pub playback_envelope: Option<PreloadEnvelope>,
 }
 
-// -- API responses ----------------------------------------------------------
+// -- API responses -----------------------------------------------------------
+
+/// A Prime service error object: the `globalError` of a PRS response, one
+/// section's `error`, or an auth/TAGS failure. `code` carries the wire code
+/// callers match on (e.g. `PlaybackEnvelope.WrongApi.UseLiveLinear`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PrimeServiceError {
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AuthRegisterBearerToken {
@@ -137,6 +180,9 @@ pub struct AuthRegisterResponse {
 pub struct TokenValue {
     #[serde(default)]
     pub token: String,
+    /// Seconds until the token expires.
+    #[serde(default)]
+    pub expires_in: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -160,11 +206,17 @@ pub struct RefreshedPlaybackExperience {
     pub correlation_id: Option<String>,
     #[serde(default)]
     pub playback_envelope: Option<String>,
+    /// Seconds until the refreshed envelope expires.
+    #[serde(default)]
+    pub expiry_time: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RefreshedEnvelopeItem {
+    /// TAGS refusal reason when the envelope cannot be refreshed.
+    #[serde(default)]
+    pub refresh_playback_envelope_unavailable_reason: Option<String>,
     #[serde(default)]
     pub playback_experience: Option<RefreshedPlaybackExperience>,
 }
@@ -187,7 +239,6 @@ pub struct PlaybackUrlSetPayload {
 pub struct PlaybackUrlsPayload {
     #[serde(default)]
     pub default_url_set_id: Option<String>,
-    #[serde(default)]
     pub url_sets: Vec<PlaybackUrlSetPayload>,
 }
 
@@ -199,7 +250,10 @@ pub struct VodPlaybackUrlsResult {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VodPlaybackUrlsSection {
+    #[serde(default)]
+    pub error: Option<PrimeServiceError>,
     #[serde(default)]
     pub result: Option<VodPlaybackUrlsResult>,
 }
@@ -214,6 +268,8 @@ pub struct SessionizationPayload {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VodPlaybackResourcesResponse {
+    #[serde(default)]
+    pub global_error: Option<PrimeServiceError>,
     #[serde(default)]
     pub sessionization: Option<SessionizationPayload>,
     #[serde(default)]
@@ -245,12 +301,15 @@ pub struct LivePlaybackUrlSetPayload {
 pub struct LivePlaybackUrlsResult {
     #[serde(default)]
     pub default_url_set_id: Option<String>,
-    #[serde(default)]
     pub url_sets: Vec<LivePlaybackUrlSetPayload>,
 }
 
+/// One URLs section of a live or live-linear PRS response.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LivePlaybackUrlsSection {
+    #[serde(default)]
+    pub error: Option<PrimeServiceError>,
     #[serde(default)]
     pub result: Option<LivePlaybackUrlsResult>,
 }
@@ -259,9 +318,22 @@ pub struct LivePlaybackUrlsSection {
 #[serde(rename_all = "camelCase")]
 pub struct LivePlaybackResourcesResponse {
     #[serde(default)]
+    pub global_error: Option<PrimeServiceError>,
+    #[serde(default)]
     pub sessionization: Option<SessionizationPayload>,
     #[serde(default)]
     pub live_playback_urls: Option<LivePlaybackUrlsSection>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveLinearPlaybackResourcesResponse {
+    #[serde(default)]
+    pub global_error: Option<PrimeServiceError>,
+    #[serde(default)]
+    pub sessionization: Option<SessionizationPayload>,
+    #[serde(default)]
+    pub live_linear_playback_urls: Option<LivePlaybackUrlsSection>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
