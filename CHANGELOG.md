@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.2](https://github.com/emilsvennesson/vibecast/compare/v0.2.1...v0.2.2) (2026-12-05)
+
+
+### Features
+
+* **android:** always-on receiver with log dashboard ([#132](https://github.com/emilsvennesson/vibecast/issues/132)) ([a647eb8](https://github.com/emilsvennesson/vibecast/commit/a647eb8f3c2dc59f98debe9d457f77f134557aa0))
+* **ffi:** add log sink callback ([#131](https://github.com/emilsvennesson/vibecast/issues/131)) ([88b8a5c](https://github.com/emilsvennesson/vibecast/commit/88b8a5cc85fdbd4e5766c59ae1705ae2bb876c4f))
+
+
+### Bug Fixes
+
+* **platform:** wait out concurrent installation-id publication on read ([#134](https://github.com/emilsvennesson/vibecast/issues/134)) ([6eb242f](https://github.com/emilsvennesson/vibecast/commit/6eb242fa7f324839c0f2d653c12aa7329f3f750e))
+
 ## [0.2.1](https://github.com/emilsvennesson/vibecast/compare/v0.2.0...v0.2.1) (2026-12-05)
 
 
