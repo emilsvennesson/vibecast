@@ -319,6 +319,10 @@ pub async fn run(
 fn load_or_create_installation_id(data_dir: &Path) -> Result<uuid::Uuid, PlatformError> {
     let path = data_dir.join(INSTALLATION_ID_FILE);
     match std::fs::read_to_string(&path) {
+        // The creator that wins the `create_new` race makes the file visible
+        // before its UUID write lands: an empty file is mid-creation, not
+        // corrupt. Wait out that window exactly like an AlreadyExists loser.
+        Ok(value) if value.trim().is_empty() => read_concurrently_created_installation_id(&path),
         Ok(value) => parse_installation_id(&path, &value),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_installation_id(&path),
         Err(source) => Err(PlatformError::StateRead { path, source }),
@@ -821,6 +825,28 @@ mod tests {
 
         assert_eq!(ids[0], ids[1]);
         assert_eq!(ids[0], load_or_create_installation_id(&data_dir).unwrap());
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn empty_in_progress_installation_id_waits_for_the_write() {
+        let data_dir = temp_data_dir("installation-id-in-progress");
+        let path = data_dir.join(INSTALLATION_ID_FILE);
+        // Reproduce the winning creator's publication window: the file exists,
+        // but its UUID write has not landed yet.
+        std::fs::write(&path, b"").unwrap();
+        let id = uuid::Uuid::new_v4();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            std::fs::write(&path, id.to_string()).unwrap();
+            id
+        });
+        // The reader must not treat the mid-write empty file as corrupt.
+        assert_eq!(
+            load_or_create_installation_id(&data_dir).unwrap(),
+            writer.join().unwrap()
+        );
+
         std::fs::remove_dir_all(data_dir).unwrap();
     }
 
