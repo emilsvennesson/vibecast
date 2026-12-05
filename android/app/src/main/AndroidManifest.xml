@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Always-on: start the receiver service at boot and after app updates. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!--
       When targeting API 37+ (Android 17), add and request at runtime:
       <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
@@ -54,6 +56,18 @@
             android:name=".CastReceiverService"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+
+        <!-- Always-on: system broadcasts only (exported=false still receives
+             them), re-launching the receiver after boot / app updates. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>

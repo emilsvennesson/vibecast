@@ -49,15 +49,24 @@ adb shell rm /data/local/tmp/certs.json
 
 ## Run
 
-Open vibecast on the TV and press **Start receiver**, or:
+vibecast is always on. The receiver service starts when the TV boots, after
+app updates, and whenever the app is opened — there is nothing to press. If
+startup fails (e.g. certificates are not provisioned yet), the service stays
+up, shows the error, and retries with backoff; pushing `certs.json` via adb
+heals it within ~30s without reopening the app.
+
+Open the app for the receiver dashboard: where players connect, and a tail
+of the receiver log. "Off" is force-stopping the app (Settings → Apps, or
+`adb shell am force-stop com.vibecast.receiver`) or uninstalling it — Android
+intentionally keeps a force-stopped app down until it is opened again.
 
 ```sh
-adb shell am start -n com.vibecast.receiver/.MainActivity
+adb shell am start -n com.vibecast.receiver/.MainActivity   # opens the dashboard
+adb logcat -s vibecast                                      # Rust + Kotlin receiver logs
 ```
+
+The dashboard mirrors the same Rust log stream (plus a few Kotlin-side
+service events such as NSD registrations and retry notices).
 
 Then point a player at `<tv-ip>:8010`. Once it connects, it appears as a Cast
-device on the network. Logs:
-
-```sh
-adb logcat -s vibecast
-```
+device on the network.
