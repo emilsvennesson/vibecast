@@ -14,6 +14,14 @@ ignore = [
     # build-time advisory for substantially more parser code. Revisit if xot
     # drops genawaiter or a maintained generator crate replaces it.
     "RUSTSEC-2024-0370",
+    # basic-toml (unmaintained; NOT a vulnerability) is pulled in only at
+    # BUILD TIME as a transitive dep of uniffi_bindgen (uniffi-bindgen ->
+    # uniffi_bindgen -> askama -> askama_derive -> basic-toml). It is never
+    # linked into the shipped receiver binary, and upstream is archived with
+    # no fix release possible. UniFFI 0.32 is our pinned bindgen version; the
+    # alternative (`toml`) is chosen by uniffi upstream, not by us. Revisit
+    # when the workspace moves to a UniFFI release that drops askama.
+    "RUSTSEC-2026-0374",
 ]
 
 [bans]
