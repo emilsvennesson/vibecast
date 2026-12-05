@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.1](https://github.com/emilsvennesson/vibecast/compare/v0.2.0...v0.2.1) (2026-12-05)
+
+
+### Features
+
+* **kodi:** selectable player settings and HDMI HDCP reporting ([#127](https://github.com/emilsvennesson/vibecast/issues/127)) ([91176bf](https://github.com/emilsvennesson/vibecast/commit/91176bf57703a4facd116dbe3eb4d140dd29f6e3))
+
+
+### Bug Fixes
+
+* **primevideo:** update to Amazon's current receiver protocol ([#126](https://github.com/emilsvennesson/vibecast/issues/126)) ([f17f0f1](https://github.com/emilsvennesson/vibecast/commit/f17f0f17afdbf2a5728940f16932c7ae428cc997))
+* **release:** enable force-tag-creation for draft releases ([#106](https://github.com/emilsvennesson/vibecast/issues/106)) ([4cde20b](https://github.com/emilsvennesson/vibecast/commit/4cde20b3f49b296debec8cb9a2badb51c7bae940))
+
 ## [0.2.0](https://github.com/emilsvennesson/vibecast/compare/v0.1.0...v0.2.0) (2026-09-27)
 
 
