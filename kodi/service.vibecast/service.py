@@ -81,6 +81,69 @@ def _setting_bool(addon: xbmcaddon.Addon, key: str, default: bool) -> bool:
     return default
 
 
+def _resolve_hdcp_level(value: str, platform: str) -> str | None:
+    """Map the hdcp_level setting to the wire vocabulary (`1.4`/`2.2`) or
+    `None` when HDCP is not reported. Kodi cannot read the negotiated HDMI
+    link, so `auto` assumes the platform's typical link: Android TV devices
+    (Shield, CCwGTV) negotiate HDCP 2.2 on essentially every modern TV, and
+    other platforms default to the safer 1.4."""
+    if value in ("", "auto"):
+        return "2.2" if platform == "android" else "1.4"
+    if value in ("none", "off", "disabled", "0"):
+        return None
+    normalized = value.strip().lower().removeprefix("v")
+    if normalized in ("1", "1.4"):
+        return "1.4"
+    if normalized in ("2", "2.2", "2_2"):
+        return "2.2"
+    log(f"unknown hdcp_level {value!r}; reporting no HDCP", xbmc.LOGWARNING)
+    return None
+
+
+#: Resolution presets offered by the max_resolution setting.
+RESOLUTIONS: dict[str, tuple[int, int]] = {
+    "720p": (1280, 720),
+    "1080p": (1920, 1080),
+    "2160p": (3840, 2160),
+}
+
+
+def _resolve_max_resolution(
+    value: str, detected_width: int, detected_height: int
+) -> tuple[int, int]:
+    """Map the max_resolution setting to output dimensions; anything other
+    than a known preset (including `auto`) follows Kodi's detected screen."""
+    preset = RESOLUTIONS.get(value.strip().lower())
+    return preset if preset else (detected_width, detected_height)
+
+
+def _enabled_codecs(
+    addon: xbmcaddon.Addon, entries: tuple[tuple[str, str, bool], ...]
+) -> list[str]:
+    """Collect the codec tokens whose toggle is enabled; if everything is
+    switched off, fall back to the first (safest) codec."""
+    codecs = [
+        token for token, setting_id, default in entries
+        if _setting_bool(addon, setting_id, default)
+    ]
+    return codecs or [entries[0][0]]
+
+
+VIDEO_CODEC_SETTINGS: tuple[tuple[str, str, bool], ...] = (
+    ("h264", "video_h264", True),
+    ("hevc", "video_hevc", True),
+    ("vp9", "video_vp9", False),
+    ("av1", "video_av1", False),
+)
+
+AUDIO_CODEC_SETTINGS: tuple[tuple[str, str, bool], ...] = (
+    ("aac", "audio_aac", True),
+    ("ac3", "audio_ac3", True),
+    ("eac3", "audio_eac3", True),
+    ("opus", "audio_opus", False),
+)
+
+
 def _parse_float(value: str, default: float, *, minimum: float) -> float:
     try:
         parsed = float(value)
@@ -108,10 +171,6 @@ def _parse_int(value: str, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
-
-
-def _parse_csv(value: str) -> list[str]:
-    return [item.strip() for item in value.split(",") if item.strip()]
 
 
 def _detect_platform() -> str:
@@ -178,6 +237,7 @@ class ServiceConfig:
     audio_codecs: list[str]
     hdr_enabled: bool
     widevine_level: str
+    hdcp_level: str | None
 
     @classmethod
     def from_addon(cls, addon: xbmcaddon.Addon) -> ServiceConfig:
@@ -207,15 +267,19 @@ class ServiceConfig:
         platform = _setting_string(addon, "platform", "auto")
         if platform in ("", "auto"):
             platform = _detect_platform()
-        max_width = _parse_int(_setting_string(addon, "max_width", "0"), 0) or detected_width
-        max_height = _parse_int(_setting_string(addon, "max_height", "0"), 0) or detected_height
-        video_codecs = _parse_csv(_setting_string(addon, "video_codecs", "h264,hevc"))
-        audio_codecs = _parse_csv(
-            _setting_string(addon, "audio_codecs", "aac,ac3,eac3")
+        max_width, max_height = _resolve_max_resolution(
+            _setting_string(addon, "max_resolution", "auto"),
+            detected_width,
+            detected_height,
         )
+        video_codecs = _enabled_codecs(addon, VIDEO_CODEC_SETTINGS)
+        audio_codecs = _enabled_codecs(addon, AUDIO_CODEC_SETTINGS)
         widevine_level = _setting_string(addon, "widevine_level", "auto")
         if widevine_level in ("", "auto"):
             widevine_level = "L1" if platform == "android" else "L3"
+        hdcp_level = _resolve_hdcp_level(
+            _setting_string(addon, "hdcp_level", "auto"), platform
+        )
 
         return cls(
             host=host,
@@ -239,6 +303,7 @@ class ServiceConfig:
             audio_codecs=audio_codecs or ["aac"],
             hdr_enabled=_setting_bool(addon, "hdr", False),
             widevine_level=widevine_level,
+            hdcp_level=hdcp_level,
         )
 
     @property
@@ -420,25 +485,28 @@ class VibecastService:
 
     def _build_register_frame(self) -> dict[str, Any]:
         cfg = self._config
+        capabilities: dict[str, Any] = {
+            "platform": cfg.platform,
+            "drm": [
+                {
+                    "system": "com.widevine.alpha",
+                    "securityLevel": cfg.widevine_level,
+                },
+                {"system": "org.w3.clearkey"},
+            ],
+            "videoCodecs": cfg.video_codecs,
+            "audioCodecs": cfg.audio_codecs,
+            "maxResolution": {"width": cfg.max_width, "height": cfg.max_height},
+            "hdrFormats": ["hdr10"] if cfg.hdr_enabled else [],
+            "frameRates": [24, 25, 30, 50, 60],
+            "subtitleFormats": ["ttml", "vtt"],
+        }
+        if cfg.hdcp_level:
+            capabilities["hdcpLevel"] = cfg.hdcp_level
         return registration_message(
             self._player_id,
             cfg.player_name or "Kodi",
-            {
-                "platform": cfg.platform,
-                "drm": [
-                    {
-                        "system": "com.widevine.alpha",
-                        "securityLevel": cfg.widevine_level,
-                    },
-                    {"system": "org.w3.clearkey"},
-                ],
-                "videoCodecs": cfg.video_codecs,
-                "audioCodecs": cfg.audio_codecs,
-                "maxResolution": {"width": cfg.max_width, "height": cfg.max_height},
-                "hdrFormats": ["hdr10"] if cfg.hdr_enabled else [],
-                "frameRates": [24, 25, 30, 50, 60],
-                "subtitleFormats": ["ttml", "vtt"],
-            },
+            capabilities,
         )
 
     def _on_ws_open(self, ws: websocket.WebSocketApp) -> None:

@@ -100,7 +100,7 @@ msgid "HDR supported"
 msgstr ""
 
 msgctxt "#30027"
-msgid "Widevine security level (auto, L1, L2, L3)"
+msgid "Widevine security level"
 msgstr ""
 
 msgctxt "#30028"
@@ -133,4 +133,113 @@ msgstr ""
 
 msgctxt "#30037"
 msgid "No app settings are available for this player."
+msgstr ""
+
+
+msgctxt "#30061"
+msgid "Auto (detected)"
+msgstr ""
+
+msgctxt "#30062"
+msgid "Android"
+msgstr ""
+
+msgctxt "#30063"
+msgid "Windows"
+msgstr ""
+
+msgctxt "#30064"
+msgid "macOS"
+msgstr ""
+
+msgctxt "#30065"
+msgid "iOS"
+msgstr ""
+
+msgctxt "#30066"
+msgid "Linux"
+msgstr ""
+
+msgctxt "#30067"
+msgid "Maximum resolution"
+msgstr ""
+
+msgctxt "#30068"
+msgid "720p"
+msgstr ""
+
+msgctxt "#30069"
+msgid "1080p"
+msgstr ""
+
+msgctxt "#30070"
+msgid "2160p (4K)"
+msgstr ""
+
+msgctxt "#30071"
+msgid "Video codecs"
+msgstr ""
+
+msgctxt "#30072"
+msgid "H.264"
+msgstr ""
+
+msgctxt "#30073"
+msgid "HEVC / H.265"
+msgstr ""
+
+msgctxt "#30074"
+msgid "VP9"
+msgstr ""
+
+msgctxt "#30075"
+msgid "AV1"
+msgstr ""
+
+msgctxt "#30076"
+msgid "Audio codecs"
+msgstr ""
+
+msgctxt "#30077"
+msgid "AAC"
+msgstr ""
+
+msgctxt "#30078"
+msgid "Dolby Digital (AC-3)"
+msgstr ""
+
+msgctxt "#30079"
+msgid "Dolby Digital Plus (EAC-3)"
+msgstr ""
+
+msgctxt "#30080"
+msgid "Opus"
+msgstr ""
+
+msgctxt "#30081"
+msgid "L1 (hardware)"
+msgstr ""
+
+msgctxt "#30082"
+msgid "L2"
+msgstr ""
+
+msgctxt "#30083"
+msgid "L3 (software)"
+msgstr ""
+
+msgctxt "#30084"
+msgid "HDCP 1.4"
+msgstr ""
+
+msgctxt "#30085"
+msgid "HDCP 2.2"
+msgstr ""
+
+msgctxt "#30086"
+msgid "None"
+msgstr ""
+
+msgctxt "#30087"
+msgid "HDMI HDCP level"
 msgstr ""
