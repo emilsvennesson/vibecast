@@ -17,6 +17,8 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import uniffi.vibecast_ffi.LogLevel
+import uniffi.vibecast_ffi.LogSink
 import uniffi.vibecast_ffi.PlayerStartedInfo
 import uniffi.vibecast_ffi.ReceiverHandle
 import uniffi.vibecast_ffi.ReceiverObserver
@@ -30,16 +32,24 @@ import java.util.concurrent.Executors
 /**
  * `connectedDevice` foreground service hosting the vibecast server.
  *
+ * Always-on by design: the service is started at boot, after app updates
+ * ([BootReceiver]), and whenever the app is opened, and it restarts itself
+ * with backoff if startup fails (e.g. certificates are not provisioned yet).
+ * "Off" is force-stopping the app or uninstalling it.
+ *
  * It owns the blocking [ReceiverHandle] lifecycle (driven off the main thread),
  * a [WifiManager.WifiLock] to keep the radio awake while serving, and — as the
- * [ReceiverObserver] — one `NsdManager` service registration **per player** that
- * registers over the bridge (re-registered on certificate rotation, torn down
- * when the player disconnects). The Rust core advertises nothing itself
- * (`advertise_mdns = false`); discovery is entirely this layer's job.
+ * [ReceiverObserver] — one `NsdManager` service registration **per player**
+ * that registers over the bridge (re-registered on certificate rotation, torn
+ * down when the player disconnects). The Rust core advertises nothing itself
+ * (`advertise_mdns = false`); discovery is entirely this layer's job. As the
+ * [LogSink] it also mirrors the Rust log stream into [ReceiverLog] for the
+ * dashboard.
  */
 class CastReceiverService :
     Service(),
-    ReceiverObserver {
+    ReceiverObserver,
+    LogSink {
     private val worker = Executors.newSingleThreadExecutor()
 
     // NsdManager dispatches its RegistrationListener via a Handler, so all NSD
@@ -56,6 +66,24 @@ class CastReceiverService :
 
     @Volatile
     private var wifiLock: WifiManager.WifiLock? = null
+
+    // Set (on main) once the service is being destroyed; read anywhere so the
+    // worker and late main-handler posts stop touching a torn-down service —
+    // no new handle, no notification updates, no NSD re-registrations.
+    @Volatile
+    private var destroyed = false
+
+    // Where players connect, shown on the dashboard; set once the bridge serves.
+    @Volatile
+    private var connectionHint: String = ""
+
+    // Player names for the notification; refreshed on the main looper, read anywhere.
+    @Volatile
+    private var playerNames: List<String> = emptyList()
+
+    // Start-retry backoff. Touched only on the worker thread (startReceiver).
+    private var retryCount = 0
+    private var pendingRetry: Runnable? = null
 
     // Per-player NSD registrations, keyed by player id. Touched only on the main
     // looper (registerPlayer / unregisterPlayer are always posted there).
@@ -85,26 +113,30 @@ class CastReceiverService :
         flags: Int,
         startId: Int,
     ): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        startForegroundNotification()
+        // Reflect the current state (a re-open of the app must not reset the
+        // live notification to "starting"); a fresh process defaults to that.
+        startForegroundNotification(notificationText(ReceiverState.current))
         acquireWifiLock()
         worker.execute { startReceiver() }
         return START_STICKY
     }
 
     private fun startReceiver() {
-        if (handle != null) return
+        if (handle != null || destroyed) {
+            cancelRetry()
+            return
+        }
         val certs = Provisioning.certsPath(this)
         if (certs == null) {
-            ReceiverState.update("Error", "certs.json not provisioned in ${filesDir.absolutePath}")
-            Log.e(TAG, "certs.json missing; provision via adb (see Provisioning.kt)")
-            stopSelf()
+            scheduleRetry(
+                CERT_RETRY_MS,
+                ReceiverLifecycle.ERROR,
+                "certs.json not provisioned; push it via adb (see README)",
+            )
             return
         }
         val settings = Settings(this)
+        val lanIp = localIpAddress()
         val config =
             ServerConfig(
                 dataDir = filesDir.absolutePath,
@@ -115,24 +147,34 @@ class CastReceiverService :
                 // Report this device's LAN address (bindHost is the wildcard, so
                 // the Rust routing heuristic can't be trusted on a multi-interface
                 // phone); null falls back to that heuristic.
-                localIp = localIpAddress(),
+                localIp = lanIp,
             )
-        ReceiverState.update("Starting…")
+        ReceiverState.update(
+            ReceiverStatus(ReceiverLifecycle.STARTING, players = playerNames),
+        )
+        ReceiverLog.append("starting receiver (player bridge port ${settings.playerPort})")
         val newHandle = ReceiverHandle()
         handle = newHandle
+        newHandle.setLogSink(this)
         try {
             newHandle.start(config, this)
             // start() is blocking; returning without error means the bridge is
             // listening. No Cast device exists until a player registers.
+            retryCount = 0
+            cancelRetry()
+            val host = lanIp ?: "this tv"
+            connectionHint = "$host:${settings.playerPort}"
             mainHandler.post { refreshRunningState() }
         } catch (error: Exception) {
             // Clear the handle so the `handle != null` guard above doesn't wedge
             // a later retry; the failed handle never started, so nothing to stop.
             handle = null
+            newHandle.setLogSink(null)
             newHandle.close()
-            ReceiverState.update("Error", error.message ?: error.toString())
+            val reason = error.message ?: error.toString()
             Log.e(TAG, "receiver start failed", error)
-            stopSelf()
+            val delay = nextBackoff()
+            scheduleRetry(delay, ReceiverLifecycle.ERROR, "start failed ($reason)")
         }
     }
 
@@ -165,21 +207,89 @@ class CastReceiverService :
         Log.i(TAG, "player stopped: $playerId")
     }
 
-    /** Reflect the running server + current player count in the UI. */
+    /** Reflect the running server + current player count in the state. */
     private fun refreshRunningState() {
-        val detail =
-            if (registrations.isEmpty()) {
-                "Waiting for players…"
-            } else {
-                val names = registrations.values.joinToString(", ") { it.advertisement.name }
-                "${registrations.size} player(s): $names"
-            }
-        ReceiverState.update("Running", detail)
+        if (destroyed) return
+        playerNames = registrations.values.map { it.advertisement.name }
+        updateStatus(ReceiverLifecycle.RUNNING)
     }
 
     override fun onError(message: String) {
-        ReceiverState.update("Error", message)
+        ReceiverLog.append("receiver error: $message")
+        updateStatus(ReceiverLifecycle.ERROR, message)
         Log.e(TAG, "receiver error: $message")
+    }
+
+    // --- LogSink: invoked from the Rust fan-out dispatcher thread ---
+
+    override fun onLog(
+        level: LogLevel,
+        message: String,
+    ) {
+        // The formatted line already carries its level; keep it verbatim.
+        ReceiverLog.append(message)
+    }
+
+    // --- Status plumbing ---
+
+    private fun updateStatus(
+        lifecycle: ReceiverLifecycle,
+        detail: String = "",
+    ) {
+        val status = ReceiverStatus(lifecycle, detail, playerNames, connectionHint)
+        ReceiverState.update(status)
+        if (!destroyed) {
+            startForegroundNotification(notificationText(status))
+        }
+    }
+
+    private fun notificationText(status: ReceiverStatus): String =
+        when (status.lifecycle) {
+            ReceiverLifecycle.RUNNING ->
+                if (status.players.isEmpty()) {
+                    getString(R.string.notification_running)
+                } else {
+                    resources.getQuantityString(
+                        R.plurals.notification_running_players,
+                        status.players.size,
+                        status.players.size,
+                    )
+                }
+            // STOPPED is transient here: a fresh service is starting next.
+            ReceiverLifecycle.STARTING, ReceiverLifecycle.STOPPED ->
+                getString(R.string.notification_starting)
+            ReceiverLifecycle.ERROR -> getString(R.string.notification_error)
+        }
+
+    // --- Start-retry backoff (worker thread only) ---
+
+    private fun scheduleRetry(
+        delayMs: Long,
+        lifecycle: ReceiverLifecycle,
+        detail: String,
+    ) {
+        updateStatus(lifecycle, detail)
+        ReceiverLog.append("$detail; retrying in ${delayMs / 1000}s")
+        cancelRetry()
+        val retry =
+            Runnable {
+                if (!destroyed) {
+                    worker.execute { startReceiver() }
+                }
+            }
+        pendingRetry = retry
+        mainHandler.postDelayed(retry, delayMs)
+    }
+
+    private fun cancelRetry() {
+        pendingRetry?.let { mainHandler.removeCallbacks(it) }
+        pendingRetry = null
+    }
+
+    private fun nextBackoff(): Long {
+        val delay = RETRY_BASE_MS shl retryCount.coerceAtMost(4)
+        retryCount += 1
+        return delay.coerceAtMost(RETRY_MAX_MS)
     }
 
     // --- NsdManager registration (one service per player) ---
@@ -202,6 +312,7 @@ class CastReceiverService :
             object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(info: NsdServiceInfo) {
                     // NsdManager may append " (2)" on a name clash; log the final name.
+                    ReceiverLog.append("NSD registered as ${info.serviceName}")
                     Log.i(TAG, "NSD registered as ${info.serviceName}")
                 }
 
@@ -210,7 +321,13 @@ class CastReceiverService :
                     errorCode: Int,
                 ) {
                     Log.e(TAG, "NSD registration failed: $errorCode")
-                    ReceiverState.update(ReceiverState.status, "NSD registration failed ($errorCode)")
+                    // Nothing is advertised for this player; stop counting it.
+                    registrations.remove(playerId)
+                    ReceiverLog.append("NSD registration failed ($errorCode)")
+                    updateStatus(
+                        ReceiverLifecycle.ERROR,
+                        "NSD registration failed ($errorCode)",
+                    )
                 }
 
                 override fun onServiceUnregistered(info: NsdServiceInfo) {
@@ -286,33 +403,28 @@ class CastReceiverService :
             .createNotificationChannel(channel)
     }
 
-    private fun startForegroundNotification() {
+    private fun startForegroundNotification(text: String) {
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification(text),
+            foregroundServiceType(),
+        )
+    }
+
+    private fun buildNotification(text: String) =
+        NotificationCompat
+            .Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentIntent(contentIntent())
+            .setOngoing(true)
+            .build()
+
+    private fun contentIntent(): PendingIntent {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        val stopIntent =
-            PendingIntent.getService(
-                this,
-                0,
-                Intent(this, CastReceiverService::class.java).setAction(ACTION_STOP),
-                flags,
-            )
-        val contentIntent =
-            PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java),
-                flags,
-            )
-        val notification =
-            NotificationCompat
-                .Builder(this, CHANNEL_ID)
-                .setContentTitle(getString(R.string.app_name))
-                .setContentText(getString(R.string.notification_running))
-                .setSmallIcon(R.drawable.ic_launcher)
-                .setContentIntent(contentIntent)
-                .addAction(0, getString(R.string.action_stop), stopIntent)
-                .setOngoing(true)
-                .build()
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundServiceType())
+        return PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
     }
 
     private fun foregroundServiceType(): Int =
@@ -323,10 +435,14 @@ class CastReceiverService :
         }
 
     override fun onDestroy() {
-        // Cancel any queued (re-)registration before tearing down NSD.
+        // Stop the worker and any late main-handler posts from touching a
+        // torn-down service (new handles, notification updates, retries).
+        destroyed = true
         mainHandler.removeCallbacksAndMessages(null)
         registrations.keys.toList().forEach { unregisterPlayer(it) }
-        ReceiverState.update("Stopped")
+        ReceiverState.update(
+            ReceiverStatus(ReceiverLifecycle.STOPPED, players = emptyList()),
+        )
         val stopping = handle
         handle = null
         val lock = wifiLock
@@ -337,11 +453,18 @@ class CastReceiverService :
             } catch (error: Exception) {
                 Log.e(TAG, "receiver stop failed", error)
             }
+            stopping?.setLogSink(null)
             stopping?.close()
             // Release the Wi-Fi lock only after shutdown completes, so the radio
             // stays up for the receiver's cooperative teardown (clean TCP close,
-            // app on_stop / DRM-release traffic).
+            // app on_stop / DRM-release traffic). The stop task is the last word
+            // on the worker: a final removal in case a racing status update
+            // re-issued the notification after the main-thread teardown below.
             lock?.let { if (it.isHeld) it.release() }
+            ServiceCompat.stopForeground(
+                this@CastReceiverService,
+                ServiceCompat.STOP_FOREGROUND_REMOVE,
+            )
         }
         worker.shutdown()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -353,16 +476,16 @@ class CastReceiverService :
         private const val CHANNEL_ID = "vibecast_receiver"
         private const val NOTIFICATION_ID = 1
         private const val SERVICE_TYPE = "_googlecast._tcp"
-        const val ACTION_STOP = "com.vibecast.receiver.STOP"
+
+        // Waiting for certificates pushed via adb: poll slowly.
+        private const val CERT_RETRY_MS = 30_000L
+
+        // Other start failures (e.g. port in use): 5s, 10s, 20s, 40s, then 60s.
+        private const val RETRY_BASE_MS = 5_000L
+        private const val RETRY_MAX_MS = 60_000L
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, CastReceiverService::class.java))
-        }
-
-        fun stop(context: Context) {
-            context.startService(
-                Intent(context, CastReceiverService::class.java).setAction(ACTION_STOP),
-            )
         }
     }
 }

@@ -3,7 +3,6 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:gravity="center"
     android:padding="48dp">
 
     <TextView
@@ -13,35 +12,41 @@
         android:text="@string/title"
         android:textColor="@android:color/white"
         android:textSize="28sp"
-        android:paddingBottom="24dp" />
+        android:paddingBottom="16dp" />
 
     <TextView
-        android:id="@+id/status"
+        android:id="@+id/connection"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:textColor="@android:color/white"
-        android:textSize="20sp" />
-
-    <TextView
-        android:id="@+id/detail"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:textColor="@android:color/darker_gray"
+        android:textColor="@color/text_dim"
         android:textSize="16sp"
         android:paddingBottom="24dp" />
 
-    <Button
-        android:id="@+id/start_button"
+    <TextView
+        android:id="@+id/log_title"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="@string/start_button"
-        android:focusable="true" />
+        android:text="@string/log_title"
+        android:textColor="@color/text_dim"
+        android:textSize="14sp"
+        android:paddingBottom="8dp" />
 
-    <Button
-        android:id="@+id/stop_button"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/stop_button"
-        android:focusable="true" />
+    <ScrollView
+        android:id="@+id/log_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true"
+        android:focusable="true">
+
+        <TextView
+            android:id="@+id/log"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:textColor="@color/text_log"
+            android:textSize="14sp" />
+
+    </ScrollView>
 
 </LinearLayout>

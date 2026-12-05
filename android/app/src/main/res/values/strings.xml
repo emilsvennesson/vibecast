@@ -2,10 +2,14 @@
 <resources>
     <string name="app_name">vibecast</string>
     <string name="channel_name">Receiver</string>
-    <string name="notification_running">Cast receiver is running</string>
-    <string name="action_stop">Stop</string>
-    <string name="status_format">Status: %1$s</string>
-    <string name="start_button">Start receiver</string>
-    <string name="stop_button">Stop receiver</string>
     <string name="title">vibecast receiver</string>
+    <string name="connection_format">players connect to %1$s</string>
+    <string name="log_title">receiver log</string>
+    <string name="notification_starting">Cast receiver is starting</string>
+    <string name="notification_running">Cast receiver is running</string>
+    <plurals name="notification_running_players">
+        <item quantity="one">Cast receiver is running · %1$d player</item>
+        <item quantity="other">Cast receiver is running · %1$d players</item>
+    </plurals>
+    <string name="notification_error">Cast receiver error; retrying</string>
 </resources>
