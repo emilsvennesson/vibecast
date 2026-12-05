@@ -4,8 +4,9 @@
 //! cores via [`vibecast_platform`] and own the lifecycle), different output —
 //! a `cdylib` with UniFFI-generated Kotlin/Swift/... bindings instead of a
 //! `main()`. The facade ([`ServerConfig`], [`ReceiverHandle`],
-//! [`ReceiverObserver`], [`ReceiverError`]) is identical for every frontend;
-//! each frontend supplies an observer and its own discovery registration,
+//! [`ReceiverObserver`], [`ReceiverError`], and the log mirror
+//! [`LogSink`]/[`LogLevel`]) is identical for every frontend; each frontend
+//! supplies an observer and its own discovery registration,
 //! foreground/lifecycle handling, storage paths, and permissions.
 //!
 //! Threading model: Rust owns one multi-threaded Tokio runtime for the handle's
@@ -28,6 +29,10 @@ use std::sync::{Arc, Mutex, Once};
 use vibecast_platform::{
     Config, PlatformError, PlatformInputs, PlayerObserver, PlayerStarted, RunningReceiver,
 };
+
+mod log_fanout;
+
+pub use log_fanout::{LogLevel, LogSink};
 
 uniffi::setup_scaffolding!();
 
@@ -256,6 +261,17 @@ impl ReceiverHandle {
             .running
             .is_some()
     }
+
+    /// Register the sink receiving mirrored log lines, or `None` to
+    /// unregister (the default). The sink receives the same formatted lines
+    /// the platform log receives (logcat on Android), one call per line, on
+    /// the fan-out dispatcher thread. Lines are dropped while no sink is
+    /// registered, and under sustained backpressure the oldest lines are
+    /// dropped. At most one sink is active per process: a later call replaces
+    /// the previous one and a persistently failing sink is unregistered.
+    fn set_log_sink(&self, sink: Option<Arc<dyn LogSink>>) {
+        log_fanout::set_sink(sink);
+    }
 }
 
 /// Map a [`ServerConfig`] onto the shared [`Config`] + [`PlatformInputs`].
@@ -330,7 +346,10 @@ fn init_logging() {
             if let Ok(writer) = LogcatMakeWriter::new(LogcatTag::Fixed("vibecast".to_owned())) {
                 let _ = tracing_subscriber::fmt()
                     .event_format(Format::default().with_level(true).without_time())
-                    .with_writer(writer)
+                    // Tee every formatted line into the fan-out queue for the
+                    // foreign LogSink (see `set_log_sink`); logcat stays the
+                    // primary sink with identical output.
+                    .with_writer(log_fanout::FanoutMakeWriter(writer))
                     .with_ansi(false)
                     .try_init();
             }
@@ -340,7 +359,13 @@ fn init_logging() {
             use tracing_subscriber::EnvFilter;
             let filter =
                 EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-            let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                // Tee every formatted line into the fan-out queue for the
+                // foreign LogSink (see `set_log_sink`); stderr stays the
+                // primary sink with identical output.
+                .with_writer(log_fanout::FanoutMakeWriter(std::io::stderr))
+                .try_init();
         }
     });
 }
