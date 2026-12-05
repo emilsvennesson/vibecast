@@ -138,3 +138,107 @@ msgstr ""
 msgctxt "#30037"
 msgid "No app settings are available for this player."
 msgstr ""
+
+msgctxt "#30034"
+msgid "Auto (detected)"
+msgstr ""
+
+msgctxt "#30035"
+msgid "Android"
+msgstr ""
+
+msgctxt "#30036"
+msgid "Windows"
+msgstr ""
+
+msgctxt "#30037"
+msgid "macOS"
+msgstr ""
+
+msgctxt "#30038"
+msgid "iOS"
+msgstr ""
+
+msgctxt "#30039"
+msgid "Linux"
+msgstr ""
+
+msgctxt "#30040"
+msgid "Maximum resolution"
+msgstr ""
+
+msgctxt "#30042"
+msgid "720p"
+msgstr ""
+
+msgctxt "#30043"
+msgid "1080p"
+msgstr ""
+
+msgctxt "#30044"
+msgid "2160p (4K)"
+msgstr ""
+
+msgctxt "#30045"
+msgid "Video codecs"
+msgstr ""
+
+msgctxt "#30046"
+msgid "H.264"
+msgstr ""
+
+msgctxt "#30047"
+msgid "HEVC / H.265"
+msgstr ""
+
+msgctxt "#30048"
+msgid "VP9"
+msgstr ""
+
+msgctxt "#30049"
+msgid "AV1"
+msgstr ""
+
+msgctxt "#30050"
+msgid "Audio codecs"
+msgstr ""
+
+msgctxt "#30051"
+msgid "AAC"
+msgstr ""
+
+msgctxt "#30052"
+msgid "Dolby Digital (AC-3)"
+msgstr ""
+
+msgctxt "#30053"
+msgid "Dolby Digital Plus (EAC-3)"
+msgstr ""
+
+msgctxt "#30054"
+msgid "Opus"
+msgstr ""
+
+msgctxt "#30055"
+msgid "L1 (hardware)"
+msgstr ""
+
+msgctxt "#30056"
+msgid "L2"
+msgstr ""
+
+msgctxt "#30057"
+msgid "L3 (software)"
+msgstr ""
+
+msgctxt "#30058"
+msgid "HDCP 1.4"
+msgstr ""
+
+msgctxt "#30059"
+msgid "HDCP 2.2"
+msgstr ""
+
+msgctxt "#30060"
+msgid "None"
+msgstr ""

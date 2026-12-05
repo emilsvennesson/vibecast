@@ -9,7 +9,14 @@ vibecast gives this player its own Cast device named `<player name> [vibecast]`
 (the `[vibecast]` suffix is added by the server; the base name defaults to
 `Kodi` and is configurable under the add-on's **Player** settings, along with
 resolution, codecs, HDR, Widevine level, and HDMI HDCP level — all
-auto-detected by default).
+selectable, with sensible auto-detected defaults).
+
+The **HDMI HDCP level** cannot be auto-detected (Kodi cannot read the
+negotiated link), so `auto` assumes 2.2 on Android. If Prime Video fails
+to start playback on an older TV — typically a 1080p panel with an HDCP
+1.4 link — set it to `1.4`: Prime embeds the claimed level in its
+Widevine keys, and UHD keys (HDCP 2.2 policy) are unusable on such a
+link. Prime never serves UHD to a 1.4 link regardless.
 Server-provided app settings are available through **Player** -> **App settings...**.
 They remain server-authoritative and become read-only while disconnected.
 

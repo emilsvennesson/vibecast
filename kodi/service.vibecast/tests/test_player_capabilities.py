@@ -115,6 +115,43 @@ class HdcpResolutionTests(unittest.TestCase):
         self.assertEqual(config.hdcp_level, "1.4")
 
 
+class ResolutionAndCodecTests(unittest.TestCase):
+    def test_resolution_auto_follows_the_detected_screen(self):
+        config = config_with({})
+        self.assertEqual((config.max_width, config.max_height), (1920, 1080))
+
+    def test_resolution_presets_override_detection(self):
+        config = config_with({"max_resolution": "2160p"})
+        self.assertEqual((config.max_width, config.max_height), (3840, 2160))
+        config = config_with({"max_resolution": "720p"})
+        self.assertEqual((config.max_width, config.max_height), (1280, 720))
+
+    def test_codec_toggles_default_to_the_safe_set(self):
+        config = config_with({})
+        self.assertEqual(config.video_codecs, ["h264", "hevc"])
+        self.assertEqual(config.audio_codecs, ["aac", "ac3", "eac3"])
+
+    def test_codec_toggles_select_and_fall_back(self):
+        config = config_with({
+            "video_h264": "false", "video_hevc": "false",
+            "video_vp9": "true", "video_av1": "true",
+            "audio_aac": "false", "audio_ac3": "false",
+            "audio_eac3": "false", "audio_opus": "true",
+        })
+        self.assertEqual(config.video_codecs, ["vp9", "av1"])
+        self.assertEqual(config.audio_codecs, ["opus"])
+
+        everything_off = config_with({
+            "video_h264": "false", "video_hevc": "false",
+            "video_vp9": "false", "video_av1": "false",
+            "audio_aac": "false", "audio_ac3": "false",
+            "audio_eac3": "false", "audio_opus": "false",
+        })
+        # All-off falls back to the safest codec rather than registering nothing.
+        self.assertEqual(everything_off.video_codecs, ["h264"])
+        self.assertEqual(everything_off.audio_codecs, ["aac"])
+
+
 class RegisterFrameHdcpTests(unittest.TestCase):
     def test_register_frame_carries_hdcp_level(self):
         frame = register_frame_for(config_with({}))

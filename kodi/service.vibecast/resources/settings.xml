@@ -49,38 +49,81 @@
         <setting id="platform" type="string" label="30021">
           <level>0</level>
           <default>auto</default>
-          <control type="edit" format="string">
+          <constraints>
+            <options>
+              <option label="30034">auto</option>
+              <option label="30035">android</option>
+              <option label="30036">windows</option>
+              <option label="30037">macos</option>
+              <option label="30038">ios</option>
+              <option label="30039">linux</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
             <heading>30021</heading>
           </control>
         </setting>
-        <setting id="max_width" type="string" label="30022">
+        <setting id="max_resolution" type="string" label="30040">
           <level>0</level>
-          <default>0</default>
-          <control type="edit" format="string">
-            <heading>30022</heading>
+          <default>auto</default>
+          <constraints>
+            <options>
+              <option label="30034">auto</option>
+              <option label="30042">720p</option>
+              <option label="30043">1080p</option>
+              <option label="30044">2160p</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
+            <heading>30040</heading>
           </control>
         </setting>
-        <setting id="max_height" type="string" label="30023">
+      </group>
+      <group id="2" label="30045">
+        <setting id="video_h264" type="boolean" label="30046">
           <level>0</level>
-          <default>0</default>
-          <control type="edit" format="string">
-            <heading>30023</heading>
-          </control>
+          <default>true</default>
+          <control type="toggle"/>
         </setting>
-        <setting id="video_codecs" type="string" label="30024">
+        <setting id="video_hevc" type="boolean" label="30047">
           <level>0</level>
-          <default>h264,hevc</default>
-          <control type="edit" format="string">
-            <heading>30024</heading>
-          </control>
+          <default>true</default>
+          <control type="toggle"/>
         </setting>
-        <setting id="audio_codecs" type="string" label="30025">
+        <setting id="video_vp9" type="boolean" label="30048">
           <level>0</level>
-          <default>aac,ac3,eac3</default>
-          <control type="edit" format="string">
-            <heading>30025</heading>
-          </control>
+          <default>false</default>
+          <control type="toggle"/>
         </setting>
+        <setting id="video_av1" type="boolean" label="30049">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+      <group id="3" label="30050">
+        <setting id="audio_aac" type="boolean" label="30051">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="audio_ac3" type="boolean" label="30052">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="audio_eac3" type="boolean" label="30053">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="audio_opus" type="boolean" label="30054">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+      </group>
+      <group id="4">
         <setting id="hdr" type="boolean" label="30026">
           <level>0</level>
           <default>false</default>
@@ -89,14 +132,30 @@
         <setting id="widevine_level" type="string" label="30027">
           <level>0</level>
           <default>auto</default>
-          <control type="edit" format="string">
+          <constraints>
+            <options>
+              <option label="30034">auto</option>
+              <option label="30055">L1</option>
+              <option label="30056">L2</option>
+              <option label="30057">L3</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
             <heading>30027</heading>
           </control>
         </setting>
         <setting id="hdcp_level" type="string" label="30033">
           <level>0</level>
           <default>auto</default>
-          <control type="edit" format="string">
+          <constraints>
+            <options>
+              <option label="30034">auto</option>
+              <option label="30058">1.4</option>
+              <option label="30059">2.2</option>
+              <option label="30060">none</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
             <heading>30033</heading>
           </control>
         </setting>
