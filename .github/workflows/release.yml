@@ -7,9 +7,17 @@ name: Release
 # made visible (undrafted, marked latest) + :latest / Homebrew updated once every
 # artifact succeeds — so a failed build never leaves a visible, partial release.
 #
-# To retry a failed release: delete the draft release + tag
-# (`gh release delete <tag> --yes --cleanup-tag`), then re-run release-please
-# (it re-opens the release PR); merging it rebuilds with the current workflow.
+# To retry a failed release while the release PR is still open: delete the
+# draft release + tag (`gh release delete <tag> --yes --cleanup-tag`), then
+# re-run release-please (it re-opens the release PR); merging it rebuilds
+# with the current workflow.
+#
+# If the release PR was already MERGED when a build failed, do NOT delete the
+# tag: release-please anchors its next scan on it, and without the tag it
+# rescans from bootstrap — resurrecting ancient breaking changes and cutting
+# a wrong-version ghost release PR. Instead reset main to the pre-merge SHA
+# (dropping the release commit), close the ghost release PR, and push;
+# release-please re-opens a clean release PR from the real last tag.
 
 on:
   push:
@@ -128,7 +136,10 @@ jobs:
   build-macos:
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
-    runs-on: macos-14
+    # Follow `macos-latest` like the CI test matrix: pinned minor images get
+    # retired from the runner fleet without notice (macos-14 died mid-release
+    # as "configuration not supported"), stalling every future release.
+    runs-on: macos-latest
     permissions:
       contents: read
     steps:
