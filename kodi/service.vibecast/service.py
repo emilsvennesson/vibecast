@@ -81,6 +81,25 @@ def _setting_bool(addon: xbmcaddon.Addon, key: str, default: bool) -> bool:
     return default
 
 
+def _resolve_hdcp_level(value: str, platform: str) -> str | None:
+    """Map the hdcp_level setting to the wire vocabulary (`1.4`/`2.2`) or
+    `None` when HDCP is not reported. Kodi cannot read the negotiated HDMI
+    link, so `auto` assumes the platform's typical link: Android TV devices
+    (Shield, CCwGTV) negotiate HDCP 2.2 on essentially every modern TV, and
+    other platforms default to the safer 1.4."""
+    if value in ("", "auto"):
+        return "2.2" if platform == "android" else "1.4"
+    if value in ("none", "off", "disabled", "0"):
+        return None
+    normalized = value.strip().lower().removeprefix("v")
+    if normalized in ("1", "1.4"):
+        return "1.4"
+    if normalized in ("2", "2.2", "2_2"):
+        return "2.2"
+    log(f"unknown hdcp_level {value!r}; reporting no HDCP", xbmc.LOGWARNING)
+    return None
+
+
 def _parse_float(value: str, default: float, *, minimum: float) -> float:
     try:
         parsed = float(value)
@@ -178,6 +197,7 @@ class ServiceConfig:
     audio_codecs: list[str]
     hdr_enabled: bool
     widevine_level: str
+    hdcp_level: str | None
 
     @classmethod
     def from_addon(cls, addon: xbmcaddon.Addon) -> ServiceConfig:
@@ -216,6 +236,9 @@ class ServiceConfig:
         widevine_level = _setting_string(addon, "widevine_level", "auto")
         if widevine_level in ("", "auto"):
             widevine_level = "L1" if platform == "android" else "L3"
+        hdcp_level = _resolve_hdcp_level(
+            _setting_string(addon, "hdcp_level", "auto"), platform
+        )
 
         return cls(
             host=host,
@@ -239,6 +262,7 @@ class ServiceConfig:
             audio_codecs=audio_codecs or ["aac"],
             hdr_enabled=_setting_bool(addon, "hdr", False),
             widevine_level=widevine_level,
+            hdcp_level=hdcp_level,
         )
 
     @property
@@ -420,25 +444,28 @@ class VibecastService:
 
     def _build_register_frame(self) -> dict[str, Any]:
         cfg = self._config
+        capabilities: dict[str, Any] = {
+            "platform": cfg.platform,
+            "drm": [
+                {
+                    "system": "com.widevine.alpha",
+                    "securityLevel": cfg.widevine_level,
+                },
+                {"system": "org.w3.clearkey"},
+            ],
+            "videoCodecs": cfg.video_codecs,
+            "audioCodecs": cfg.audio_codecs,
+            "maxResolution": {"width": cfg.max_width, "height": cfg.max_height},
+            "hdrFormats": ["hdr10"] if cfg.hdr_enabled else [],
+            "frameRates": [24, 25, 30, 50, 60],
+            "subtitleFormats": ["ttml", "vtt"],
+        }
+        if cfg.hdcp_level:
+            capabilities["hdcpLevel"] = cfg.hdcp_level
         return registration_message(
             self._player_id,
             cfg.player_name or "Kodi",
-            {
-                "platform": cfg.platform,
-                "drm": [
-                    {
-                        "system": "com.widevine.alpha",
-                        "securityLevel": cfg.widevine_level,
-                    },
-                    {"system": "org.w3.clearkey"},
-                ],
-                "videoCodecs": cfg.video_codecs,
-                "audioCodecs": cfg.audio_codecs,
-                "maxResolution": {"width": cfg.max_width, "height": cfg.max_height},
-                "hdrFormats": ["hdr10"] if cfg.hdr_enabled else [],
-                "frameRates": [24, 25, 30, 50, 60],
-                "subtitleFormats": ["ttml", "vtt"],
-            },
+            capabilities,
         )
 
     def _on_ws_open(self, ws: websocket.WebSocketApp) -> None:

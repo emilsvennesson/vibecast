@@ -93,6 +93,13 @@
             <heading>30027</heading>
           </control>
         </setting>
+        <setting id="hdcp_level" type="string" label="30033">
+          <level>0</level>
+          <default>auto</default>
+          <control type="edit" format="string">
+            <heading>30033</heading>
+          </control>
+        </setting>
       </group>
     </category>
 

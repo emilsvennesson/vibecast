@@ -103,6 +103,10 @@ msgctxt "#30027"
 msgid "Widevine security level (auto, L1, L2, L3)"
 msgstr ""
 
+msgctxt "#30033"
+msgid "HDMI HDCP level (auto, none, 1.4, 2.2)"
+msgstr ""
+
 msgctxt "#30028"
 msgid "App settings..."
 msgstr ""
