@@ -28,7 +28,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 # UniFFI 0.32 (vibecast-ffi) sets the workspace floor at 1.87.
 rust-version = "1.87"
@@ -51,7 +51,7 @@ protox = "0.9"
 rustls = "0.23"
 tokio-rustls = "0.26"
 rustls-pki-types = { version = "1", features = ["std"] }
-x509-parser = "0.16"
+x509-parser = "0.18"
 arc-swap = "1"
 md-5 = "0.11"
 sha2 = "0.11"
@@ -62,7 +62,7 @@ hex = "0.4"
 http = "1"
 
 # Discovery: mDNS advertisement + eureka HTTP/HTTPS
-mdns-sd = "0.20"
+mdns-sd = "0.21"
 axum = "0.8"
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 
@@ -76,7 +76,7 @@ async-trait = "0.1"
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
+base64 = "0.23"
 
 # HTTP client for app API calls, CRL, and license/manifest proxy fetches
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "cookies"] }
@@ -96,7 +96,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # CLI argument parsing + config
 clap = { version = "4", features = ["derive"] }
-toml = "0.8"
+toml = "1.1"
 
 # FFI bindings (vibecast-ffi): Kotlin/Swift/... from one Rust facade
 uniffi = "0.32"

@@ -1,9 +1,9 @@
 [versions]
-agp = "9.4.1"
+agp = "9.5.3"
 coreKtx = "1.19.1"
 appcompat = "1.8.0"
 jna = "5.19.1"
-ktlint = "14.2.0"
+ktlint = "15.0.1"
 detekt = "1.23.8"
 
 [libraries]
