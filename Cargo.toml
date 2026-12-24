@@ -64,7 +64,7 @@ http = "1"
 # Discovery: mDNS advertisement + eureka HTTP/HTTPS
 mdns-sd = "0.21"
 axum = "0.8"
-axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
 
 # Player bridge: manifest normalization (mutable XML tree) + URL resolution
 xot = "0.31"
