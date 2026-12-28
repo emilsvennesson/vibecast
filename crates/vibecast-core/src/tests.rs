@@ -833,3 +833,30 @@ async fn platform_set_volume_broadcasts_receiver_status() {
     // muted was omitted, so it stays at its prior value.
     assert_eq!(reply["status"]["volume"]["muted"], false);
 }
+
+#[tokio::test]
+async fn receiver_set_volume_with_live_session_forwards_to_player() {
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let _transport = launch(client).await;
+    send(
+        client,
+        ns::RECEIVER,
+        "receiver-0",
+        r#"{"type":"SET_VOLUME","requestId":7,"volume":{"level":0.5}}"#,
+    )
+    .await;
+    let reply = next_json(client).await;
+    assert_eq!(reply["type"], "RECEIVER_STATUS");
+    assert_eq!(reply["status"]["volume"]["level"], 0.5);
+    // The device-wide volume change reached the player, so senders that
+    // drive the receiver namespace (YouTube, YouTube Music) change the
+    // actual audio level.
+    let commands = harness.player.commands();
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        PlayerCommand::Volume {
+            level, muted, ..
+        } if *level == 0.5 && !*muted
+    )));
+}
