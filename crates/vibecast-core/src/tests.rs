@@ -833,3 +833,33 @@ async fn platform_set_volume_broadcasts_receiver_status() {
     // muted was omitted, so it stays at its prior value.
     assert_eq!(reply["status"]["volume"]["muted"], false);
 }
+
+#[tokio::test]
+async fn receiver_broadcasts_reach_sender_subscribed_to_media_transport() {
+    // Regression: a sender reusing one sourceId for receiver-0 and the app
+    // transport (pychromecast always uses "sender-0") must keep receiving
+    // receiver-0 broadcasts. The media CONNECT used to overwrite the
+    // receiver subscription, so e.g. the RECEIVER_STATUS echo of a
+    // receiver-namespace SET_VOLUME was dropped once a session was active,
+    // and senders timed out waiting for the response.
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let transport = launch(client).await;
+    // Subscribe to the app transport with the same sourceId.
+    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
+    let connect_status = next_json(client).await;
+    assert_eq!(connect_status["type"], "MEDIA_STATUS");
+    assert_eq!(connect_status["status"], serde_json::json!([]));
+
+    send(
+        client,
+        ns::RECEIVER,
+        "receiver-0",
+        r#"{"type":"SET_VOLUME","requestId":8,"volume":{"level":0.5}}"#,
+    )
+    .await;
+    let reply = next_json(client).await;
+    assert_eq!(reply["type"], "RECEIVER_STATUS");
+    assert_eq!(reply["status"]["volume"]["level"], 0.5);
+    let _ = harness;
+}
