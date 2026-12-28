@@ -52,8 +52,21 @@ impl ResolvesServerCert for CertResolver {
 ///
 /// No client authentication is required (matching a real Cast receiver).
 pub fn server_config(resolver: Arc<dyn ResolvesServerCert>) -> Result<ServerConfig, SecurityError> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = ServerConfig::builder_with_provider(provider)
+    // Classic key-exchange groups only. The aws-lc-rs default provider
+    // lists the hybrid post-quantum X25519MLKEM768 group first, so the
+    // server picks it whenever a sender offers it — and some Android
+    // Cast clients then abort the TLS 1.3 handshake (observed in the
+    // wild: endless "tls handshake eof" retries while other senders
+    // succeed; see #145). Classic groups interop with every Cast
+    // sender, real Chromecast devices included, and the Cast security
+    // model does not rest on the TLS key exchange anyway: trust is
+    // established by the device-auth challenge after the handshake.
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+    ];
+    let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .map_err(|e| SecurityError::Tls(e.to_string()))?
         .with_no_client_auth()
