@@ -487,9 +487,27 @@ impl DeviceHub {
                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
             }
             ReceiverRequest::SetVolume(r) => {
+                // Device-wide volume, like a real Chromecast: keep the hub
+                // level, mirror it into every live session and forward it to
+                // the player so senders that drive the receiver namespace
+                // (YouTube, YouTube Music) actually change the audio level.
                 self.volume.apply_update(&r.volume);
+                for (session_id, session) in self.sessions.iter_mut() {
+                    session.coordinator.volume.apply_update(&r.volume);
+                    self.player
+                        .send(PlayerCommand::Volume {
+                            session_id: session_id.to_string(),
+                            level: session.coordinator.volume.level,
+                            muted: session.coordinator.volume.muted,
+                        })
+                        .await;
+                }
                 let response = self.receiver_status(r.request_id);
                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+                let session_ids: Vec<String> = self.sessions.keys().cloned().collect();
+                for session_id in &session_ids {
+                    self.notify_app(session_id).await;
+                }
             }
         }
     }
