@@ -309,8 +309,11 @@ pub struct DeviceHub {
     capabilities: PlayerCapabilities,
     player_settings: PlayerSettings,
     connections: HashMap<u64, ConnectionHandle>,
-    /// `(connection, sender)` -> transport id.
-    subscriptions: HashMap<(u64, String), String>,
+    /// `(connection, sender, transport)` subscriptions. Keyed by the full
+    /// triple: one sender may be subscribed to several transports at once
+    /// (receiver-0 and an app session) — e.g. pychromecast reuses the same
+    /// sourceId for both, which must not drop the receiver subscription.
+    subscriptions: HashSet<(u64, String, String)>,
     /// session id (== transport id) -> session.
     sessions: HashMap<String, Session>,
     self_tx: mpsc::Sender<HubEvent>,
@@ -336,7 +339,7 @@ impl DeviceHub {
             capabilities: config.capabilities,
             player_settings: config.player_settings,
             connections: HashMap::new(),
-            subscriptions: HashMap::new(),
+            subscriptions: HashSet::new(),
             sessions: HashMap::new(),
             self_tx: tx,
             events: Some(rx),
@@ -372,7 +375,7 @@ impl DeviceHub {
                 self.connections.insert(handle.id(), handle);
             }
             HubEvent::Server(ServerEvent::Disconnected { id, .. }) => {
-                self.subscriptions.retain(|(conn, _), _| *conn != id);
+                self.subscriptions.retain(|(conn, _, _)| *conn != id);
                 self.connections.remove(&id);
             }
             HubEvent::Server(ServerEvent::Message { handle, message }) => {
@@ -413,10 +416,11 @@ impl DeviceHub {
             ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
                 Ok(ConnectionMessage::Connect(_)) => {
                     self.subscriptions
-                        .insert((conn_id, source), RECEIVER_0.to_string());
+                        .insert((conn_id, source, RECEIVER_0.to_string()));
                 }
                 _ => {
-                    self.subscriptions.remove(&(conn_id, source));
+                    self.subscriptions
+                        .remove(&(conn_id, source, RECEIVER_0.to_string()));
                 }
             },
             ns::RECEIVER => self.handle_receiver(conn_id, &source, payload).await,
@@ -656,7 +660,7 @@ impl DeviceHub {
         let ctx = self.callback_context(&session, None);
         let _ = session.jobs.send(AppJob::Stop { ctx }).await;
         self.subscriptions
-            .retain(|_, transport| transport != session_id);
+            .retain(|(_, _, transport)| transport != session_id);
     }
 
     fn receiver_status(&self, request_id: i64) -> ReceiverStatusResponse {
@@ -666,8 +670,8 @@ impl DeviceHub {
             .map(|(session_id, session)| {
                 let sender_connected = self
                     .subscriptions
-                    .values()
-                    .any(|transport| transport == session_id);
+                    .iter()
+                    .any(|(_, _, transport)| transport == session_id);
                 ApplicationStatus {
                     app_id: session.app_id.clone(),
                     display_name: session.display_name.clone(),
@@ -713,7 +717,7 @@ impl DeviceHub {
             ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
                 Ok(ConnectionMessage::Connect(_)) => {
                     self.subscriptions
-                        .insert((conn_id, source.clone()), transport.clone());
+                        .insert((conn_id, source.clone(), transport.clone()));
                     let (ctx, response, jobs) = match self.sessions.get(&transport) {
                         Some(session) => (
                             self.callback_context(session, Some((conn_id, source.clone()))),
@@ -732,7 +736,7 @@ impl DeviceHub {
                         .await;
                 }
                 _ => {
-                    self.subscriptions.remove(&(conn_id, source));
+                    self.subscriptions.remove(&(conn_id, source, transport));
                 }
             },
             ns::MEDIA => {
@@ -1259,8 +1263,8 @@ impl DeviceHub {
         let connection_ids: HashSet<u64> = self
             .subscriptions
             .iter()
-            .filter(|(_, target)| target.as_str() == transport)
-            .map(|((conn, _), _)| *conn)
+            .filter(|(_, _, target)| target.as_str() == transport)
+            .map(|(conn, _, _)| *conn)
             .collect();
         connection_ids
             .iter()
@@ -1345,8 +1349,8 @@ impl DeviceHub {
         let connection_ids: HashSet<u64> = self
             .subscriptions
             .iter()
-            .filter(|(_, target)| target.as_str() == transport)
-            .map(|((conn, _), _)| *conn)
+            .filter(|(_, _, target)| target.as_str() == transport)
+            .map(|(conn, _, _)| *conn)
             .collect();
         for conn_id in connection_ids {
             if let Some(handle) = self.connections.get(&conn_id) {
