@@ -136,12 +136,46 @@ pub struct MediaSetVolumeRequest {
     pub volume: VolumeUpdate,
 }
 
-/// QUEUE_LOAD request (accepted but not queued — single-item playback only).
+/// QUEUE_LOAD request. The item at `start_index` plays through the normal
+/// LOAD path; the rest of the queue is not kept (single-item playback only),
+/// so queue-casting senders behave as if they had cast one item.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueLoadRequest {
     /// Request id.
     pub request_id: i64,
+    /// Queue items.
+    #[serde(default)]
+    pub items: Vec<QueueItem>,
+    /// Index of the item to start with.
+    #[serde(default)]
+    pub start_index: i64,
+    /// Resume position in seconds for the start item.
+    #[serde(default)]
+    pub current_time: f64,
+    /// Repeat mode (parsed for completeness; playback is single-item).
+    #[serde(default)]
+    pub repeat_mode: String,
+}
+
+/// One item of a QUEUE_LOAD request.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueItem {
+    /// Media descriptor.
+    pub media: MediaInfo,
+    /// Whether this item autoplays when reached.
+    #[serde(default = "default_true")]
+    pub autoplay: bool,
+    /// Preload lead time in seconds (unused — single-item playback).
+    #[serde(default)]
+    pub preload_time: f64,
+    /// Item id assigned by the sender.
+    #[serde(default)]
+    pub item_id: Option<i64>,
+    /// App-specific data.
+    #[serde(default)]
+    pub custom_data: Option<serde_json::Value>,
 }
 
 /// QUEUE_GET_ITEM_IDS request.

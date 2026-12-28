@@ -844,10 +844,51 @@ impl DeviceHub {
                     .await;
             }
             MediaRequest::QueueLoad(r) => {
-                let response =
-                    vibecast_messages::MediaStatusResponse::new(r.request_id, Vec::new());
-                self.send_to(conn_id, transport, source, ns::MEDIA, &response)
-                    .await;
+                // Queue-casting senders (e.g. the Radio France Android app)
+                // send QUEUE_LOAD instead of LOAD: play the item at
+                // `start_index` through the normal load path instead of
+                // answering with an empty status (which leaves the sender
+                // spinning with nothing playing). The rest of the queue is
+                // not kept — single-item playback.
+                let start_index = usize::try_from(r.start_index.max(0)).unwrap_or(0);
+                match r.items.into_iter().nth(start_index) {
+                    Some(item) => {
+                        tracing::debug!(
+                            session_id = %transport,
+                            request_id = r.request_id,
+                            start_index,
+                            content_id = %item.media.content_id,
+                            "QUEUE_LOAD: playing start item"
+                        );
+                        self.media_load(
+                            conn_id,
+                            transport,
+                            source,
+                            Box::new(LoadRequest {
+                                request_id: r.request_id,
+                                media: item.media,
+                                autoplay: item.autoplay,
+                                current_time: r.current_time,
+                                custom_data: item.custom_data,
+                            }),
+                        )
+                        .await;
+                    }
+                    None => {
+                        tracing::warn!(
+                            session_id = %transport,
+                            request_id = r.request_id,
+                            start_index = %r.start_index,
+                            "QUEUE_LOAD with no item at start index"
+                        );
+                        let response = MediaInvalidRequestResponse::new(
+                            r.request_id,
+                            "Invalid queue start index",
+                        );
+                        self.send_to(conn_id, transport, source, ns::MEDIA, &response)
+                            .await;
+                    }
+                }
             }
         }
     }
