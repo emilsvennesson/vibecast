@@ -602,9 +602,18 @@
     get(key) { return super.get(String(key).toLowerCase()) ?? null; }
     set(key, value) { super.set(String(key).toLowerCase(), String(value)); }
   };
+  globalThis.AbortSignal = class AbortSignal extends EventTarget {
+    aborted = false;
+    throwIfAborted() { if (this.aborted) throw this.reason; }
+  };
   globalThis.AbortController = class AbortController {
-    signal = {aborted: false};
-    abort() { this.signal.aborted = true; }
+    signal = new AbortSignal();
+    abort(reason = Object.assign(new Error("request aborted"),{name:"AbortError"})) {
+      if (this.signal.aborted) return;
+      this.signal.aborted = true;
+      this.signal.reason = reason;
+      this.signal.dispatchEvent({type:"abort",target:this.signal});
+    }
   };
   globalThis.Request = class Request {
     constructor(url, options = {}) {
@@ -612,18 +621,23 @@
       this.credentials = options.credentials ?? url.credentials ?? "same-origin";
       this.method = options.method || url.method || "GET";
       this.headers = new Headers(options.headers || url.headers);
-      this.body = options.body || url.body;
+      this.body = options.body ?? url.body;
+      this.signal = options.signal ?? url.signal;
     }
   };
   globalThis.fetch = async (url, options = {}) => {
     const req = new Request(url, options);
-    if (!["GET","POST"].includes(req.method) || (req.method === "GET" && req.body) || options.signal?.aborted)
+    if (req.signal?.aborted) throw req.signal.reason;
+    if (!["GET","POST"].includes(req.method) || (req.method === "GET" && req.body != null))
       throw Error("unsupported request");
     return new Promise((resolve,reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open(req.method, req.url);
       xhr.responseType = "blob";
       for (const [k,v] of req.headers) xhr.setRequestHeader(k,v);
+      const cancel = () => xhr.abort();
+      xhr.onabort = () => reject(req.signal.reason);
+      xhr.onloadend = () => req.signal?.removeEventListener("abort",cancel);
       xhr.onerror = () => reject(new TypeError("fetch failed"));
       xhr.onload = () => {
         const headers = new Headers();
@@ -649,6 +663,7 @@
         resolve(response());
       };
       xhr.send(req.body,req.credentials);
+      req.signal?.addEventListener("abort",cancel);
     });
   };
   // Cast Web Receiver v2 uses message buses and sender IDs instead of CAF events.

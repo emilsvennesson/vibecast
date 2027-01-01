@@ -1721,6 +1721,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancellation_releases_request_slots_and_stale_bytes_cannot_complete_a_reused_xhr() {
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const controller=new AbortController();
+            const req=new Request("/slow",{signal:controller.signal});
+            const requests=Array.from({length:8},()=>fetch(req).catch(e=>e));
+            controller.abort("stopped");
+            controller.abort("ignored");
+            if ((await Promise.all(requests)).some(e=>e!=="stopped")) throw Error();
+            if ((await fetch(req).catch(e=>e))!=="stopped") throw Error();
+            const xhr=new XMLHttpRequest();
+            const events=[];
+            for(const type of ["abort","loadend","timeout","load","error"])
+              xhr.addEventListener(type,()=>events.push(type));
+            const send=(url,timeout)=>new Promise(resolve=>{
+              xhr.open("GET",url);
+              xhr.responseType="arraybuffer";
+              xhr.timeout=timeout;
+              xhr.onloadend=resolve;
+              xhr.send();
+            });
+            await send("/slow",20);
+            if(xhr.status!==0 || xhr.response!==null || xhr.readyState!==4) throw Error();
+            xhr.onprogress=()=>xhr.abort();
+            await send("/binary",0);
+            if(xhr.status!==0 || xhr.response!==null || xhr.readyState!==0) throw Error();
+            xhr.onprogress=null;
+            await send("/binary",0);
+            if (events.join()!=="timeout,loadend,abort,loadend,load,loadend" ||
+                new Uint8Array(xhr.response)[0]!==255) throw Error();
+            r.media.contentUrl="https://media.example/stream";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        Mock::given(path("/slow"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_secs(2))
+                    .set_body_bytes(vec![1]),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/binary"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![255; 200000]))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let media = session
+            .resolve_media(&context(), &load("cancel"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some("https://media.example/stream")
+        );
+    }
+
+    #[tokio::test]
     async fn xhr_requires_preflight_for_remote_posts_and_exposes_loading_state() {
         use wiremock::matchers::{body_string, header, method};
         let other = MockServer::start().await;

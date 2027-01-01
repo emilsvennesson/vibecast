@@ -44,6 +44,11 @@ player.setMessageInterceptor("LOAD", request => {
 player.setMediaPlaybackInfoHandler(async (request, config) => {
   if (!request.resolved || config.shakaConfig.fixture.used) return null;
   config.shakaConfig.fixture.used = true;
+  // Supersede an in-flight request before acquiring the chosen range.
+  const controller = new AbortController();
+  const prior = fetch("/audio.wav", {signal:controller.signal});
+  controller.abort();
+  if (await prior.then(() => true, error => error.name !== "AbortError")) throw Error();
   // Read a RIFF header through each binary API before allowing the load.
   const range = await fetch("/audio.wav",{headers:{Range:"bytes=0-43"}});
   if (range.status !== 206 || !range.headers.get("content-range")?.startsWith("bytes 0-43/"))

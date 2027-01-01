@@ -489,9 +489,12 @@ heap. Ordinary native stream relay is independent of these limits.
 `test load` requires single-range binary fetch and XHR before playback.
 Runtime tests cover a 3 MB binary response, sliced views, Blob uploads,
 response consumption, clones, cross-origin range reads and preflight.
+Aborting a fetch cancels its underlying XHR. Tests cancel eight simultaneous
+requests, expire a slow XHR, abort during binary progress and reuse the
+same object without completing it with bytes from an earlier request.
 
-- Add streaming and cancellation, object URL lifetime and tests for
-  redirects, abort and timeout. Check app dependencies on persistent storage,
+- Add streaming response readers, object URL lifetime and redirect tests.
+  Check app dependencies on persistent storage,
   DOM events, workers and other browser APIs separately from the CAF inventory.
 - Follow the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   for type probes, attachment, sourceopen, SourceBuffer append and update

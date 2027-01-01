@@ -307,6 +307,8 @@
     status = 0;
     responseText = "";
     responseType = "";
+    timeout = 0;
+    #timer;
     #parts = [];
     #loaded = 0;
     #headers = {};
@@ -337,14 +339,12 @@
       return [...this.#responseHeaders].map(([key,value]) => key + ": " + value + "\r\n").join("");
     }
     abort() {
-      if (this.#id) {
-        pending.delete(this.#id);
-        __xhrAbort(this.#id);
-        this.#parts = [];
-        this.#id = null;
-      }
-      this.readyState = 0;
-      this.dispatchEvent({type:"abort", target:this});
+      if (this.#id) this.#cancel("abort");
+      if (!this.#id) this.readyState = 0;
+    }
+    #cancel(type) {
+      __xhrAbort(this.#id);
+      this.#receive({done:true,ok:false,type});
     }
     #receive(event, bytes) {
       if (event.status) {
@@ -361,8 +361,9 @@
           this.#loaded += __encodeUtf8(event.chunk).byteLength;
         }
         this.#change(3);
-        this.dispatchEvent({type:"progress",target:this,loaded:this.#loaded});
+        if (this.#id === event.id) this.dispatchEvent({type:"progress",target:this,loaded:this.#loaded});
       } else if (event.done) {
+        clearTimeout(this.#timer);
         pending.delete(this.#id);
         this.#id = null;
         if (event.ok && this.responseType === "json") {
@@ -372,14 +373,20 @@
         if (event.ok && this.responseType === "blob")
           this.response = new Blob(this.#parts,{type:this.getResponseHeader("content-type") ?? ""});
         this.#parts = [];
-        if (!event.ok) { this.status = 0; this.response = null; }
+        if (!event.ok) {
+          this.status = 0;
+          this.response = null;
+          this.responseText = "";
+          this.#responseHeaders.clear();
+        }
         this.#change(4);
-        this.dispatchEvent({type:event.ok ? "load" : "error",target:this});
+        this.dispatchEvent({type:event.ok ? "load" : event.type ?? "error",target:this});
         this.dispatchEvent({type:"loadend",target:this});
       }
     }
     send(body, mode = this.withCredentials ? "include" : "same-origin") {
       if (this.readyState !== 1 || this.#id) throw Error("request not open");
+      if (this.timeout > 0) this.#timer = setTimeout(() => this.#cancel("timeout"),this.timeout);
       const id = this.#id = nextId++;
       pending.set(id, (event,bytes) => this.#receive(event,bytes));
       const fail = () => pending.get(id)?.({done:true, ok:false});
