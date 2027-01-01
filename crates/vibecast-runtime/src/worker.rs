@@ -1,6 +1,8 @@
 //! One isolated JS heap on a dedicated thread per web receiver. Media bytes travel
 //! separately from JSON. Never propagate script messages or URLs into logs.
 mod mse;
+#[cfg(test)]
+mod wpt;
 mod xhr;
 use std::cell::Cell;
 use std::rc::Rc;

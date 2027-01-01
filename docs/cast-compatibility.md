@@ -501,6 +501,10 @@ seeking after revocation on Chrome and Kodi. The simulated player also
 checks range responses and route expiration after STOP. This path requires
 the entire file in memory and does not provide MediaSource.
 
+The [WPT runner](../tools/wpt/README.md) runs upstream Media Source tests
+against the receiver runtime. Run `python3 tools/wpt/mse.py` from the
+repository root to see failures and incomplete pages.
+
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
 accepts separate clear AVC and AAC-LC fMP4 tracks on one attached element.
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
