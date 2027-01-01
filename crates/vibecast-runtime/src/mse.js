@@ -73,8 +73,23 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
     mode = "segments";
     timestampOffset = 0;
-    appendWindowStart = 0;
-    appendWindowEnd = Infinity;
+    #start = 0;
+    #end = Infinity;
+    get appendWindowStart() { return this.#start; }
+    set appendWindowStart(value) {
+      const start = +value;
+      if (!Number.isFinite(start)) throw TypeError();
+      this.#check();
+      if (start < 0 || start >= this.#end) throw TypeError();
+      this.#start = start;
+    }
+    get appendWindowEnd() { return this.#end; }
+    set appendWindowEnd(value) {
+      const end = +value;
+      this.#check();
+      if (!(end > this.#start)) throw TypeError();
+      this.#end = end;
+    }
     constructor(source,kind) {
       super();
       this.source = source;
@@ -83,10 +98,12 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     abort() {
       if (this.source.readyState !== "open" || this.#removing || ![...this.source.sourceBuffers].includes(this)) throw invalidState();
       this[cancel]();
+      this.#start = 0;
+      this.#end = Infinity;
     }
     [cancel]() {
       this.#removing = false;
-      append(this.source.id,this.kind,null);
+      append(this.source.id,this.kind,null,0,Infinity);
       this.#generation++;
       pending -= this.#pending;
       this.#pending = 0;
@@ -111,8 +128,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
     appendBuffer(data) {
       this.#check();
-      if (this.mode !== "segments" || this.timestampOffset !== 0 ||
-          this.appendWindowStart !== 0 || this.appendWindowEnd !== Infinity)
+      if (this.mode !== "segments" || this.timestampOffset !== 0)
         throw new DOMException("Unsupported media configuration","NotSupportedError");
       if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw TypeError();
       const source = this.source;
@@ -128,7 +144,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#pending = bytes.byteLength;
       pending += bytes.byteLength;
       this.#update(()=>{
-        const duration = append(source.id,this.kind,encoded);
+        const duration = append(source.id,this.kind,encoded,this.#start,this.#end);
         const active = source.activeSourceBuffers;
         if (duration != null && !Number.isNaN(duration) && ![...active].includes(this)) {
           if (Number.isNaN(source.duration)) setDuration(source,duration);

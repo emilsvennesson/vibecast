@@ -112,7 +112,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         "__appendMedia",
         Function::new(
             ctx.clone(),
-            move |id: String, kind: String, data: Option<String>| {
+            move |id: String, kind: String, data: Option<String>, start: f64, end: f64| {
                 let sources = owner.presentations.borrow();
                 let source = sources.get(&id)?;
                 let Some(data) = data else {
@@ -122,7 +122,11 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                 if data.len() > (16 * 1024 * 1024usize).div_ceil(3) * 4 || owner.expired() {
                     return None;
                 }
-                source.append(&kind, &STANDARD.decode(data).ok()?)?;
+                source.append_window(
+                    &kind,
+                    &STANDARD.decode(data).ok()?,
+                    vibecast_mse::TimeRange { start, end },
+                )?;
                 Some(source.initial_duration(&kind).unwrap_or(f64::NAN))
             },
         )?,

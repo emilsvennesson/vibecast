@@ -534,16 +534,26 @@ with a single period and one representation per track. Each SegmentTimeline
 uses the track's timescale and absolute timestamps. DASH `$Time$` URLs keep
 retained fragments stable when other fragments are removed or reinserted. The period keeps a whole-second availability
 origin across updates so converting between track clocks does not introduce
-fractional ticks. At end of stream the MPD becomes static with the full
-presentation duration. For the media element and multiplexed buffers,
-the last audio and video ranges extend to the longest track end before
-intersection. This changes the reported ranges only. The MPD keeps the
-original sample timestamps. Apps that supply a manifest URL continue to
+fractional ticks. At end of stream the MPD becomes static. When the last
+samples overlap, the [DASH period](https://dashif.org/Guidelines-TimingModel/)
+ends at the earliest track end. All sample starts remain inside the period
+and every track covers its end. Sample timestamps are unchanged. The MSE
+duration and the final buffered intersection still use the longest track end. Apps that supply a manifest URL continue to
 use their original format, including HLS.
 
-`test mse-mux` sends both tracks in one fragmented MP4, verifies both
-DASH outputs with ffprobe and checks a cut across both tracks. It also
-supports playback on Chrome and desktop Kodi.
+[Append windows](https://www.w3.org/TR/media-source-2/#sourcebuffer-coded-frame-processing)
+filter incoming frames on both buffer types. The receiver drops frames
+crossing either boundary and waits for a sync sample after a drop.
+`abort()` restores the default window. Clipping assumes one contiguous
+run of retained samples per fragment and clear tracks without sample
+group metadata at the cut.
+
+`test mse-mux` sends both tracks in one fragmented MP4. Chrome and desktop
+Kodi play a 12-second input clipped at 11.5 seconds. The simulated player
+checks the 0.5–5.51 second window on separate and multiplexed tracks.
+The retained video starts at the 2-second keyframe and audio at 0.512
+seconds. FFmpeg may skip one AAC frame at decode because the original
+initialization segment still signals encoder delay.
 
 `test mse` generates 12 seconds of video and a test tone, splits the first box
 header across appends and checks both track durations after encoder
@@ -624,7 +634,7 @@ player also checks that a pause survives a superseding seek and that the
 previous MPD expires.
 
 Shaka in Chrome and Kodi 22 with InputStream Adaptive 22.3.25 completed
-all three DASH workloads on macOS. In earlier comparisons Kodi intermittently
+all four DASH workloads on macOS. In earlier comparisons Kodi intermittently
 stalled at the end of generated HLS streams, so the receiver now generates
 only DASH. The tests cover separate clear AVC and AAC tracks. They do
 not measure gapless audio at the output or establish compatibility on
@@ -633,7 +643,7 @@ Android TV.
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on reordered frames, timestamp offsets, append windows,
+  work on reordered frames, timestamp offsets, sequence mode,
   playing through unfilled gaps, representation changes, WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.

@@ -7,8 +7,19 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     let now = OffsetDateTime::now_utc();
     let mut end = 0.0_f64;
+    let mut common_end = f64::INFINITY;
+    let mut last_start = 0.0_f64;
     for track in state.tracks.values() {
-        end = end.max(track.range()?[1]);
+        let tail = &track.segments.last()?.0;
+        let scale = f64::from(track.init.as_ref()?.scale);
+        last_start = last_start.max(tail.last_pts as f64 / scale);
+        common_end = common_end.min(tail.end as f64 / scale);
+        end = end.max(tail.end as f64 / scale);
+    }
+    // A DASH period can end within a sample. If the last samples overlap,
+    // cover the period on every track without excluding any sample starts.
+    if state.ended && last_start < common_end {
+        end = common_end;
     }
     if end == 0.0 {
         return None;

@@ -1,17 +1,17 @@
 //! Split a multiplexed AVC/AAC SourceBuffer into the same elementary track
 //! storage used for separate buffers. All byte offsets refer to the input moof.
-use super::{trim::encode_fragment, BytesMut, Init, State, Track, LIMIT};
+use super::{trim::encode_fragment, BytesMut, Init, State, TimeRange, Track, LIMIT};
 use mp4_atom::{Codec, Decode, Encode, Header, Moof, Moov};
 
 impl State {
-    pub(super) fn append_mux(&mut self, data: &[u8]) -> Option<()> {
+    pub(super) fn append_mux(&mut self, data: &[u8], window: TimeRange) -> Option<()> {
         if self.mux.is_none() && !self.tracks.is_empty() {
             return None;
         }
         let mut pending = self.mux.take().unwrap_or_default();
         self.used -= pending.len();
         pending.extend_from_slice(data);
-        let result = self.split_boxes(&mut pending);
+        let result = self.split_boxes(&mut pending, window);
         if result.is_none() {
             pending = BytesMut::new();
         }
@@ -20,7 +20,7 @@ impl State {
         result
     }
 
-    fn split_boxes(&mut self, pending: &mut BytesMut) -> Option<()> {
+    fn split_boxes(&mut self, pending: &mut BytesMut, window: TimeRange) -> Option<()> {
         let mut pos = 0;
         let mut movie = None;
         loop {
@@ -88,7 +88,13 @@ impl State {
                     let start = movie.take()?;
                     let moof = Moof::decode(&mut &pending[start..pos]).ok()?;
                     let payload = pos + header - start;
-                    self.split_fragment(moof, payload, &cursor[..size], pending.len() - end)?;
+                    self.split_fragment(
+                        moof,
+                        payload,
+                        &cursor[..size],
+                        pending.len() - end,
+                        window,
+                    )?;
                     let _ = pending.split_to(end);
                     pos = 0;
                     continue;
@@ -106,6 +112,7 @@ impl State {
         payload: usize,
         body: &[u8],
         pending: usize,
+        window: TimeRange,
     ) -> Option<()> {
         if !(1..=2).contains(&moof.traf.len()) {
             return None;
@@ -119,7 +126,7 @@ impl State {
                 let init = t.init.as_ref()?;
                 (init.defaults.track_id == h.track_id).then_some((kind.clone(), init))
             })?;
-            if ready.iter().any(|(k, _, _, _)| k == &kind) || !traf.saio.is_empty() {
+            if ready.iter().any(|(k, _)| k == &kind) || !traf.saio.is_empty() {
                 return None;
             }
             let mut data = Vec::new();
@@ -153,20 +160,20 @@ impl State {
                 traf: vec![traf],
             };
             let f = init.fragment(&single, |_| {})?;
-            let index = self.tracks[&kind].insertion(&f)?;
             let bytes = encode_fragment(single, &data)?;
-            total += bytes.len();
+            let prepared = self.tracks[&kind].prepare(f, bytes, window)?;
+            total += prepared.size();
             if total + pending > LIMIT {
                 return None;
             }
-            ready.push((kind, index, f, bytes));
+            ready.push((kind, prepared));
         }
         extents.sort_unstable();
         if extents.windows(2).any(|p| p[0].1 > p[1].0) {
             return None;
         }
-        for (kind, index, f, bytes) in ready {
-            self.tracks.get_mut(&kind)?.insert(index, f, bytes);
+        for (kind, prepared) in ready {
+            self.tracks.get_mut(&kind)?.commit(prepared);
         }
         self.used = total;
         Some(())

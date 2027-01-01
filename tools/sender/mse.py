@@ -49,7 +49,7 @@ def generate(stack, origin, rolling, muxed):
     origin.fragments = {p.name: p.read_bytes() for p in root.glob("*.m4s")}
 
 
-def inspect_mpd(origin, end, closed, gaps=None):
+def inspect_mpd(origin, end, closed, gaps=None, starts=None):
     with urlopen(origin.mpd_url, timeout=5) as reply:
         assert reply.headers.get_content_type() == "application/dash+xml"
         root = ElementTree.fromstring(reply.read())
@@ -58,7 +58,7 @@ def inspect_mpd(origin, end, closed, gaps=None):
         assert root.get("type") == "static"
         assert root.get("availabilityStartTime") == origin.availability_start
         assert root.find("{*}Period").get("duration") == root.get("mediaPresentationDuration")
-        assert abs(float(root.attrib["mediaPresentationDuration"][2:-1]) - end) < 0.01
+        assert abs(float(root.attrib["mediaPresentationDuration"][2:-1]) - end) < 1e-6
     else:
         assert root.get("type") == "dynamic" and root.get("minimumUpdatePeriod")
         assert root.get("availabilityStartTime") and root.get("publishTime")
@@ -72,7 +72,10 @@ def inspect_mpd(origin, end, closed, gaps=None):
         number = int(template.attrib["startNumber"])
         segments = template.findall("{*}SegmentTimeline/{*}S")
         position = int(segments[0].attrib["t"])
-        assert abs(position / scale - 2 * number) < 0.1
+        if starts:
+            assert position == round(starts[kind] * scale), (kind, position, scale)
+        else:
+            assert abs(position / scale - 2 * number) < 0.1
         urls = [template.attrib["initialization"]]
         for segment in segments:
             if gaps and kind in gaps:
@@ -102,8 +105,11 @@ def exercise(cast, origin, player, recover):
     if origin.muxed:
         tracks = [list(origin.fragments)]
 
+    clip_end = 11.5 if origin.muxed and player else None
+
     def feed(start, stop, last=False):
         request = {"duration": 40 if origin.rolling else None, "last": last, "tracks": [t[start:stop] for t in tracks]}
+        request["clipEnd"] = clip_end
         request["roundtrip"] = bool(player and not origin.rolling and not origin.muxed and start == 0)
         channel = send(cast, "urn:x-cast:test.fragments", request)
         try:
@@ -111,7 +117,8 @@ def exercise(cast, origin, player, recover):
             assert "ready" in channel.received, channel.received
             response = channel.received["ready"]
             assert response["state"] == ("ended" if last else "open")
-            assert abs(response["end"] - (stop - 1) * 2) < 0.1, response
+            expected = clip_end if clip_end and last else (stop - 1) * 2
+            assert abs(response["end"] - expected) < 0.1, response
             return response["start"]
         finally:
             cast.unregister_handler(channel)
@@ -228,7 +235,7 @@ def exercise(cast, origin, player, recover):
                 cast.unregister_handler(channel)
             assert inspect_mpd(origin, 6, False) == original
         feed(4, 7, True)
-        check_timeline(12)
+        check_timeline(clip_end or 12)
     if player:
         if origin.rolling:
             wait_for("tail of final window", lambda: mc.status.current_time >= 36, 20)
@@ -256,6 +263,21 @@ def exercise(cast, origin, player, recover):
             gaps = {"video": (2.5, 4), "audio": (118*1024/48000, 141*1024/48000)}
             after = count_frames(origin, inspect_mpd(origin, 12, False, gaps))
             assert after == {"video": before["video"] - 36, "audio": before["audio"] - 23}, after
+        finally:
+            cast.unregister_handler(channel)
+        window = send(cast, "urn:x-cast:test.fragments", {"clip": [t[1:5] for t in tracks]})
+        try:
+            wait_for("clipped frames", lambda: bool(window.received))
+            assert "clipped" in window.received, window.received
+            starts = {"video": 2, "audio": 24*1024/48000}
+            clipped = inspect_mpd(origin, 5.5, True, starts=starts)
+            count_frames(origin, clipped, starts)
+        finally:
+            cast.unregister_handler(window)
+        channel = send(cast, "urn:x-cast:test.fragments", {"remove": True})
+        try:
+            wait_for("gap in clipped media", lambda: bool(channel.received))
+            assert "removed" in channel.received, channel.received
             pending = media_request(cast, "SEEK", currentTime=3)["status"][0]
             assert pending["playerState"] == "BUFFERING" and pending["currentTime"] == 3
             wait_for("seek into gap", lambda: "seeking" in channel.received)
@@ -267,23 +289,35 @@ def exercise(cast, origin, player, recover):
           "fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
 
 
-def count_frames(origin, mpd):
+def count_frames(origin, mpd, starts=None):
     # ffprobe builds without libxml2 lack the DASH demuxer. Feed each
     # track using the initialization and media URLs from the MPD.
     counts = {}
     for kind, (sequence, urls) in mpd.items():
-        assert sequence == 0
+        if starts is None:
+            assert sequence == 0
         data = bytearray()
         for name in urls:
             with urlopen(urljoin(origin.mpd_url, name), timeout=5) as response:
                 data.extend(response.read())
         decoded = subprocess.check_output([
-            "ffprobe", "-v", "error", "-count_frames", "-show_entries",
-            "stream=codec_type,nb_read_frames", "-of", "json", "pipe:0",
+            "ffprobe", "-v", "error", "-count_frames", "-show_packets", "-show_entries",
+            "stream=codec_type,nb_read_frames:packet=pts_time:packet_side_data=skip_samples", "-of", "json", "pipe:0",
         ], input=data, timeout=20)
-        stream, = json.loads(decoded)["streams"]
+        probe = json.loads(decoded)
+        stream, = probe["streams"]
         assert stream["codec_type"] == kind
         counts[kind] = int(stream["nb_read_frames"])
+        if starts:
+            packets = probe["packets"]
+            assert len(packets) == (84 if kind == "video" else 234), (kind, len(packets))
+            step = 1/24 if kind == "video" else 1024/48000
+            for i, packet in enumerate(packets):
+                assert abs(float(packet["pts_time"]) - starts[kind] - i*step) < 1e-6
+            # AAC priming can suppress one decoded frame even on a clipped input.
+            skip = sum(d.get("skip_samples", 0) for d in packets[0].get("side_data_list", []))
+            assert skip == 0 or (kind == "audio" and skip == 1024)
+            assert counts[kind] == len(packets) - skip//1024
     return counts
 
 

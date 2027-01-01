@@ -1,6 +1,6 @@
-//! Coded frame removal for clear fragmented MP4. Only re-encode the boxes at
+//! Append windows and coded frame removal for clear fragmented MP4. Only re-encode the boxes at
 //! the cut boundaries. Compressed samples remain byte-for-byte unchanged.
-use super::{Bytes, Fragment, Init, Track, LIMIT, MAX_SEGMENTS};
+use super::{Bytes, Fragment, Init, TimeRange, Track, LIMIT, MAX_SEGMENTS};
 use mp4_atom::{Decode, Encode, Header, Mdat, Moof, TrunSamples};
 
 #[derive(Clone, Copy)]
@@ -9,10 +9,76 @@ pub(super) struct Sample {
     pub dts: u64,
     pub offset: usize,
     pub timestamp: u64,
+    pub duration: u32,
     pub sync: bool,
 }
 
+// Both tracks of a multiplexed append are checked before either is committed.
+pub(super) struct Prepared {
+    pub segment: Option<(usize, Fragment, Bytes)>,
+    pub need_sync: bool,
+}
+
+impl Prepared {
+    pub fn size(&self) -> usize {
+        self.segment.as_ref().map_or(0, |(_, _, bytes)| bytes.len())
+    }
+}
+
 impl Track {
+    pub(super) fn prepare(&self, f: Fragment, bytes: Bytes, window: TimeRange) -> Option<Prepared> {
+        let init = self.init.as_ref()?;
+        let scale = f64::from(init.scale);
+        let mut need_sync = self.need_sync || self.segments.is_empty();
+        let dropped = Prepared {
+            segment: None,
+            need_sync: true,
+        };
+        if f.end as f64 / scale <= window.start || f.start as f64 / scale >= window.end {
+            return Some(dropped);
+        }
+        let (f, bytes) = if f.start as f64 / scale >= window.start
+            && f.end as f64 / scale < window.end
+            && (!need_sync || f.starts_with_sync)
+        {
+            need_sync = false;
+            (f, bytes)
+        } else {
+            let (moof, payload) = parse(&bytes)?;
+            let mut first = None;
+            let mut stop = None;
+            // MSE compares the sum of the two times in seconds. Rounding
+            // the window to a track tick first changes boundary decisions.
+            init.fragment(&moof, |sample| {
+                let pts = sample.timestamp as f64 / scale;
+                if pts < window.start || pts + f64::from(sample.duration) / scale > window.end {
+                    need_sync = true;
+                    if first.is_some() && stop.is_none() {
+                        stop = Some(sample);
+                    }
+                } else if stop.is_none() && (!need_sync || sample.sync) {
+                    first.get_or_insert(sample);
+                    need_sync = false;
+                }
+            })?;
+            let Some(first) = first else {
+                return Some(dropped);
+            };
+            if first.index == 0 && stop.is_none() {
+                (f, bytes)
+            } else {
+                let end = stop.map_or(payload.len(), |s| s.offset);
+                let count = stop.map_or(usize::MAX, |s| s.index - first.index);
+                piece(init, &moof, &payload[first.offset..end], Some(first), count)?
+            }
+        };
+        let index = self.insertion(&f)?;
+        Some(Prepared {
+            segment: Some((index, f, bytes)),
+            need_sync,
+        })
+    }
+
     pub(super) fn remove(&mut self, start: f64, end: f64, used: &mut usize) -> Option<()> {
         let Some(init) = &self.init else {
             return Some(());

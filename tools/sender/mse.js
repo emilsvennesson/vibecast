@@ -47,6 +47,26 @@ context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if (event.data.clip) {
+      step = "append window";
+      for (const [i,buffer] of buffers.entries()) {
+        await update(buffer,()=>buffer.remove(0,Infinity));
+        buffer.appendWindowStart = 0.5;
+        buffer.appendWindowEnd = 5.51;
+        for (const name of event.data.clip[i]) {
+          const data = await (await fetch("/"+name)).arrayBuffer();
+          await append(buffer,data);
+        }
+        buffer.abort();
+        if (buffer.appendWindowStart !== 0 || buffer.appendWindowEnd !== Infinity)
+          throw Error("abort must reset the window");
+      }
+      if (video.buffered.length !== 1 || video.buffered.start(0) !== 2 ||
+          video.buffered.end(0) !== 5.5) throw Error("clipped range");
+      source.endOfStream();
+      reply({type:"clipped"});
+      return;
+    }
     if (event.data.remove) {
       step = "remove";
       const ended = source.readyState === "ended";
@@ -121,6 +141,7 @@ context.addCustomMessageListener(namespace,async event=>{
       if (aborted.join() !== "abort,end") throw Error("abort events");
     }
     for (const [i,buffer] of buffers.entries()) {
+      if (event.data.clipEnd) buffer.appendWindowEnd = event.data.clipEnd;
       for (const name of event.data.tracks[i]) {
         step = name;
         const bytes = new Uint8Array(await (await fetch("/"+name)).arrayBuffer());
@@ -174,7 +195,7 @@ context.addCustomMessageListener(namespace,async event=>{
     if (event.data.last) source.endOfStream();
     else if (video.paused) await video.play();
     step = "presentation duration";
-    const duration = event.data.duration ?? (event.data.last ? 12 : Infinity);
+    const duration = event.data.duration ?? (event.data.last ? (event.data.clipEnd ?? 12) : Infinity);
     if (source.duration !== duration || video.duration !== duration ||
         video.seekable.length !== 1 || video.seekable.start(0) !== 0 ||
         video.seekable.end(0) !== (duration === Infinity ? video.buffered.end(0) : duration))

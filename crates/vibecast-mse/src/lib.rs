@@ -36,6 +36,7 @@ struct Track {
     scanned: usize,
     init: Option<Init>,
     fragment: Option<Fragment>,
+    need_sync: bool,
     segments: Vec<(Fragment, Bytes)>,
     sequence: u64,
     target: u64,
@@ -55,6 +56,8 @@ struct Init {
 
 #[derive(Clone)]
 struct Fragment {
+    last_pts: u64,
+    starts_with_sync: bool,
     start: u64,
     end: u64,
     size: usize,
@@ -147,9 +150,11 @@ impl Init {
         }
         let mut dts = traf.tfdt.as_ref()?.base_media_decode_time;
         let mut start = u64::MAX;
+        let mut last_pts = 0u64;
         let mut end = 0u64;
         let mut size = 0usize;
         let mut index = 0;
+        let mut starts_with_sync = false;
         for run in &traf.trun {
             if run.samples.len() > 65536 {
                 return None;
@@ -174,15 +179,21 @@ impl Init {
                     .flags
                     .or(h.default_sample_flags)
                     .unwrap_or(self.defaults.default_sample_flags);
+                let sync = flags & 0x10000 == 0 && (flags >> 24) & 3 != 1;
+                if index == 0 {
+                    starts_with_sync = sync;
+                }
                 visit(trim::Sample {
                     index,
                     dts,
                     offset: size,
                     timestamp,
-                    sync: flags & 0x10000 == 0 && (flags >> 24) & 3 != 1,
+                    sync,
+                    duration,
                 });
                 index += 1;
                 start = start.min(timestamp);
+                last_pts = last_pts.max(timestamp);
                 end = end.max(
                     pts.checked_add(u64::from(duration))?
                         .saturating_sub(self.media_time),
@@ -194,14 +205,26 @@ impl Init {
                 }
             }
         }
-        (end > start).then_some(Fragment { start, end, size })
+        (end > start).then_some(Fragment {
+            last_pts,
+            start,
+            end,
+            size,
+            starts_with_sync,
+        })
     }
 }
 
 impl Track {
     // An append can stop inside any box or carry several complete fragments.
     // Publish only after the mdat for a parsed moof has arrived.
-    fn append(&mut self, kind: &str, data: &[u8]) -> Option<()> {
+    fn append(
+        &mut self,
+        kind: &str,
+        data: &[u8],
+        window: TimeRange,
+        used: &mut usize,
+    ) -> Option<()> {
         self.pending.extend_from_slice(data);
         loop {
             let input = &self.pending[self.scanned..];
@@ -242,10 +265,15 @@ impl Track {
                     if size != f.size {
                         return None;
                     }
-                    let index = self.insertion(&f)?;
                     let bytes = self.pending.split_to(self.scanned).freeze();
-                    self.insert(index, f, bytes);
                     self.scanned = 0;
+                    *used -= bytes.len();
+                    let prepared = self.prepare(f, bytes, window)?;
+                    if prepared.size() > LIMIT - *used {
+                        return None;
+                    }
+                    *used += prepared.size();
+                    self.commit(prepared);
                 }
                 _ => return None,
             }
@@ -266,7 +294,11 @@ impl Track {
         Some(i)
     }
 
-    fn insert(&mut self, index: usize, f: Fragment, bytes: Bytes) {
+    fn commit(&mut self, prepared: trim::Prepared) {
+        self.need_sync = prepared.need_sync;
+        let Some((index, f, bytes)) = prepared.segment else {
+            return;
+        };
         if self.target == 0 {
             self.target = (f.end - f.start).div_ceil(u64::from(self.init.as_ref().unwrap().scale));
         }
@@ -274,6 +306,7 @@ impl Track {
     }
 
     fn abort(&mut self) -> usize {
+        self.need_sync = true;
         self.scanned = 0;
         self.fragment = None;
         std::mem::take(&mut self.pending).len()
@@ -448,20 +481,40 @@ impl Presentation {
     }
 
     pub fn append(&self, kind: &str, data: &[u8]) -> Option<()> {
+        self.append_window(
+            kind,
+            data,
+            TimeRange {
+                start: 0.,
+                end: f64::INFINITY,
+            },
+        )
+    }
+
+    /// Keep only complete coded frames in the window, in presentation seconds.
+    pub fn append_window(&self, kind: &str, data: &[u8], window: TimeRange) -> Option<()> {
+        if !window.start.is_finite()
+            || window.start < 0.
+            || window.end.is_nan()
+            || window.end <= window.start
+        {
+            return None;
+        }
         let mut state = self.0.lock().ok()?;
         if state.ended || data.len() > LIMIT - state.used {
             return None;
         }
         if kind == "mux" {
-            return state.append_mux(data);
+            return state.append_mux(data, window);
         }
         if state.mux.is_some() || !matches!(kind, "audio" | "video") {
             return None;
         }
         state.used += data.len();
-        let track = state.tracks.entry(kind.into()).or_default();
-        if track.append(kind, data).is_none() {
-            state.used -= track.abort();
+        let State { tracks, used, .. } = &mut *state;
+        let track = tracks.entry(kind.into()).or_default();
+        if track.append(kind, data, window, used).is_none() {
+            *used -= track.abort();
             return None;
         }
         Some(())
@@ -499,6 +552,9 @@ impl Presentation {
     pub fn abort(&self, kind: &str) {
         if let Ok(mut state) = self.0.lock() {
             if kind == "mux" {
+                for track in state.tracks.values_mut() {
+                    track.need_sync = true;
+                }
                 if let Some(bytes) = state.mux.as_mut() {
                     state.used -= std::mem::take(bytes).len();
                 }
@@ -614,6 +670,10 @@ mod tests {
     }
 
     fn fragment(start: u64) -> Vec<u8> {
+        fragment_with_flags(start, None)
+    }
+
+    fn fragment_with_flags(start: u64, first_flags: Option<u32>) -> Vec<u8> {
         let moof = Moof {
             traf: vec![Traf {
                 tfhd: Tfhd {
@@ -627,7 +687,7 @@ mod tests {
                     data_offset: None,
                     samples: TrunSamples::Inherited {
                         count: 3,
-                        first_flags: None,
+                        first_flags,
                     },
                 }],
                 ..Default::default()
@@ -813,6 +873,63 @@ mod tests {
     }
 
     #[test]
+    fn append_window_keeps_complete_frames_without_changing_existing_data() {
+        let source = Presentation::default();
+        let mut audio = track();
+        let init = audio.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), audio);
+        let first = fragment(0);
+        source.append("audio", &first).unwrap();
+        let window = TimeRange {
+            start: 3.1,
+            end: 5.9,
+        };
+        for chunk in fragment(3072).chunks(7) {
+            source.append_window("audio", chunk, window).unwrap();
+        }
+        let retained = source.read("audio-4096.m4s").unwrap().0;
+        assert!(retained.ends_with(b"cd"));
+        assert_eq!(source.ranges("audio"), [0., 3., 4., 5.]);
+        assert_eq!(source.read("audio-0.m4s").unwrap().0, first);
+        source
+            .append_window("audio", &fragment(6144), window)
+            .unwrap();
+        assert_eq!(source.retained_bytes(), first.len() + retained.len());
+        assert_eq!(source.end(), Some(5.));
+    }
+
+    #[test]
+    fn dropped_frame_requires_a_sync_sample_even_after_window_changes() {
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        init.defaults.default_sample_flags = 0x01010000;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("video".into(), video);
+        let keyframe = |time| fragment_with_flags(time, Some(0x02000000));
+        source
+            .append_window("video", &keyframe(0), TimeRange { start: 0., end: 2. })
+            .unwrap();
+        source.append("video", &fragment(3072)).unwrap();
+        assert_eq!(source.ranges("video"), [0., 2.]);
+        source.append("video", &keyframe(6144)).unwrap();
+        assert_eq!(source.ranges("video"), [0., 2., 6., 9.]);
+    }
+
+    #[test]
     fn removing_one_track_releases_initialization_fragments_and_pending_bytes() {
         let source = Presentation::default();
         {
@@ -857,14 +974,7 @@ mod tests {
         init.media_time = 0;
         init.scale = 1024;
         init.defaults.default_sample_flags = 0x01010000;
-        let mut moof = Moof::decode(&mut &data[..]).unwrap();
-        moof.traf[0].trun[0].samples = TrunSamples::Inherited {
-            count: 3,
-            first_flags: Some(0x02000000),
-        };
-        let mut sync = Vec::new();
-        moof.encode(&mut sync).unwrap();
-        sync.extend_from_slice(&data[data.len() - 14..]);
+        let sync = fragment_with_flags(0, Some(0x02000000));
         source
             .0
             .lock()
