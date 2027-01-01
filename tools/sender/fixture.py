@@ -165,15 +165,15 @@ class Origin(BaseHTTPRequestHandler):
             self.server.captions.set()
             mime = "text/vtt"
             body = b"WEBVTT\n\n00:00:00.000 --> 00:00:50.000\nSender caption\n"
-        elif self.path == "/event.m3u8":
+        elif self.path in ("/event.m3u8", "/video0.m3u8", "/video1.m3u8"):
             mime = "application/vnd.apple.mpegurl"
-            body = (self.server.event / "event.m3u8").read_bytes()
+            body = (self.server.event / self.path[1:]).read_bytes()
             if not self.server.ended:
                 body = body.split(b"#EXT-X-ENDLIST")[0]
-        elif re.fullmatch(r"/event[0-9]+[.]ts", self.path):
+        elif re.fullmatch(r"/video[01]-[0-9]+[.]ts", self.path):
             mime = "video/mp2t"
             body = (self.server.event / self.path[1:]).read_bytes()
-            if self.path == "/event17.ts":
+            if self.path.endswith("-17.ts"):
                 self.server.final_segment.set()
             self.server.reads.set()
         elif self.path == "/unresolved.mpd":
@@ -547,9 +547,13 @@ def exercise_live(cast, origin, dynamic, cast_port):
             return (current["playerState"] == "PLAYING" and origin.reads.is_set()
                     and low < current["currentTime"] < high)
 
-        media_request(cast, "LOAD", media=media)
+        # Exercise the direct media playlist first, then let the player choose
+        # a variant via the master for the complete event-to-replay transition.
+        media_request(cast, "LOAD", media=dict(media, contentUrl=origin.root + "/video0.m3u8"))
         wait_for("event live edge", lambda: playing(16, 36), 20)
+        assert status()["liveSeekableRange"]["isLiveDone"] is False
         origin.reads.clear()
+        origin.final_segment.clear()
         media_request(cast, "LOAD", media=media, currentTime=0)
         wait_for("event DVR start", lambda: playing(0.1, 8), 20)
         media_request(cast, "SEEK", currentTime=12)
@@ -1808,7 +1812,10 @@ def run(
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
                 "-t", "36", "-c:v", "libx264", "-preset", "veryfast", "-g", "48",
                 "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event",
-                str(origin.event / "event.m3u8"),
+                "-map", "0:v", "-map", "0:v", "-s:v:1", "160x90",
+                "-b:v:0", "500k", "-b:v:1", "150k", "-var_stream_map", "v:0 v:1",
+                "-master_pl_name", "event.m3u8", "-hls_segment_filename",
+                str(origin.event / "video%v-%d.ts"), str(origin.event / "video%v.m3u8"),
             ], check=True)
         elif cors or (kodi and name in ("controls","tracks")):
             origin.direct, origin.relay = threading.Event(), threading.Event()

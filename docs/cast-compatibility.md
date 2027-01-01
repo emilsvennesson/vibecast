@@ -435,8 +435,11 @@ support and changes across periods.
   They check that the default start is in the latter part of the stream
   (players choose their own live delay), explicit zero plays near the start,
   and a paused player can resume and finish after ENDLIST. When the player
-  supplies no range, the proxy can infer one for a single HLS EVENT playlist
-  from complete segments. This excludes sliding windows and variant playlists.
+  supplies no range, the proxy infers one from complete segments of a direct
+  EVENT playlist or a primary variant under one master. The fixture loads
+  both forms and offers two video resolutions. Alternate rendition and
+  I-frame playlists cannot end the event. Sliding windows still require
+  a player range. Switching variants mid-event remains unverified.
   Kodi position reports near EOF vary, so these checks require the final
   segment request and FINISHED but do not assert frame-accurate playback.
   Chrome can keep an infinite media duration after the playlist becomes

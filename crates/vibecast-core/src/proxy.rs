@@ -19,7 +19,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use vibecast_player_api::headers::{filter_upstream_response_headers, HOP_BY_HOP_REQUEST_HEADERS};
 use vibecast_player_api::{
     append_segment_query, default_manifest_content_type, infer_manifest_kind,
-    manifest_route_suffix, normalize_manifest_bytes, proxy_hls_children, DrmPayload,
+    manifest::proxy_hls_playlists, manifest_route_suffix, normalize_manifest_bytes, DrmPayload,
     DrmSystem as WireDrmSystem, LicenseHandler, LicenseRequest as WireLicenseRequest,
     LicenseResponse as WireLicenseResponse, ManifestHandler, ManifestKind, ManifestProxyRequest,
     ManifestProxyResponse, PlaybackMediaPayload, PlaybackStreamPayload, ProxyResult, RouteId,
@@ -55,7 +55,12 @@ pub(crate) struct ManifestRoute {
     pub request_headers: HeaderMap,
     /// Upstream URLs of the HLS child playlists this route has rewritten to
     /// `?child={index}`.
-    pub children: Mutex<Vec<String>>,
+    children: Mutex<Vec<Playlist>>,
+}
+
+struct Playlist {
+    url: String,
+    primary: bool,
 }
 
 impl ManifestRoute {
@@ -78,9 +83,9 @@ impl ManifestRoute {
     fn tokenize(&self, body: Vec<u8>, route_file: &str, relay: Option<&Relay>) -> Vec<u8> {
         let query = self.segment_query.as_deref().unwrap_or("");
         if self.kind == ManifestKind::Hls {
-            if let Some(master) =
-                proxy_hls_children(&body, route_file, query, |uri| self.child(uri))
-            {
+            if let Some(master) = proxy_hls_playlists(&body, route_file, query, |uri, primary| {
+                self.child(uri, primary)
+            }) {
                 return master;
             }
         }
@@ -94,13 +99,16 @@ impl ManifestRoute {
     }
 
     /// The index of child playlist `uri`, registering it on first sight.
-    fn child(&self, uri: &str) -> usize {
+    fn child(&self, uri: &str, primary: bool) -> usize {
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
         children
             .iter()
-            .position(|child| child == uri)
+            .position(|child| child.url == uri && child.primary == primary)
             .unwrap_or_else(|| {
-                children.push(uri.to_string());
+                children.push(Playlist {
+                    url: uri.to_string(),
+                    primary,
+                });
                 children.len() - 1
             })
     }
@@ -279,12 +287,24 @@ impl ManifestHandler for SessionProxy {
         } else {
             format!("{}{suffix}", request.route_id)
         };
+        let (child_url, primary) = match request.child {
+            Some(index) => {
+                let children = route
+                    .children
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                match children.get(index) {
+                    Some(child) => (Some(child.url.clone()), child.primary),
+                    None => return Ok(error_manifest(404, "unknown child playlist")),
+                }
+            }
+            None => (None, true),
+        };
+
         let process = |body: Vec<u8>| {
-            // Only a single media playlist has an unambiguous active timeline.
-            if route.kind == ManifestKind::Hls
-                && self.manifest_routes.len() == 1
-                && request.child.is_none()
-            {
+            // Alternate audio, subtitles and trick-play playlists may finish
+            // independently. Only the main presentation can signal live end.
+            if route.kind == ManifestKind::Hls && self.manifest_routes.len() == 1 && primary {
                 if let Some(range) = event_range(&body) {
                     let mut current = self.event.lock().unwrap_or_else(PoisonError::into_inner);
                     if current.is_none_or(|old| !old.is_live_done && old.end <= range.end) {
@@ -293,20 +313,6 @@ impl ManifestHandler for SessionProxy {
                 }
             }
             route.tokenize(body, &route_file, request.relay.then_some(&self.relay))
-        };
-
-        let child_url = match request.child {
-            Some(index) => {
-                let children = route
-                    .children
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                match children.get(index) {
-                    Some(url) => Some(url.clone()),
-                    None => return Ok(error_manifest(404, "unknown child playlist")),
-                }
-            }
-            None => None,
         };
 
         // Inline manifests go through the same normalization as remote ones.
@@ -1029,17 +1035,23 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/master.m3u8"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo/hi.m3u8\n"),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo/hi.m3u8\n\
+                     #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"cc\",URI=\"cc.m3u8\"\n",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(path("/cc.m3u8"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:8,\ns.vtt\n#EXT-X-ENDLIST\n",
+            ))
             .mount(&server)
             .await;
         Mock::given(method("GET"))
             .and(path("/video/hi.m3u8"))
             .and(query_param("t", "1"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
-                "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://key\"\n\
+                "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://key\"\n\
                  #EXTINF:4.0,\ns1.m4s\n",
             ))
             .expect(1)
@@ -1082,6 +1094,14 @@ mod tests {
             "{child}"
         );
         assert!(child.contains(r#"URI="skd://key""#), "{child}");
+
+        let window = proxy.event_range().unwrap();
+        assert_eq!(window.end, 4.0);
+        let captions = proxy.handle_manifest(request(Some(1))).await.unwrap();
+        assert_eq!(captions.status, 200);
+        let window = proxy.event_range().unwrap();
+        assert!(!window.is_live_done);
+        assert_eq!(window.end, 4.0);
 
         let unknown = proxy.handle_manifest(request(Some(9))).await.unwrap();
         assert_eq!(unknown.status, 404);

@@ -301,6 +301,18 @@ pub fn proxy_hls_children(
     query: &str,
     mut register: impl FnMut(&str) -> usize,
 ) -> Option<Vec<u8>> {
+    proxy_hls_playlists(body, route_file, query, |uri, _| register(uri))
+}
+
+/// Like [`proxy_hls_children`], with a flag identifying primary variant URLs.
+/// Alternate renditions and I-frame playlists appear in URI attributes.
+#[must_use]
+pub fn proxy_hls_playlists(
+    body: &[u8],
+    route_file: &str,
+    query: &str,
+    mut register: impl FnMut(&str, bool) -> usize,
+) -> Option<Vec<u8>> {
     let text = String::from_utf8_lossy(body);
     if !text.lines().any(|line| {
         let line = line.trim_start();
@@ -308,7 +320,12 @@ pub fn proxy_hls_children(
     }) {
         return None;
     }
-    let mut child = |uri: &str| format!("{route_file}?child={}", register(&with_query(uri, query)));
+    let mut child = |uri: &str, primary| {
+        format!(
+            "{route_file}?child={}",
+            register(&with_query(uri, query), primary)
+        )
+    };
     let mut out = String::with_capacity(text.len());
     for line in split_lines_keepends(&text) {
         let (body, ending) = split_line_ending(line);
@@ -319,12 +336,12 @@ pub fn proxy_hls_children(
             .iter()
             .any(|tag| stripped.starts_with(tag))
         {
-            out.push_str(&map_hls_uri_attrs(body, &mut child));
+            out.push_str(&map_hls_uri_attrs(body, |url| child(url, false)));
             out.push_str(ending);
         } else if stripped.starts_with('#') {
             out.push_str(line);
         } else {
-            out.push_str(&child(stripped));
+            out.push_str(&child(stripped, true));
             out.push_str(ending);
         }
     }
