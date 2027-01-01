@@ -168,6 +168,8 @@ fn media(
             segment_request: hooks["segmentRequest"] == true,
             segment_response: hooks["segmentResponse"] == true,
             captions_request: hooks["captionsRequest"] == true,
+            license_request: hooks["licenseRequest"] == true,
+            license_response: hooks["licenseResponse"] == true,
         });
     }
     if let Some(url) = config["licenseUrl"].as_str().filter(|s| !s.is_empty()) {
@@ -348,14 +350,15 @@ impl AppSession for Session {
         self.prepare_request(ctx, id, resource, request).await
     }
 
-    async fn segment_response(
+    async fn binary_response(
         &self,
         ctx: &AppContext,
         id: u64,
+        resource: vibecast_sdk::NetworkResource,
         headers: &vibecast_sdk::HeaderMap,
         body: Vec<u8>,
     ) -> Result<Vec<u8>, MediaResolveError> {
-        let event = json!({"type":"network","id":id,"resource":"segment","headers":network::headers(headers)});
+        let event = json!({"type":"network","id":id,"resource":network::name(resource),"headers":network::headers(headers)});
         self.0
             .call_bytes(ctx, event, Some(body))
             .await
@@ -1433,7 +1436,13 @@ mod tests {
         assert!(first.segment_response);
         let body = app
             .session
-            .segment_response(&ctx, first.id, &Default::default(), vec![0; 10_000_000])
+            .binary_response(
+                &ctx,
+                first.id,
+                vibecast_sdk::NetworkResource::Segment,
+                &Default::default(),
+                vec![0; 10_000_000],
+            )
             .await
             .unwrap();
         assert_eq!(body.len(), 9_999_998);
@@ -1496,6 +1505,7 @@ mod tests {
                 url: "https://media.example/child.m3u8".into(),
                 headers: headers.clone(),
                 timeout: None,
+                content: None,
             };
             let out = app
                 .session
@@ -1572,6 +1582,81 @@ mod tests {
             .await
             .unwrap();
         assert!(clear.streams[0].drm.is_none());
+    }
+
+    #[tokio::test]
+    async fn license_hooks_edit_bytes_and_reject_insecure_targets() {
+        use vibecast_sdk::{NetworkRequest, NetworkResource::License};
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          p.setMediaPlaybackInfoHandler((request, options)=>{
+            options.licenseUrl = "https://license.example/initial";
+            options.protectionSystem = cast.framework.ContentProtection.WIDEVINE;
+            options.licenseRequestHandler = async info=>{
+              if (!(info.content instanceof Uint8Array) || info.content[1] !== 255) throw Error();
+              info.url = info.url.replace("/initial","/modified");
+              info.content = info.content.subarray(1);
+              info.headers["x-edited"] = "yes";
+              info.timeoutInterval = 1800;
+            };
+            options.licenseHandler = async (data, info)=>{
+              if (info.headers["x-fixture"] !== "1") throw Error();
+              return Uint8Array.of(data[1],data[0]);
+            };
+            return options;
+          });
+          p.setMediaUrlResolver(()=>"https://media.example/movie.mpd");
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        let hooks = app
+            .session
+            .resolve_media(&ctx, &load("first"))
+            .await
+            .unwrap()
+            .network
+            .unwrap();
+        assert!(hooks.license_request && hooks.license_response);
+        let request = |scheme: &str| NetworkRequest {
+            url: format!("{scheme}://license.example/initial"),
+            headers: Default::default(),
+            content: Some(vec![0, 255, 0]),
+            timeout: None,
+        };
+        let edited = app
+            .session
+            .network_request(&ctx, hooks.id, License, request("https"))
+            .await
+            .unwrap();
+        assert_eq!(edited.url, "https://license.example/modified");
+        assert_eq!(edited.headers["x-edited"], "yes");
+        assert_eq!(edited.timeout.unwrap().as_millis(), 1800);
+        assert_eq!(edited.content.unwrap(), [255, 0]);
+        assert!(app
+            .session
+            .network_request(&ctx, hooks.id, License, request("http"))
+            .await
+            .is_err());
+        let mut headers = vibecast_sdk::HeaderMap::new();
+        assert!(app
+            .session
+            .binary_response(&ctx, hooks.id, License, &headers, vec![255, 0])
+            .await
+            .is_err());
+        headers.insert("x-fixture", "1".parse().unwrap());
+        let data = app
+            .session
+            .binary_response(&ctx, hooks.id, License, &headers, vec![255, 0])
+            .await
+            .unwrap();
+        assert_eq!(data, [0, 255]);
     }
 
     #[tokio::test]

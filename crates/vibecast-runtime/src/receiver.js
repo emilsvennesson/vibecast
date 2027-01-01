@@ -135,7 +135,9 @@
       manifestResponse:typeof options.manifestHandler === "function",
       segmentRequest:typeof options.segmentRequestHandler === "function",
       segmentResponse:typeof options.segmentHandler === "function",
-      captionsRequest:typeof options.captionsRequestHandler === "function"};
+      captionsRequest:typeof options.captionsRequestHandler === "function",
+      licenseRequest:typeof options.licenseRequestHandler === "function",
+      licenseResponse:typeof options.licenseHandler === "function"};
     networks.set(id, {...options});
     networks.delete(id - 2);
     return Object.values(hooks).includes(true) ? hooks : undefined;
@@ -154,8 +156,11 @@
     if (!options) throw Error("expired load");
     if (event.request) {
       const request = Object.assign(new NetworkRequestInfo(), event.request);
+      if (bytes) request.content = bytes;
       await options[event.resource + "RequestHandler"](request);
-      return request;
+      if (bytes) binaryOutput = request.content;
+      return {url:request.url, headers:request.headers, timeoutInterval:request.timeoutInterval,
+        withCredentials:request.withCredentials};
     }
     const response = Object.assign(new NetworkResponseInfo(), {headers:event.headers});
     if (bytes) {

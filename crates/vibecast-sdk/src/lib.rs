@@ -279,11 +279,12 @@ pub trait AppSession: Send + Sync {
         Ok(request)
     }
 
-    /// Transform media bytes before returning them to the player.
-    async fn segment_response(
+    /// Transform segment or license bytes before returning them to the player.
+    async fn binary_response(
         &self,
         _ctx: &AppContext,
         _id: u64,
+        _resource: NetworkResource,
         _headers: &HeaderMap,
         body: Vec<u8>,
     ) -> Result<Vec<u8>, MediaResolveError> {

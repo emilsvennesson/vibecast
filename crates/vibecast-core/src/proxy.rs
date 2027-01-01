@@ -162,9 +162,7 @@ impl LicenseHandler for SessionProxy {
             upstream_url: upstream_url.clone(),
             headers: route.headers.clone(),
         };
-        let forwarder = DefaultLicenseForwarder {
-            http: self.ctx.http.clone(),
-        };
+        let forwarder = DefaultLicenseForwarder(self);
         tracing::info!(
             session_id = %request.session_id,
             req_bytes,
@@ -304,6 +302,7 @@ impl ManifestHandler for SessionProxy {
             url: url.into(),
             headers,
             timeout: None,
+            content: None,
         };
         if let Some(hooks) = self.network.filter(|h| h.manifest_request) {
             fetch = match self
@@ -400,19 +399,21 @@ impl ManifestHandler for SessionProxy {
 }
 
 /// The default license behavior: merge headers and POST to the upstream URL.
-struct DefaultLicenseForwarder {
-    http: reqwest::Client,
-}
+struct DefaultLicenseForwarder<'a>(&'a SessionProxy);
 
-impl DefaultLicenseForwarder {
+impl DefaultLicenseForwarder<'_> {
     async fn post(
         &self,
-        request: &LicenseRequest,
-        route: &SdkLicenseRoute,
-    ) -> Result<LicenseResponse, reqwest::Error> {
+        request: LicenseRequest,
+        route: SdkLicenseRoute,
+    ) -> ProxyResult<LicenseResponse> {
+        use vibecast_sdk::{NetworkRequest, NetworkResource::License};
+        let proxy = self.0;
+        let failed =
+            || vibecast_player_api::ProxyError::Upstream("license forwarding failed".into());
         // Route headers take precedence; add non-hop-by-hop request headers that
         // the route did not already set.
-        let mut headers = route.headers.clone();
+        let mut headers = route.headers;
         for (name, value) in &request.headers {
             if HOP_BY_HOP_REQUEST_HEADERS.contains(&name.as_str()) {
                 continue;
@@ -427,13 +428,40 @@ impl DefaultLicenseForwarder {
             }
         }
 
-        let response = self
-            .http
-            .post(&route.upstream_url)
-            .headers(headers)
-            .body(request.body.clone())
-            .send()
-            .await?;
+        let mut fetch = NetworkRequest {
+            url: route.upstream_url,
+            headers,
+            content: Some(request.body),
+            timeout: None,
+        };
+        if let Some(h) = proxy.network.filter(|h| h.license_request) {
+            fetch = proxy
+                .app
+                .network_request(&proxy.ctx, h.id, License, fetch)
+                .await
+                .map_err(|_| failed())?;
+        }
+        // Never replay a receiver's binary POST or custom headers on a redirect.
+        let client = if proxy
+            .network
+            .is_some_and(|h| h.license_request || h.license_response)
+        {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|_| failed())?
+        } else {
+            proxy.ctx.http.clone()
+        };
+        let mut post = client
+            .post(fetch.url)
+            .headers(fetch.headers)
+            .body(fetch.content.ok_or_else(failed)?);
+        if let Some(timeout) = fetch.timeout {
+            post = post.timeout(timeout);
+        }
+        let mut response = post.send().await.map_err(|_| failed())?;
         let status = response.status().as_u16();
         let content_type = response
             .headers()
@@ -441,7 +469,19 @@ impl DefaultLicenseForwarder {
             .and_then(|value| value.to_str().ok())
             .unwrap_or("application/octet-stream")
             .to_string();
-        let body = response.bytes().await?.to_vec();
+        let body = if let Some(h) = proxy
+            .network
+            .filter(|h| h.license_response && response.status().is_success())
+        {
+            let data = crate::relay::callback_body(&mut response).await?;
+            proxy
+                .app
+                .binary_response(&proxy.ctx, h.id, License, response.headers(), data)
+                .await
+                .map_err(|_| failed())?
+        } else {
+            response.bytes().await.map_err(|_| failed())?.to_vec()
+        };
         Ok(LicenseResponse {
             body,
             content_type,
@@ -451,12 +491,12 @@ impl DefaultLicenseForwarder {
 }
 
 #[async_trait]
-impl LicenseForwarder for DefaultLicenseForwarder {
+impl LicenseForwarder for DefaultLicenseForwarder<'_> {
     async fn forward(&self, request: LicenseRequest, route: SdkLicenseRoute) -> LicenseResponse {
-        match self.post(&request, &route).await {
+        match self.post(request, route).await {
             Ok(response) => response,
-            Err(error) => {
-                tracing::warn!(timeout = error.is_timeout(), "license forward failed");
+            Err(_) => {
+                tracing::warn!("license forward failed");
                 LicenseResponse {
                     body: b"app license resolution failed".to_vec(),
                     content_type: "application/octet-stream".to_string(),
@@ -676,6 +716,105 @@ mod tests {
             ReceiverContext::new("vibecast", "Model", "dev", PathBuf::new()),
             Arc::new(NoopSenderChannel),
         )
+    }
+
+    #[tokio::test]
+    async fn license_proxy_transforms_success_only_and_does_not_replay_redirects() {
+        use vibecast_sdk::{NetworkHooks, NetworkRequest, NetworkResource};
+        use wiremock::{
+            matchers::{body_bytes, header, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        struct Fixture;
+        #[async_trait]
+        impl AppSession for Fixture {
+            async fn resolve_media(
+                &self,
+                _: &AppContext,
+                _: &LoadRequest,
+            ) -> Result<PlaybackMedia, MediaResolveError> {
+                unreachable!()
+            }
+            async fn network_request(
+                &self,
+                _: &AppContext,
+                id: u64,
+                kind: NetworkResource,
+                mut request: NetworkRequest,
+            ) -> Result<NetworkRequest, MediaResolveError> {
+                assert!(id == 42 && kind == NetworkResource::License);
+                request.content.as_mut().unwrap().reverse();
+                request.headers.insert("x-test", "edited".parse().unwrap());
+                request.url.push_str("/edited");
+                Ok(request)
+            }
+            async fn binary_response(
+                &self,
+                _: &AppContext,
+                id: u64,
+                kind: NetworkResource,
+                headers: &HeaderMap,
+                mut data: Vec<u8>,
+            ) -> Result<Vec<u8>, MediaResolveError> {
+                assert!(id == 42 && kind == NetworkResource::License);
+                assert_eq!(headers["x-response"], "ok");
+                data.reverse();
+                Ok(data)
+            }
+        }
+        let server = MockServer::start().await;
+        for status in [200, 403, 307] {
+            let mut response = ResponseTemplate::new(status).set_body_bytes(vec![0, 255]);
+            if status == 307 {
+                response = response.insert_header("location", "/unexpected");
+            }
+            if status == 200 {
+                response = response.insert_header("x-response", "ok");
+            }
+            Mock::given(method("POST"))
+                .and(path(format!("/{status}/edited")))
+                .and(header("x-test", "edited"))
+                .and(body_bytes(vec![255, 0]))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let id = RouteId::license(0);
+            let route = LicenseRoute {
+                system: DrmSystem::Widevine,
+                upstream_url: format!("{}/{status}", server.uri()),
+                headers: HeaderMap::new(),
+            };
+            let mut proxy = SessionProxy::new(
+                Arc::new(Fixture),
+                test_context(),
+                HashMap::new(),
+                HashMap::from([(id, route)]),
+            );
+            proxy.network = Some(NetworkHooks {
+                id: 42,
+                license_request: true,
+                license_response: true,
+                manifest_request: false,
+                manifest_response: false,
+                segment_request: false,
+                segment_response: false,
+                captions_request: false,
+            });
+            let out = proxy
+                .handle_license(WireLicenseRequest {
+                    route_id: Some(id),
+                    body: vec![0, 255],
+                    headers: HeaderMap::new(),
+                    content_type: "application/octet-stream".into(),
+                    session_id: "sess".into(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(out.status, status);
+            assert_eq!(out.body, if status == 200 { [255, 0] } else { [0, 255] });
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
     }
 
     fn inline_media() -> PlaybackMedia {

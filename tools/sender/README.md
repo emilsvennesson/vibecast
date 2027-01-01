@@ -268,14 +268,20 @@ remain open for 65 seconds. Scripts are limited to 4 MiB each, other text
 responses to 2 MiB and POST bodies to 256 KiB.
 
 CAF playback configuration can supply an HTTPS license URL and protection
-system to the normal player license route. Browser rendering, persistent account
-storage, binary HTTP bodies, native receiver apps and scripted license
-callbacks remain outside the supported subset. Launch alone does not verify
-a service's setup protocol or playback.
+system to the normal player license route. The proxy runs per-load request
+hooks for manifests, segments, sidecar captions and licenses. Response hooks
+can edit manifest text or transform segment and license bytes. Binary callbacks
+use Uint8Array views with a 16 MiB limit per input and output, subject to the
+realm's heap limit. License callbacks require HTTPS and do not follow redirects.
+The license tests use synthetic bytes and do not verify protected playback.
+The runtime does not supply Shaka-specific request objects. Browser rendering,
+persistent account storage, binary fetch/XHR bodies and native receiver apps
+remain outside the supported subset.
 
 Core routing normalizes recognized DASH and HLS across providers, including
-HLS child playlists. Media stays direct unless the stream declares required
-headers or the browser encounters a segment network error. The browser tries
+HLS child playlists. Segment hooks and required stream headers select the
+relay immediately. Otherwise media stays direct until the browser encounters
+a segment network error. The browser tries
 the supplied `relayUrl` once for that candidate. Kodi and older players use the
 initial route. A generic player error cannot identify a CORS failure. Proxy
 targets are registered per load, support byte ranges, and discard sensitive

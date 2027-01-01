@@ -96,6 +96,21 @@ impl Target {
     }
 }
 
+pub(crate) async fn callback_body(response: &mut reqwest::Response) -> ProxyResult<Vec<u8>> {
+    let mut input = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ProxyError::Upstream("media read failed".into()))?
+    {
+        if input.len() + chunk.len() > 16 * 1024 * 1024 {
+            return Err(ProxyError::Upstream("callback body too large".into()));
+        }
+        input.extend_from_slice(&chunk);
+    }
+    Ok(input)
+}
+
 impl Relay {
     pub fn register_public(&self, raw: &str) -> Option<String> {
         let url = Url::parse(raw).ok()?;
@@ -228,11 +243,12 @@ impl Relay {
             url: url.into(),
             headers: upstream,
             timeout: None,
+            content: None,
         };
         if let Some((app, ctx, hooks)) = callbacks.filter(|(_, _, h)| match target.kind {
             NetworkResource::Segment => h.segment_request,
             NetworkResource::Captions => h.captions_request,
-            NetworkResource::Manifest => false,
+            NetworkResource::Manifest | NetworkResource::License => false,
         }) {
             request = app
                 .network_request(ctx, hooks.id, target.kind, request)
@@ -274,20 +290,10 @@ impl Relay {
             }
         }
         let body = if let Some((app, ctx, hooks)) = transform {
-            let mut input = Vec::new();
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| ProxyError::Upstream("media read failed".into()))?
-            {
-                if input.len() + chunk.len() > 16 * 1024 * 1024 {
-                    return Err(ProxyError::Upstream("segment too large".into()));
-                }
-                input.extend_from_slice(&chunk);
-            }
+            let input = callback_body(&mut response).await?;
             let len = input.len();
             let data = app
-                .segment_response(ctx, hooks.id, response.headers(), input)
+                .binary_response(ctx, hooks.id, target.kind, response.headers(), input)
                 .await
                 .map_err(|_| ProxyError::Upstream("segment callback failed".into()))?;
             if data.len() != len && response.status() == http::StatusCode::PARTIAL_CONTENT {

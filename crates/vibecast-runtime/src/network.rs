@@ -19,6 +19,16 @@ pub(super) fn headers(input: &HeaderMap) -> Value {
     )
 }
 
+pub(super) fn name(resource: vibecast_sdk::NetworkResource) -> &'static str {
+    use vibecast_sdk::NetworkResource::*;
+    match resource {
+        Manifest => "manifest",
+        Segment => "segment",
+        Captions => "captions",
+        License => "license",
+    }
+}
+
 impl Session {
     pub(super) async fn prepare_request(
         &self,
@@ -27,23 +37,27 @@ impl Session {
         resource: vibecast_sdk::NetworkResource,
         mut request: NetworkRequest,
     ) -> Result<NetworkRequest, MediaResolveError> {
-        use vibecast_sdk::NetworkResource::*;
-        let kind = match resource {
-            Manifest => "manifest",
-            Segment => "segment",
-            Captions => "captions",
-        };
+        let kind = name(resource);
         let info = json!({"url":request.url,"headers":headers(&request.headers)});
-        let result = self
-            .dispatch(
+        let (result, content) = self
+            .0
+            .call_bytes(
                 ctx,
                 json!({"type":"network","id":id,"resource":kind,"request":info}),
+                request.content.take(),
             )
-            .await?;
+            .await
+            .map_err(|_| invalid())?;
+        request.content = content;
         let url = result["url"]
             .as_str()
             .and_then(worker::media_url)
             .ok_or_else(invalid)?;
+        if resource == vibecast_sdk::NetworkResource::License
+            && (url.scheme() != "https" || request.content.is_none())
+        {
+            return Err(invalid());
+        }
         request.headers.clear();
         for (name, value) in result["headers"].as_object().ok_or_else(invalid)? {
             let name = HeaderName::try_from(name).map_err(|_| invalid())?;

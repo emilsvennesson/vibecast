@@ -149,6 +149,8 @@ pub struct NetworkHooks {
     pub segment_request: bool,
     pub segment_response: bool,
     pub captions_request: bool,
+    pub license_request: bool,
+    pub license_response: bool,
 }
 
 /// Resource selected by the receiver's media engine.
@@ -157,10 +159,12 @@ pub enum NetworkResource {
     Manifest,
     Segment,
     Captions,
+    License,
 }
 
 /// A media fetch before transmission. Never log headers, bodies or URLs.
 pub struct NetworkRequest {
+    pub content: Option<Vec<u8>>,
     pub url: String,
     pub headers: http::HeaderMap,
     pub timeout: Option<std::time::Duration>,
