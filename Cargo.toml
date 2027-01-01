@@ -122,3 +122,7 @@ debug = false
 [profile.release]
 strip = true
 lto = "thin"
+
+# UniFFI reads the ELF symbol table to generate Python bindings on Linux.
+[profile.release.package.cast-receiver-ffi]
+strip = "debuginfo"
