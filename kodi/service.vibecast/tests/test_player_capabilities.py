@@ -84,12 +84,42 @@ def register_frame_for(config):
 
 
 class StreamProtocolTests(unittest.TestCase):
+    def test_gapless_cleanup_preserves_playlist_edited_by_user(self):
+        service = VibecastService.__new__(VibecastService)
+        playlist = unittest.mock.MagicMock()
+        playlist.size.return_value = 1
+        playlist[0].getPath.return_value = "other"
+        service._music_queue = playlist
+        service._music_paths = ["ours"]
+        service._release_playlist()
+        playlist.clear.assert_not_called()
+        self.assertIsNone(service._music_queue)
+
+    def test_only_matching_preload_cancels_the_queued_item(self):
+        service = VibecastService.__new__(VibecastService)
+        playlist = unittest.mock.MagicMock()
+        playlist.size.return_value = 2
+        playlist.__getitem__.side_effect = [
+            Mock(getPath=lambda path=path: path) for path in ["a", "b", "a", "b"]
+        ]
+        service._active_session_id = "session"
+        service._music_queue = playlist
+        service._music_paths = ["a", "b"]
+        service._queued_token = 9
+        service._advancing = False
+        service._handle_preload({"sessionId": "session", "preloadId": 8})
+        playlist.remove.assert_not_called()
+        service._handle_preload({"sessionId": "session", "preloadId": 9})
+        playlist.remove.assert_called_once_with("b")
+        self.assertEqual(service._music_paths, ["a"])
+
     def test_metadata_waits_for_active_item_and_does_not_restart_playback(self):
         player = VibecastService.__new__(VibecastService)
         player._state_lock = threading.RLock()
         player._active_session_id = "session"
         player._active_media = {"streams": [{"url": "https://example.test/movie"}]}
         player._player = Mock()
+        player._queued_token = None
         player._av_started = False
         player._pending_seek = 0
         player._autoplay_enabled = True

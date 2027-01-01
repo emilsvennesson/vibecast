@@ -152,6 +152,15 @@ struct AppPlaybackEvent {
     command: AppPlaybackCommand,
 }
 
+fn is_progressive_audio(media: &PlaybackMedia) -> bool {
+    media.stream_type == vibecast_sdk::StreamType::Buffered
+        && media.streams.first().is_some_and(|s| {
+            s.drm.is_none()
+                && s.content_type.starts_with("audio/")
+                && crate::proxy::manifest_kind_for(s).is_none()
+        })
+}
+
 fn inherit_track_info(media: &mut PlaybackMedia, original: &MediaInfo) {
     if media.tracks.is_empty() {
         media.tracks.clone_from(&original.tracks);
@@ -1270,6 +1279,13 @@ impl DeviceHub {
         if let Some(original) = &coordinator.current_media {
             inherit_track_info(&mut media, original);
         }
+        let gapless = self.player.supports_gapless_audio()
+            && coordinator.allows_gapless()
+            && coordinator.playback_rate == 1.0
+            && is_progressive_audio(&media);
+        let preload_id = prepared
+            .as_ref()
+            .and_then(|p| std::num::NonZeroU64::new(p.id));
         self.unregister_proxies(session_id);
         let (media, mut payload) =
             if let Some(payload) = prepared.as_mut().and_then(|p| p.payload.take()) {
@@ -1279,6 +1295,8 @@ impl DeviceHub {
                 self.attach_proxies(session_id, session_id, load_id, media)
             };
         payload.start_time = media.start_time;
+        payload.gapless = gapless;
+        payload.preload_id = preload_id;
         payload.load_id = Some(load_id);
 
         tracing::info!(
@@ -1349,9 +1367,17 @@ impl DeviceHub {
         media: &PlaybackMedia,
     ) -> Option<Box<PlayerPreload>> {
         let first = media.streams.first()?;
-        if !self.player.supports_preload()
-            || first.drm.is_some()
-            || crate::proxy::manifest_kind_for(first).is_none()
+        let coordinator = &self.sessions[session_id].coordinator;
+        let gapless = self.player.supports_gapless_audio()
+            && coordinator.allows_gapless()
+            && coordinator.playback_rate == 1.0
+            && media.autoplay
+            && media.start_time == 0.0
+            && is_progressive_audio(media);
+        if !gapless
+            && (!self.player.supports_preload()
+                || first.drm.is_some()
+                || crate::proxy::manifest_kind_for(first).is_none())
         {
             return None;
         }
@@ -1360,8 +1386,11 @@ impl DeviceHub {
         let (_, mut payload) = self.attach_proxies(session_id, &route, generation, media.clone());
         // Direct segment retries would waste the prefetch on CORS-restricted origins.
         let first = payload.streams.first_mut()?;
-        if let Some(url) = first.relay_url.take() {
-            first.url = url;
+        payload.gapless = gapless;
+        if !gapless {
+            if let Some(url) = first.relay_url.take() {
+                first.url = url;
+            }
         }
         self.player.try_preload(PlayerCommand::Preload {
             session_id: session_id.into(),

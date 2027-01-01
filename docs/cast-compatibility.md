@@ -283,8 +283,22 @@ measured 768 silent frames (16 ms) between PCM WAVs and 1,024 frames
 48 kHz. Both the direct and downloaded test receivers produced these
 values. A further direct run measured 16 ms and 10.67 ms respectively,
 with all 96,000 signal frames present in each preceding clip. Timing varies
-between runs. Progressive files still load separately. Kodi output timing and seamless transitions
-remain open.
+between runs.
+
+Kodi uses its native music playlist for unclipped buffered audio when the
+playlist is empty. The receiver supplies one upcoming item, then promotes
+the same token on the next AV start. The add-on leaves user-edited
+playlists alone. [PAPlayer](https://github.com/xbmc/xbmc/blob/Omega/xbmc/cores/paplayer/PAPlayer.cpp)
+schedules preparation five seconds before the end. At five seconds or
+less we keep separate loads because the short fixture lost 24,000 frames
+with playlist playback. Tracks with duplicate URLs also use ordinary loads.
+
+With [the isolated Kodi fixture](../tools/sender/README.md#measure-kodi-audio-transitions)
+on Linux Kodi 21.2, both receiver paths passed seven-second WAV to WAV and
+WAV to FLAC transitions with all 336,000 frames and zero intervening
+silent samples at 48 kHz. The two-second fallback preserved the samples
+with 300 ms between items. These tests cover the virtual sink, not HDMI
+or passthrough.
 
 ### Ad breaks
 

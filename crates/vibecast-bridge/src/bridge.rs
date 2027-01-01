@@ -80,11 +80,15 @@ pub enum PlayerEvent {
 /// A per-player command sink: serializes commands to one socket's out channel.
 struct PlayerSink {
     preload: bool,
+    gapless_audio: bool,
     out: mpsc::Sender<String>,
 }
 
 #[async_trait]
 impl Player for PlayerSink {
+    fn supports_gapless_audio(&self) -> bool {
+        self.gapless_audio
+    }
     fn supports_preload(&self) -> bool {
         self.preload
     }
@@ -556,6 +560,7 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
     let player: Arc<dyn Player> = Arc::new(PlayerSink {
         out: out_tx,
         preload: registration.capabilities.preload,
+        gapless_audio: registration.capabilities.gapless_audio,
     });
     let previous_epoch = state
         .current_epochs

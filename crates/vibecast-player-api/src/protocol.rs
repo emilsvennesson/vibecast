@@ -65,6 +65,12 @@ pub struct PlaybackStreamPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackMediaPayload {
+    /// This queue item can run to its natural end on the player's audio timeline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gapless: bool,
+    /// Only a promoted preload carries the corresponding token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preload_id: Option<std::num::NonZeroU64>,
     #[serde(default = "normal_rate")]
     pub playback_rate: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -108,6 +114,8 @@ impl Default for PlaybackMediaPayload {
     fn default() -> Self {
         Self {
             playback_rate: 1.0,
+            gapless: false,
+            preload_id: None,
             tracks: Vec::new(),
             active_track_ids: None,
             text_track_style: None,
@@ -320,6 +328,7 @@ pub struct PlayerRegistration {
 #[serde(rename_all = "camelCase", default)]
 pub struct PlayerCapabilitiesPayload {
     pub preload: bool,
+    pub gapless_audio: bool,
     pub playback_rate_range: Option<[u16; 2]>,
     pub track_control: bool,
     pub platform: Option<String>,

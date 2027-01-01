@@ -99,7 +99,7 @@ def main():
     test = sub.add_parser("test")
     test.add_argument(
         "scenario",
-        choices=[*IDS, "custom", "reference", "queue", "controls", "load", "cloud", "gap"],
+        choices=[*IDS, "custom", "reference", "queue", "controls", "load", "cloud", "gap", "gapless"],
         nargs="?",
     )
     test.add_argument(
@@ -188,10 +188,10 @@ def main():
         if args.host or args.device or args.port or bool(args.scenario) == args.all:
             parser.error("test uses loopback only. Specify one scenario or --all")
         if args.kodi_gap:
-            if args.scenario != "gap":
+            if args.scenario not in ("gap", "gapless"):
                 parser.error("--kodi-gap requires gap")
             args.kodi = args.kodi_gap
-        if args.scenario == "gap" and (not (args.chrome or args.kodi_gap) or args.cors or args.android):
+        if args.scenario in ("gap", "gapless") and (not (args.chrome or args.kodi_gap) or args.cors or args.android):
             parser.error("gap requires --chrome or --kodi-gap without --cors")
         if args.cors and not (args.chrome or args.kodi):
             parser.error("--cors requires --chrome or --kodi")

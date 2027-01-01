@@ -377,6 +377,11 @@ class VibecastService:
         self._last_ws_error: str | None = None
         self._connection_state = CONNECTION_STATE_STARTING
 
+        self._replacing_music = False
+        self._music_queue = None
+        self._music_paths: list[str] = []
+        self._queued_token: int | None = None
+        self._advancing = False
         self._active_session_id: str | None = None
         self._active_media: dict[str, Any] | None = None
         self._stream_queue: deque[dict[str, Any]] = deque()
@@ -414,6 +419,7 @@ class VibecastService:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._release_playlist()
         if self._settings_dialog is not None:
             self._settings_dialog.close()
         self._close_websocket()
@@ -501,6 +507,7 @@ class VibecastService:
             "frameRates": [24, 25, 30, 50, 60],
             "subtitleFormats": ["ttml", "vtt"],
             "trackControl": True,
+            "gaplessAudio": True,
         }
         if cfg.hdcp_level:
             capabilities["hdcpLevel"] = cfg.hdcp_level
@@ -615,6 +622,9 @@ class VibecastService:
         if self._config.debug_logging:
             log(f"command: {command_type}", xbmc.LOGDEBUG)
 
+        if command_type == "preload":
+            self._handle_preload(payload)
+            return
         if command_type not in PLAYBACK_MESSAGE_TYPES:
             return
         if command_type == "load":
@@ -790,6 +800,52 @@ class VibecastService:
             sound=False,
         )
 
+    def _owns_playlist(self) -> bool:
+        # Kodi's music playlist is global. Never clear a queue changed by the user.
+        playlist = self._music_queue
+        if playlist is None or playlist.size() != len(self._music_paths):
+            return False
+        try:
+            return all(playlist[i].getPath() == path for i, path in enumerate(self._music_paths))
+        except (IndexError, RuntimeError):
+            return False
+
+    def _release_playlist(self) -> None:
+        if self._owns_playlist():
+            self._music_queue.clear()
+        self._music_queue = None
+        self._music_paths = []
+        self._queued_token = None
+        self._advancing = False
+
+    def _handle_preload(self, payload: dict[str, Any]) -> None:
+        if payload.get("sessionId") != self._active_session_id or not self._owns_playlist():
+            return
+        media = payload.get("media")
+        if not media:
+            if self._queued_token == payload["preloadId"] and not self._advancing:
+                self._music_queue.remove(self._music_paths.pop())
+                self._queued_token = None
+            return
+        if self._queued_token is not None or not media.get("gapless") or not (self._active_media or {}).get("gapless"):
+            return
+        # PAPlayer only prepares a slave stream five seconds before EOF.
+        # Shorter files can overlap and lose samples when opened at drain time.
+        if (self._safe_player_duration() or 0) <= 5:
+            return
+        stream = media["streams"][0]
+        path = self._rewrite_if_loopback(stream["url"])
+        if path in self._music_paths:
+            return
+        listing = xbmcgui.ListItem(path=path, offscreen=True)
+        listing.setMimeType(stream["contentType"])
+        listing.setContentLookup(False)
+        if media.get("title"):
+            listing.getMusicInfoTag().setTitle(media["title"])
+        self._queued_token = payload["preloadId"]
+        self._music_paths.append(path)
+        self._music_queue.add(path, listing)
+
     def _handle_load(self, payload: dict[str, Any]) -> None:
         session_id = _coerce_str(payload.get("sessionId"))
         if session_id is None:
@@ -818,6 +874,15 @@ class VibecastService:
             )
             return
 
+        promoted = (self._advancing and self._queued_token is not None
+                    and self._queued_token == media.get("preloadId")
+                    and self._active_session_id == session_id and self._player.isPlayingAudio())
+        if promoted:
+            self._queued_token = None
+            self._advancing = False
+        else:
+            self._replacing_music = self._active_session_id == session_id and self._player.isPlayingAudio()
+            self._release_playlist()
         with self._state_lock:
             previous_session_id = self._active_session_id
             if previous_session_id is not None and previous_session_id != session_id:
@@ -841,6 +906,10 @@ class VibecastService:
             )
             self._clear_deferred_seek_locked()
 
+        if promoted:
+            self._stream_queue.popleft()
+            self.on_av_started()
+            return
         self._report_state(session_id, PLAYER_STATE_BUFFERING, force=True)
         if self._play_next_stream_candidate(session_id):
             return
@@ -1027,7 +1096,11 @@ class VibecastService:
         with self._state_lock:
             media = self._active_media
 
-        self._populate_metadata(list_item, media)
+        if media and media.get("gapless"):
+            if media.get("title"):
+                list_item.getMusicInfoTag().setTitle(media["title"])
+        else:
+            self._populate_metadata(list_item, media)
 
         # Headers the stream's CDN requires (e.g. a User-Agent its token is
         # bound to). Kodi 21+ splits manifest and segment headers.
@@ -1047,6 +1120,14 @@ class VibecastService:
                 xbmc.LOGDEBUG,
             )
 
+        if media and media.get("gapless"):
+            queue = xbmc.PlayList(xbmc.PLAYLIST_MUSIC)
+            if queue.size() == 0:
+                self._music_queue = queue
+                self._music_paths = [stream_url]
+                queue.add(stream_url, list_item)
+                self._player.play(queue)
+                return True, ""
         self._player.play(item=stream_url, listitem=list_item)
         return True, ""
 
@@ -1181,6 +1262,7 @@ class VibecastService:
             if session_id is not None and self._active_session_id != session_id:
                 return
 
+            self._release_playlist()
             self._active_session_id = None
             self._active_media = None
             self._stream_queue.clear()
@@ -1529,6 +1611,14 @@ class VibecastService:
                             "activeTrackIds": selected})
 
     def on_av_started(self) -> None:
+        self._replacing_music = False
+        if (self._queued_token is not None and self._owns_playlist()
+                and self._music_queue.getposition() == len(self._music_paths) - 1):
+            if not self._advancing:
+                self._advancing = True
+                self._report_state(self._active_session_id, PLAYER_STATE_IDLE,
+                                   idle_reason=IDLE_REASON_FINISHED,force=True)
+            return
         with self._state_lock:
             session_id = self._active_session_id
             self._av_started = True
@@ -1588,6 +1678,10 @@ class VibecastService:
                 )
 
     def on_playback_stopped(self) -> None:
+        # Kodi reports the previous playlist stop after accepting its replacement.
+        if self._replacing_music and self._expected_stop_session_id is None:
+            self._replacing_music = False
+            return
         with self._state_lock:
             session_id = self._expected_stop_session_id or self._active_session_id
             idle_reason = self._expected_stop_reason or IDLE_REASON_CANCELLED

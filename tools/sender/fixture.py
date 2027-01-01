@@ -186,22 +186,24 @@ class Origin(BaseHTTPRequestHandler):
             self.server.reads.set()
             mime = "audio/wav"
             body = self.audio
+        else:
+            self.send_error(404)
+            return
+        if mime in ("audio/wav", "audio/flac"):
+            size = len(body)
             match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
             if match:
                 status = 206
                 start = int(match[1])
                 end = min(int(match[2] or len(body) - 1), len(body) - 1)
                 body = body[start : end + 1]
-        else:
-            self.send_error(404)
-            return
         self.send_response(status)
         if self.path.startswith("/hook-"):
             self.send_header("X-Encoded", "1")
         if self.path == "/intercepted.mpd":
             self.send_header("X-Strip", "fixture-prefix")
         if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{end}/{len(self.audio)}")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         if not self.server.dash:
             self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Type", mime)
@@ -1001,7 +1003,7 @@ def exercise_cloud(cast, cast_port, origin, player):
 
 
 def exercise(cast, name, origin, player, cast_port, dynamic):
-    if name == "gap":
+    if name in ("gap", "gapless"):
         import gap
 
         return gap.exercise(cast, origin, media_request)
@@ -1201,12 +1203,13 @@ def run(
         origin.reference = Path(reference).resolve() if name == "reference" else None
         origin.live_receiver = live_receiver
         origin.page = (
-            "/direct" if name in ("default", "queue", "controls", "gap") else "/index.html"
+            "/direct" if name in ("default", "queue", "controls", "gap", "gapless") else "/index.html"
         )
         if name in ("load","cloud"):
             origin.page = "/" + name
         origin.meter = {}
-        origin.gaps = {} if name == "gap" else None
+        origin.gaps = {} if name in ("gap", "gapless") else None
+        origin.seconds = 7 if name == "gapless" else 2
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
         origin.waiting_page = threading.Event()
@@ -1331,7 +1334,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
         if origin and origin.gaps is not None:
             import gap
 
-            origin.meter = gap.pages(bridge)
+            origin.meter = gap.pages(bridge, origin.seconds)
             page = origin.root + "/meter"
         profile = stack.enter_context(tempfile.TemporaryDirectory())
         stack.enter_context(

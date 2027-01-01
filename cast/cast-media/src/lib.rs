@@ -468,6 +468,28 @@ impl MediaSession {
             && self.prepared == Some(key)
     }
 
+    /// Only delegate a natural, autoplaying transition between distinct items.
+    pub fn allows_gapless(&self) -> bool {
+        let (Some(current), Some(next)) = (self.queue.active(), self.queue.next_item()) else {
+            return false;
+        };
+        self.queue.explicit
+            && self.clip_end().is_none()
+            && next.autoplay
+            && next.start_time == 0.0
+            && next.preload_time.unwrap_or_default() >= 0.0
+            && current
+                .media
+                .content_url
+                .as_ref()
+                .unwrap_or(&current.media.content_id)
+                != next
+                    .media
+                    .content_url
+                    .as_ref()
+                    .unwrap_or(&next.media.content_id)
+    }
+
     /// Anchor and revision for an asynchronous continuation at the end of a queue.
     pub fn queue_tail(&self) -> Option<(i64, i64)> {
         let q = &self.queue;

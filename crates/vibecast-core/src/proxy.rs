@@ -640,6 +640,8 @@ pub(crate) fn rewrite_streams(
 pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
     PlaybackMediaPayload {
         playback_rate: 1.0,
+        gapless: false,
+        preload_id: None,
         tracks: media.tracks.clone(),
         text_track_style: media.text_track_style.clone(),
         active_track_ids: None,

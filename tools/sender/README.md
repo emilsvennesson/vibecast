@@ -360,3 +360,9 @@ uv run --locked sender.py test gap --kodi-gap "$HOME/Library/Application Support
 Kodi runs in Xvfb with a private PulseAudio null sink. The meter reads only
 that sink's 48 kHz stereo output and discards the recording on exit.
 The same three clips and channel boundaries are used as in the Chrome probe.
+
+Use `test gapless` in place of `test gap` for the strict check. It uses
+seven-second tracks so Kodi's PAPlayer has time to prepare the next item.
+Each transition must preserve the preceding 336,000 signal frames and
+contain zero silent frames. The shorter `gap` probe checks for lost
+samples and reports silence without imposing a zero-gap requirement.

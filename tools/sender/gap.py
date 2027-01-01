@@ -15,7 +15,7 @@ from urllib.request import urlopen
 from sender import IDS, launch, wait_for
 
 
-def tone(right):
+def tone(right, seconds):
     # Whole 375 Hz cycles start half a sample past zero. Each channel
     # identifies one item at the transition, even for a sub-quantum gap.
     output = io.BytesIO()
@@ -27,11 +27,11 @@ def tone(right):
         )
     with wave.open(output, "wb") as track:
         track.setparams((2, 2, 48000, 0, "NONE", ""))
-        track.writeframes(cycle * 750)
+        track.writeframes(cycle * (375 * seconds))
     return output.getvalue()
 
 
-def pages(bridge):
+def pages(bridge, seconds):
     # Load the actual embedded assets. Only point the socket back at the
     # fixture bridge and attach the meter before the player registers.
     root = f"http://127.0.0.1:{bridge}"
@@ -61,21 +61,21 @@ def pages(bridge):
             "text/javascript",
             Path(__file__).with_name("meter.js").read_bytes(),
         ),
-        **clips(),
+        **clips(seconds),
     }
 
 
-def clips():
-    left = tone(False)
-    flac = subprocess.run(
-        ["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "flac", "pipe:1"],
-        input=left,
-        capture_output=True,
-        check=True,
-    ).stdout
+def clips(seconds):
+    left = tone(False, seconds)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "tone.flac"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", "pipe:0", str(path)], input=left, check=True
+        )
+        flac = path.read_bytes()
     return {
         "/left.wav": ("audio/wav", left),
-        "/right.wav": ("audio/wav", tone(True)),
+        "/right.wav": ("audio/wav", tone(True, seconds)),
         "/left.flac": ("audio/flac", flac),
     }
 
@@ -104,18 +104,21 @@ def exercise(cast, origin, request):
             35,
         )
         time.sleep(2)
-        origin.gaps = measure(origin.recording.read_bytes())
+        origin.gaps = measure(origin.recording.read_bytes(), origin.seconds * 48000)
     else:
         wait_for(
             "decoded left, right and left channels", lambda: len(origin.gaps) == 2, 25
         )
     for i, label in enumerate(("PCM to PCM", "PCM to FLAC")):
         frames, samples = origin.gaps[i]
-        assert 95000 <= samples <= 97000, (label, samples)
+        expected = origin.seconds * 48000
+        assert samples == expected, (label, samples)
         print(
             f"{label} gap {frames} frames ({frames / 48:.2f} ms at 48 kHz), "
-            f"{samples}/96000 signal frames in preceding clip"
+            f"{samples}/{expected} signal frames in preceding clip"
         )
+    if origin.seconds == 7:
+        assert all(origin.gaps[i][0] == 0 for i in range(2)), "gapless handoff required"
     wait_for(
         "natural end of audio queue",
         lambda: cast.media_controller.status.player_state == "IDLE",
@@ -123,7 +126,7 @@ def exercise(cast, origin, request):
     )
 
 
-def measure(raw):
+def measure(raw, expected):
     # Reject silence and low-level dither. Identify tracks by their active side.
     regions = []
     for frame, (left, right) in enumerate(struct.iter_unpack("<hh", raw)):
@@ -135,7 +138,7 @@ def measure(raw):
         regions[-1][2] = frame
         regions[-1][3] += 1
     assert [r[0] for r in regions] == [0, 1, 0], regions[:6]
-    assert 95000 <= regions[-1][3] <= 97000, regions[-1]
+    assert regions[-1][3] == expected, regions[-1]
     return [(b[1] - a[2] - 1, a[3]) for a, b in zip(regions, regions[1:])]
 
 
@@ -154,7 +157,7 @@ def kodi(stack, origin, bridge, installed):
     output = root / "output"
     output.mkdir()
     origin.recording = output / "audio.raw"
-    origin.meter = clips()
+    origin.meter = clips(origin.seconds)
     name = "vibecast-gap-" + uuid.uuid4().hex
     subprocess.run(
         [
