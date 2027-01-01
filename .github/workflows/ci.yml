@@ -10,6 +10,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, edited, synchronize, reopened]
 
 # Cancel superseded PR runs; never cancel a run on main.
 concurrency:
@@ -35,6 +36,13 @@ jobs:
       cast: ${{ steps.filter.outputs.cast }}
       docs: ${{ steps.filter.outputs.docs }}
     steps:
+      - name: Validate the pull request title
+        if: github.event_name == 'pull_request'
+        uses: amannn/action-semantic-pull-request@b0fd9c20aede61f407aa35cbbc880859a51ceac5 # v6.1.5
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          requireScope: true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter

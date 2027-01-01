@@ -9,6 +9,11 @@ Keep actions pinned to commit SHAs.
 
 ## Pull requests
 
+GitHub uses the PR title as the squash commit subject. CI checks the title
+when you open, edit, update or reopen a PR. Use `type(scope): description`,
+for example `fix(android): retry certificate setup`. The scope names the
+crate or area. You can fix a failed title check by editing the PR title.
+
 Keep **ci-success** as the only required check. It fails on errors,
 cancellations and skipped jobs whose filter matched.
 
