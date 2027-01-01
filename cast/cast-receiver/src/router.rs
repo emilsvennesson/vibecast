@@ -34,14 +34,37 @@ pub struct Sender {
 
 type Peers = HashMap<Sender, ConnectionHandle>;
 
+type Outbox =
+    std::sync::Arc<dyn Fn(Option<Sender>, Value) -> Result<(), SessionError> + Send + Sync>;
+
 /// Cloneable address for a live session. Subscriptions are looked up at send time.
 #[derive(Clone)]
 pub struct Channel {
     pub id: String,
     peers: watch::Receiver<Peers>,
+    outbox: Option<(&'static str, Outbox)>,
 }
 
 impl Channel {
+    /// Route one namespace through an ordered session outbox. Retain the
+    /// original channel for delivery after the application transforms a message.
+    #[must_use]
+    pub fn with_outbox(
+        mut self,
+        namespace: &'static str,
+        send: impl Fn(Option<Sender>, Value) -> Result<(), SessionError> + Send + Sync + 'static,
+    ) -> Self {
+        self.outbox = Some((namespace, std::sync::Arc::new(send)));
+        self
+    }
+
+    fn outbox(&self, namespace: &str) -> Option<&Outbox> {
+        self.outbox
+            .as_ref()
+            .filter(|(ns, _)| *ns == namespace)
+            .map(|(_, send)| send)
+    }
+
     fn peers(&self) -> Result<Peers, SessionError> {
         self.peers.has_changed().map_err(|_| SessionError::Closed)?;
         Ok(self.peers.borrow().clone())
@@ -52,6 +75,9 @@ impl Channel {
         namespace: &str,
         data: &T,
     ) -> Result<(), SessionError> {
+        if let Some(send) = self.outbox(namespace) {
+            return send(Some(to.clone()), serde_json::to_value(data)?);
+        }
         let peers = self.peers()?;
         let handle = peers.get(to).ok_or(SessionError::Closed)?;
         handle
@@ -65,6 +91,9 @@ impl Channel {
         data: &T,
     ) -> Result<(), SessionError> {
         let data = serde_json::to_value(data)?;
+        if let Some(send) = self.outbox(namespace) {
+            return send(None, data);
+        }
         let mut sent = HashSet::new();
         for handle in self.peers()?.into_values() {
             if sent.insert(handle.id()) {
@@ -422,6 +451,7 @@ impl<H: Handler> Router<H> {
         let channel = Channel {
             id: session_id.clone(),
             peers: rx,
+            outbox: None,
         };
         let Ok(app) = self
             .host

@@ -109,7 +109,7 @@
     if (state.duration != null && previous.duration !== state.duration)
       await element("DURATION_CHANGE");
     if (time !== previous.currentTime) await element("TIME_UPDATE");
-    await emit(new events.Event("MEDIA_STATUS"));
+
   }
   let config = {}, defaults = {}, playbackInfoHandler, urlResolver, publicId;
   // Copy nested Shaka settings per load, retaining functions and native objects.
@@ -138,6 +138,44 @@
     if (url) data = {...data, media:{...media, contentUrl:url}};
     return {data, licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
   }
+  const messageTypes = values([
+    "CLOUD_STATUS CUSTOM_COMMAND DISPLAY_STATUS EDIT_AUDIO_TRACKS EDIT_TRACKS_INFO FOCUS_STATE",
+    "GET_STATUS LOAD LOAD_BY_ENTITY MEDIA_STATUS PAUSE PLAY",
+    "PLAY_AGAIN PRECACHE PRELOAD QUEUE_CHANGE QUEUE_GET_ITEMS QUEUE_GET_ITEM_IDS",
+    "QUEUE_GET_ITEM_RANGE QUEUE_INSERT QUEUE_ITEMS QUEUE_ITEM_IDS QUEUE_LOAD QUEUE_NEXT",
+    "QUEUE_PREV QUEUE_REMOVE QUEUE_REORDER QUEUE_SHUFFLE QUEUE_UPDATE RESUME_SESSION",
+    "SEEK SESSION_STATE SET_CREDENTIALS SET_PLAYBACK_RATE SET_VOLUME SKIP_AD",
+    "STOP STORE_SESSION USER_ACTION",
+  ].join(" "));
+  async function interceptMedia(data, senderId) {
+    let {type, requestId, mediaSessionId} = data;
+    if (senderId != null && (type === "QUEUE_NEXT" || type === "QUEUE_PREV")) {
+      data.jump = type === "QUEUE_NEXT" ? 1 : -1;
+      type = data.type = "QUEUE_UPDATE";
+    }
+    const intercept = interceptors.get(type) ?? (type === "PRELOAD" && interceptors.get("LOAD"));
+    if (senderId == null && type === "MEDIA_STATUS") {
+      const status = [];
+      for (const entry of data.status) {
+        const id = entry.mediaSessionId;
+        const updated = intercept ? await intercept(entry) : entry;
+        if (updated === null) return null;
+        if (!updated || typeof updated !== "object") throw TypeError("invalid media status");
+        await emit(new events.MediaStatusEvent(updated));
+        status.push({...updated,mediaSessionId:id});
+      }
+      return {...data, status};
+    }
+    if (senderId != null) {
+      const request = {SET_VOLUME:"VOLUME_CHANGE", SET_PLAYBACK_RATE:"PLAYBACK_RATE_CHANGE"};
+      const name = "REQUEST_" + (request[type] ?? type);
+      if (events.EventType[name]) await emit(new events.RequestEvent(name,data,senderId));
+    }
+    const updated = intercept ? await intercept(data) : data;
+    if (updated === null) return null;
+    if (!updated || typeof updated !== "object") throw TypeError("invalid media message");
+    return {...updated,type,requestId,mediaSessionId};
+  }
   const player = {
     setPlaybackConfig(options) { config = options ?? {}; },
     getPlaybackConfig: () => config,
@@ -145,7 +183,12 @@
     setMediaUrlResolver(resolver) { urlResolver = resolver; },
     addEventListener: listeners.add.bind(listeners),
     removeEventListener: listeners.remove.bind(listeners),
-    setMessageInterceptor(type, fn) { interceptors.set(type, fn); },
+    setMessageInterceptor(type, fn) {
+      if (!Object.hasOwn(messageTypes,type) || (fn !== null && typeof fn !== "function"))
+        throw TypeError("invalid message interceptor");
+      if (fn === null) interceptors.delete(type);
+      else interceptors.set(type, fn);
+    },
     getMediaInformation: () => media,
     setMediaInformation(info, broadcast = true) {
       if (!info || typeof info !== "object") throw TypeError("expected media information");
@@ -465,7 +508,7 @@
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
       messages: {
-        MessageType: names, StreamType: names, MediaInformation: Empty,
+        MessageType: messageTypes, StreamType: names, MediaInformation: Empty,
         MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command: {},
         ErrorType: names, ErrorReason: names, ErrorData: class {constructor(type) {this.type = type;}},
       },
@@ -501,8 +544,11 @@
     } else if (event.type === "xhr") {
       __xhrEvent(input);
     } else if (event.type === "LOAD") {
+      await emit(new events.RequestEvent("REQUEST_LOAD", event.data, event.senderId));
       result = await prepareLoad(event.data, interceptors.get("LOAD"));
       if (result.data?.media) publicId = event.contentId;
+    } else if (event.type === "media") {
+      result = await interceptMedia(event.data, event.senderId);
     } else if (event.type === "message") {
       const message = new Message(event.type, event.senderId, event.data);
       message.namespace = event.namespace;

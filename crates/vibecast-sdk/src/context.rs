@@ -159,6 +159,13 @@ impl AppContext {
         }
     }
 
+    /// Bind this callback to its sender channel.
+    #[must_use]
+    pub fn with_sender(mut self, sender: Arc<dyn SenderChannel>) -> Self {
+        self.sender = sender;
+        self
+    }
+
     /// Bind this context to the app's live effective settings.
     #[must_use]
     pub fn with_settings(mut self, settings: AppSettingsReader) -> Self {

@@ -29,11 +29,14 @@ use crate::registry::AppRegistry;
 struct HubSender {
     channel: Channel,
     bound: Option<Sender>,
+    alias: Option<String>,
 }
 #[async_trait]
 impl SenderChannel for HubSender {
     fn sender_id(&self) -> Option<&str> {
-        self.bound.as_ref().map(|sender| sender.id.as_str())
+        self.alias
+            .as_deref()
+            .or_else(|| self.bound.as_ref().map(|sender| sender.id.as_str()))
     }
     async fn send_custom(&self, namespace: &str, data: Value) {
         if let Some(sender) = &self.bound {
@@ -107,6 +110,11 @@ impl HubPlaybackController {
 
 pub struct Input(HubEvent);
 enum HubEvent {
+    Intercepted {
+        session_id: String,
+        sender: Sender,
+        data: Value,
+    },
     /// A player report from the player bridge.
     Report(PlayerReport),
     /// The result of an app's `resolve_media` (internal feedback).
@@ -144,6 +152,8 @@ struct MediaResolved {
 /// slow app (HTTP auth, token exchange, ...) never blocks the hub mailbox. Jobs
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
+    MediaRequest(Sender, String, Value),
+    MediaResponse(Option<Sender>, Value),
     /// A sender connected to the app transport.
     SenderConnected {
         ctx: AppContext,
@@ -171,9 +181,53 @@ enum AppJob {
 }
 
 /// Drive one app session's callbacks in order, off the hub mailbox.
-async fn run_app_session(app: Arc<dyn AppSession>, mut jobs: mpsc::Receiver<AppJob>) {
+async fn run_app_session(
+    app: Arc<dyn AppSession>,
+    mut jobs: mpsc::Receiver<AppJob>,
+    channel: Channel,
+    ctx: AppContext,
+    hub: mpsc::Sender<HubEvent>,
+) {
     while let Some(job) = jobs.recv().await {
         match job {
+            AppJob::MediaRequest(sender, sender_id, data) => {
+                let id = data["requestId"].as_i64().unwrap_or_default();
+                // LOAD must wait for sender registration too. Its interceptor
+                // runs once, on the separate cancellable resolution task.
+                let result = if data["type"] == "LOAD" {
+                    Ok(Some(data))
+                } else {
+                    app.intercept_media(&ctx, Some(&sender_id), data).await
+                };
+                match result {
+                    Ok(Some(data)) => {
+                        let _ = hub
+                            .send(HubEvent::Intercepted {
+                                session_id: channel.id.clone(),
+                                sender,
+                                data,
+                            })
+                            .await;
+                    }
+                    Ok(None) => {}
+                    Err(_) => {
+                        let error = cast_messages::MediaInvalidRequestResponse::new(
+                            id,
+                            "INVALID_PARAMETER",
+                        );
+                        let _ = channel.reply(&sender, ns::MEDIA, &error).await;
+                    }
+                }
+            }
+            AppJob::MediaResponse(target, data) => {
+                if let Ok(Some(message)) = app.intercept_media(&ctx, None, data).await {
+                    if let Some(sender) = target {
+                        let _ = channel.reply(&sender, ns::MEDIA, &message).await;
+                    } else {
+                        let _ = channel.broadcast(ns::MEDIA, &message).await;
+                    }
+                }
+            }
             AppJob::SenderConnected { ctx, sender_id } => {
                 app.on_sender_connected(&ctx, &sender_id).await;
             }
@@ -202,6 +256,7 @@ async fn run_app_session(app: Arc<dyn AppSession>, mut jobs: mpsc::Receiver<AppJ
 struct Session {
     channel: Channel,
     playing: bool,
+    sender_ids: HashMap<Sender, String>,
     resolving: Option<tokio::task::JoinHandle<()>>,
     app_key: String,
     app: Arc<dyn AppSession>,
@@ -329,6 +384,11 @@ impl Handler for DeviceHub {
 
     async fn input(&mut self, input: Input) {
         match input.0 {
+            HubEvent::Intercepted {
+                session_id,
+                sender,
+                data,
+            } => self.handle_media(&session_id, sender, data).await,
             HubEvent::Report(report) => self.on_report(report).await,
             HubEvent::MediaResolved(resolved) => self.on_media_resolved(resolved).await,
             HubEvent::AppPlayback(event) => self.on_app_playback(event).await,
@@ -428,7 +488,29 @@ impl Handler for DeviceHub {
         // Per-session callback task: app callbacks run here, in order, so a slow
         // app never blocks the hub mailbox.
         let (jobs_tx, jobs_rx) = mpsc::channel(32);
-        let worker = tokio::spawn(run_app_session(app.clone(), jobs_rx));
+        let callback = ctx.clone().with_sender(Arc::new(HubSender {
+            channel: channel.clone(),
+            bound: None,
+            alias: None,
+        }));
+        let worker = tokio::spawn(run_app_session(
+            app.clone(),
+            jobs_rx,
+            channel.clone(),
+            callback,
+            self.self_tx.clone(),
+        ));
+        let channel = if app.intercepts_media() {
+            let jobs = jobs_tx.downgrade();
+            channel.with_outbox(ns::MEDIA, move |target, data| {
+                jobs.upgrade()
+                    .ok_or(SessionError::Closed)?
+                    .try_send(AppJob::MediaResponse(target, data))
+                    .map_err(|_| SessionError::Busy)
+            })
+        } else {
+            channel
+        };
 
         let mut coordinator = Coordinator::new(volume);
         coordinator.playback_rate_range = self.capabilities.playback_rate_range;
@@ -436,6 +518,7 @@ impl Handler for DeviceHub {
         let session = Session {
             channel,
             playing: false,
+            sender_ids: HashMap::new(),
             resolving: None,
             app_key: app_key.to_string(),
             app,
@@ -453,22 +536,28 @@ impl Handler for DeviceHub {
     }
 
     async fn event(&mut self, id: &str, event: Event) {
-        let Some(session) = self.sessions.get(id) else {
+        let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
         match event {
             Event::Connected(sender) => {
+                // Transport source IDs are scoped to a connection. CAF sender
+                // IDs must remain unique until the corresponding disconnect.
+                if !session.sender_ids.contains_key(&sender) {
+                    let mut sender_id = sender.id.clone();
+                    while session.sender_ids.values().any(|id| id == &sender_id) {
+                        sender_id.push_str(&format!("-{}", sender.connection));
+                    }
+                    session.sender_ids.insert(sender.clone(), sender_id.clone());
+                    let ctx = Self::callback_context(session, Some(sender.clone()));
+                    let _ = session
+                        .jobs
+                        .send(AppJob::SenderConnected { ctx, sender_id })
+                        .await;
+                }
                 let _ = session
                     .channel
                     .reply(&sender, ns::MEDIA, &session.coordinator.status_response(0))
-                    .await;
-                let ctx = self.callback_context(session, Some(sender.clone()));
-                let _ = session
-                    .jobs
-                    .send(AppJob::SenderConnected {
-                        ctx,
-                        sender_id: sender.id,
-                    })
                     .await;
             }
             Event::Message {
@@ -476,14 +565,24 @@ impl Handler for DeviceHub {
                 namespace,
                 data,
             } if namespace == ns::MEDIA => {
-                self.handle_media(id, sender, data).await;
+                if session.app.intercepts_media() {
+                    let Some(sender_id) = session.sender_ids.get(&sender).cloned() else {
+                        return;
+                    };
+                    let _ = session
+                        .jobs
+                        .send(AppJob::MediaRequest(sender, sender_id, data))
+                        .await;
+                } else {
+                    self.handle_media(id, sender, data).await;
+                }
             }
             Event::Message {
                 sender,
                 namespace,
                 data,
             } => {
-                let ctx = self.callback_context(session, Some(sender));
+                let ctx = Self::callback_context(session, Some(sender));
                 let _ = session
                     .jobs
                     .send(AppJob::Message {
@@ -494,13 +593,13 @@ impl Handler for DeviceHub {
                     .await;
             }
             Event::Disconnected(sender) => {
-                let ctx = self.callback_context(session, None);
+                let Some(sender_id) = session.sender_ids.remove(&sender) else {
+                    return;
+                };
+                let ctx = Self::callback_context(session, None);
                 let _ = session
                     .jobs
-                    .send(AppJob::SenderDisconnected {
-                        ctx,
-                        sender_id: sender.id,
-                    })
+                    .send(AppJob::SenderDisconnected { ctx, sender_id })
                     .await;
             }
             Event::Stopped => self.stop_session(id).await,
@@ -523,7 +622,7 @@ impl DeviceHub {
         }
         self.unregister_proxies(session_id);
         // Drain callbacks while the old session can still broadcast its last update.
-        let ctx = self.callback_context(&session, None);
+        let ctx = Self::callback_context(&session, None);
         let mut worker = session.worker;
         let drain = async {
             let _ = session.jobs.send(AppJob::Stop { ctx }).await;
@@ -717,7 +816,13 @@ impl DeviceHub {
         // context is broadcast-capable so apps can push custom messages while
         // resolving (e.g. TV4's legacy snapshot).
         let (app, ctx) = match self.sessions.get(transport) {
-            Some(session) => (session.app.clone(), self.callback_context(session, None)),
+            Some(session) => {
+                let bound = (conn_id != 0 && session.app.intercepts_media()).then(|| Sender {
+                    connection: conn_id,
+                    id: source.to_owned(),
+                });
+                (session.app.clone(), Self::callback_context(session, bound))
+            }
             None => return,
         };
         let self_tx = self.self_tx.clone();
@@ -963,7 +1068,7 @@ impl DeviceHub {
         };
         let proxy = Arc::new(SessionProxy::new(
             session.app.clone(),
-            self.callback_context(session, None),
+            Self::callback_context(session, None),
             manifest_routes,
             license_routes,
         ));
@@ -1205,22 +1310,15 @@ impl DeviceHub {
 
     // -- helpers ------------------------------------------------------------
 
-    fn callback_context(&self, session: &Session, bound: Option<Sender>) -> AppContext {
-        let transport_id = session.ctx.transport_id.clone();
-        let sender = Arc::new(HubSender {
+    fn callback_context(session: &Session, bound: Option<Sender>) -> AppContext {
+        session.ctx.clone().with_sender(Arc::new(HubSender {
             channel: session.channel.clone(),
+            alias: bound
+                .as_ref()
+                .and_then(|s| session.sender_ids.get(s))
+                .cloned(),
             bound,
-        });
-        AppContext::new(
-            session.ctx.session_id.clone(),
-            transport_id,
-            session.ctx.app_id.clone(),
-            session.ctx.http.clone(),
-            session.ctx.receiver.clone(),
-            sender,
-        )
-        .with_settings(session.ctx.settings.clone())
-        .with_playback_controller(session.ctx.playback_controller())
+        }))
     }
 
     async fn notify_app(&self, session_id: &str) {
@@ -1235,7 +1333,7 @@ impl DeviceHub {
                 };
                 (
                     session.jobs.clone(),
-                    self.callback_context(session, None),
+                    Self::callback_context(session, None),
                     state,
                 )
             }

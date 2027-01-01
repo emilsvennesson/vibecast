@@ -1,13 +1,14 @@
 // Reject a lossy adapter even if the native player can open the URL directly.
 const context = cast.framework.CastReceiverContext.getInstance();
 const player = context.getPlayerManager();
-let app;
+let app, loadSender;
+player.addEventListener("REQUEST_LOAD", e => { loadSender = e.senderId; });
 context.addEventListener(cast.framework.system.EventType.READY, () => {
   app = context.getApplicationData();
 });
 player.setMessageInterceptor("LOAD", request => {
   if (app?.id !== "CC1AD845" || !app.launchingSenderId ||
-      app.sessionId !== request.customData.session) throw Error();
+      !context.getSender(loadSender) || app.sessionId !== request.customData.session) throw Error();
   const {media, queueData} = request;
   if (request.credentials !== "fixture-secret" || request.credentialsType !== "fixture" ||
       request.loadOptions?.fixture !== true || request.sequenceNumber !== 0 ||
@@ -39,3 +40,15 @@ player.addEventListener("PLAYING", () => {
   }, true);
 });
 context.start({playbackConfig:{shakaConfig:{fixture:{used:false}}}});
+
+let seeks = 0;
+player.setMessageInterceptor("SEEK", async request => {
+  seeks++;
+  if (request.currentTime === 45) throw Error();
+  if (request.currentTime === 40) return null;
+  await new Promise(resolve => setTimeout(resolve, 10));
+  return {...request, requestId:-1, currentTime:12};
+});
+player.setMessageInterceptor("MEDIA_STATUS", status => ({
+  ...status, customData:{seeks},
+}));

@@ -16,6 +16,15 @@ globalThis.__playerEvents = (() => {
   class BufferingEvent extends Event {
     constructor(isBuffering) { super("BUFFERING"); this.isBuffering = isBuffering; }
   }
+  class MediaStatusEvent extends Event {
+    constructor(mediaStatus) { super("MEDIA_STATUS"); this.mediaStatus = mediaStatus; }
+  }
+  class RequestEvent extends Event {
+    constructor(type, requestData, senderId) {
+      super(type);
+      Object.assign(this,{requestData,senderId});
+    }
+  }
   class LoadEvent extends Event {
     constructor(type, media) { super(type); this.media = media; }
   }
@@ -87,6 +96,6 @@ globalThis.__playerEvents = (() => {
       "REQUEST_STORE_SESSION", "REQUEST_USER_ACTION", "REQUEST_VOLUME_CHANGE",
     ]),
   };
-  return {EventType, EndedReason, category, Event, MediaElementEvent, MediaPauseEvent,
+  return {EventType, EndedReason, category, Event, RequestEvent, MediaStatusEvent, MediaElementEvent, MediaPauseEvent,
     MediaFinishedEvent, BufferingEvent, LoadEvent, MediaInformationChangedEvent};
 })();

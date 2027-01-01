@@ -235,6 +235,23 @@ pub trait AppSession: Send + Sync {
         self.resolve_media(ctx, request).await
     }
 
+    /// Enable ordered interception of standard media traffic. LOAD resolution
+    /// stays on its cancellable task so a slow load cannot hold up the router.
+    fn intercepts_media(&self) -> bool {
+        false
+    }
+
+    /// Return the transformed message, or None to suppress default handling.
+    /// A sender ID denotes an inbound request. Outbound messages omit it.
+    async fn intercept_media(
+        &self,
+        _ctx: &AppContext,
+        _sender: Option<&str>,
+        data: Value,
+    ) -> Result<Option<Value>, MediaResolveError> {
+        Ok(Some(data))
+    }
+
     /// Handle a custom-namespace message (namespaces other than media).
     async fn on_message(
         &self,

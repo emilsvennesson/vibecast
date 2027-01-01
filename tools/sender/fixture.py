@@ -631,6 +631,19 @@ def exercise_load(cast, origin, cast_port):
             status = media_request(peer, "GET_STATUS")
             current = status["status"][0]
             assert current["media"]["contentId"] == item
+            if item == "first":
+                assert current["customData"]["seeks"] == 0
+                media_request(peer, "PAUSE")
+                changed = media_request(peer, "SEEK", currentTime=30)["status"][0]
+                assert changed["currentTime"] == 12 and changed["customData"]["seeks"] == 1
+                suppressed = send(peer, MEDIA, {
+                    "type": "SEEK", "mediaSessionId": current["mediaSessionId"], "currentTime": 40
+                })
+                after = media_request(peer, "GET_STATUS")["status"][0]
+                assert after["customData"]["seeks"] == 2 and after["currentTime"] < 20
+                assert not suppressed.replies
+                peer.unregister_handler(suppressed)
+                media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=45)
             assert current["media"]["metadata"]["studio"] == "Updated"
             if item == "second":
                 assert current["items"][0]["media"]["metadata"] == current["media"]["metadata"]
@@ -642,7 +655,7 @@ def exercise_load(cast, origin, cast_port):
             assert origin.root + origin.media not in json.dumps(status)
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
-    print("PASS load fields, queue context, omitted time and second sender")
+    print("PASS load fields, queue context, two senders, seek and status interception")
 
 
 def exercise(cast, name, origin, player, cast_port, dynamic):

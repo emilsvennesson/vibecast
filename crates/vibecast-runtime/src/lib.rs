@@ -327,6 +327,22 @@ async fn apply(
 
 #[async_trait]
 impl AppSession for Session {
+    fn intercepts_media(&self) -> bool {
+        true
+    }
+
+    async fn intercept_media(
+        &self,
+        ctx: &AppContext,
+        sender: Option<&str>,
+        data: Value,
+    ) -> Result<Option<Value>, MediaResolveError> {
+        let result = self
+            .dispatch(ctx, json!({"type":"media","senderId":sender,"data":data}))
+            .await?;
+        Ok((!result.is_null()).then_some(result))
+    }
+
     async fn resolve_media(
         &self,
         ctx: &AppContext,
@@ -392,7 +408,7 @@ impl AppSession for Session {
         let result = self
             .dispatch(
                 ctx,
-                json!({"type":"LOAD","data":data,"contentId":r.media.content_id}),
+                json!({"type":"LOAD","data":data,"contentId":r.media.content_id, "senderId":ctx.sender_id()}),
             )
             .await?;
         media(ctx, result, Some(r), &self.0.origin)
