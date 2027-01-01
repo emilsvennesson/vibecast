@@ -29,6 +29,14 @@ class Collection extends f.QueueBase {
     }
     return id === 50 ? page([70,90]) : null;
   }
+  async fetchItems(id,next,prev) {
+    if (id === 50 && next === 3 && prev === 3) return page([15,25,30,50,60,80,95]);
+    if (id === 50 && next === 2 && !prev) return page([60,80]);
+    if (id === 30 && prev === 1 && !next) return page([25]);
+    return [];
+  }
+  async shuffle() { return manager.getItems().reverse(); }
+  async unshuffle() { return manager.getItems().sort((a,b)=>a.itemId-b.itemId); }
   async prevItems(id) { return id === 30 ? page([10,20]) : null; }
   onCurrentItemIdChanged(id) { current = id; }
   onItemsInserted(items,before) { changes.push(["insert",items.map(i=>i.itemId),before]); }

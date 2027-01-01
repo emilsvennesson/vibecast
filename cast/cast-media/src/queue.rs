@@ -219,6 +219,54 @@ impl Queue {
         self.load(0, None)
     }
 
+    /// Commit only the missing edge of a receiver-provided window. Reject stale
+    /// anchors and oversized pages without changing the existing list.
+    pub fn extend_range(&mut self, r: &QueueRequest) -> Option<Vec<Value>> {
+        let anchor = r.item_id?;
+        let index = self.index(anchor)?;
+        let prev = r.prev_count.unwrap_or_default();
+        let next = r.next_count.unwrap_or_default();
+        if !self.receiver_ids || (prev == 0 && next == 0) {
+            return None;
+        }
+        let (left, right) = match (prev, next) {
+            (0, _) => (&[][..], r.items.as_slice()),
+            (_, 0) => (r.items.as_slice(), &[][..]),
+            _ => {
+                let split = r.items.iter().position(|item| item["itemId"] == anchor)?;
+                (&r.items[..split], &r.items[split + 1..])
+            }
+        };
+        let mut staged = self.clone();
+        let mut events = Vec::new();
+        for (page, missing, before) in [
+            (
+                left,
+                prev.saturating_sub(index),
+                Some(self.items.first()?.item_id),
+            ),
+            (
+                right,
+                next.saturating_sub(self.items.len() - index - 1),
+                None,
+            ),
+        ] {
+            if page.is_empty() {
+                continue;
+            }
+            if page.len() > missing {
+                return None;
+            }
+            let insert =
+                serde_json::from_value(json!({"requestId":0,"mediaSessionId":r.media_session_id,
+                "items":page,"insertBefore":before}))
+                .ok()?;
+            events.push(staged.apply(Edit::Insert, insert)?.1?);
+        }
+        *self = staged;
+        Some(events)
+    }
+
     pub fn query(&self, request: &QueueRequest, range: bool) -> Option<Value> {
         let mut response = json!({"requestId":request.request_id,"sequenceNumber":self.sequence});
         if range {
@@ -235,6 +283,10 @@ impl Queue {
                         .min(self.items.len()),
                 ),
                 (n, 0) if n > 0 => (index.saturating_sub(n), index),
+                (prev, next) if prev > 0 && next > 0 => (
+                    index.saturating_sub(prev),
+                    (index + 1).saturating_add(next).min(self.items.len()),
+                ),
                 _ => return None,
             };
             response["type"] = json!("QUEUE_ITEM_IDS");
@@ -271,6 +323,26 @@ impl Queue {
         let mut target = r.current_item_id;
         let mut reload = false;
         let mut ids = r.item_ids;
+        let order = if self.receiver_ids
+            && matches!(edit, Edit::Update)
+            && r.shuffle.is_some()
+            && !ids.is_empty()
+        {
+            let positions: std::collections::HashMap<_, _> =
+                ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+            if positions.len() != self.items.len()
+                || positions.len() != ids.len()
+                || self
+                    .items
+                    .iter()
+                    .any(|i| !positions.contains_key(&i.item_id))
+            {
+                return None;
+            }
+            Some(positions)
+        } else {
+            None
+        };
         let mut reordered = None;
         let mut change = match edit {
             Edit::Insert => {
@@ -381,13 +453,21 @@ impl Queue {
                 (r.repeat_mode == Some(RepeatMode::RepeatAllAndShuffle)).then_some(true)
             });
             if let Some(enabled) = shuffle.filter(|enabled| *enabled || self.shuffled()) {
-                if enabled {
+                if let Some(positions) = order {
+                    if enabled && !self.shuffled() {
+                        self.original_order = Some(self.ids());
+                    }
+                    if !enabled {
+                        self.original_order = None;
+                    }
+                    self.items.sort_by_key(|item| positions[&item.item_id]);
+                } else if enabled {
                     self.shuffle();
                 } else {
                     self.restore();
-                    if self.repeat == RepeatMode::RepeatAllAndShuffle {
-                        self.repeat = RepeatMode::RepeatAll;
-                    }
+                }
+                if !enabled && self.repeat == RepeatMode::RepeatAllAndShuffle {
+                    self.repeat = RepeatMode::RepeatAll;
                 }
                 ids = self.ids();
                 change = Some("UPDATE");
@@ -463,6 +543,25 @@ mod tests {
         assert_eq!(queue.ids(), [2, 1]);
         let mut duplicate = request.items;
         assert!(queue.assign_ids(&mut duplicate).is_none());
+    }
+
+    #[test]
+    fn invalid_second_edge_and_duplicate_shuffle_order_leave_queue_unchanged() {
+        let mut queue = playlist();
+        queue.receiver_ids = true;
+        let window = request(json!({"itemId":1,"prevCount":1,"nextCount":2,"items":[
+            {"itemId":3,"media":{"contentId":"before"}},{"itemId":1},
+            {"itemId":3,"media":{"contentId":"conflict"}}
+        ]}));
+        assert!(queue.extend_range(&window).is_none());
+        assert!(queue
+            .edit(
+                Edit::Update,
+                request(json!({"shuffle":true,"itemIds":[2,2]}))
+            )
+            .is_none());
+        assert_eq!(queue.ids(), [1, 2]);
+        assert_eq!(queue.sequence, 1);
     }
 
     #[test]

@@ -840,6 +840,22 @@ def exercise_cloud(cast, cast_port, origin):
             ["insert", [40], 50], ["reorder", [40], 30], ["remove", [40]],
         ]
         assert removed["customData"]["loads"] == 6
+        for anchor, fields, expected in [(50, {"nextCount": 2}, [60, 80]), (30, {"prevCount": 1}, [25])]:
+            result = media_request(peer, "QUEUE_GET_ITEM_RANGE", "QUEUE_ITEM_IDS",
+                                   itemId=anchor, **fields)
+            assert result["itemIds"] == expected
+        ordered = [15, 25, 30, 50, 60, 80, 95]
+        window = media_request(peer, "QUEUE_GET_ITEM_RANGE", "QUEUE_ITEM_IDS",
+                               itemId=50, prevCount=3, nextCount=3)
+        assert window["itemIds"] == ordered
+        for enabled, expected in [(True, ordered[::-1]), (False, ordered)]:
+            reply = media_request(cast, "QUEUE_UPDATE", shuffle=enabled)["status"][0]
+            assert reply["queueData"]["shuffle"] == enabled
+            assert reply["currentItemId"] == 50
+            other = media_request(peer, "GET_STATUS")["status"][0]
+            assert other["customData"]["order"] == expected
+            assert other["customData"]["loads"] == 6
+            assert other["queueData"]["sequenceNumber"] == reply["queueData"]["sequenceNumber"]
     cast.media_controller.stop()
     wait_for("stop", lambda: cast.media_controller.status.player_state == "IDLE")
     print("PASS receiver queue, asynchronous pages, stable IDs and two senders")

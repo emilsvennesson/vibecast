@@ -20,7 +20,8 @@ globalThis.__queue = (() => {
     onItemsRemoved() {}
     onItemsReordered() {}
   }
-  let provider, sessionId, current, container, pending, sequence;
+  let provider, sessionId, current, container, sequence;
+  const pending = [];
   let items = [], enqueue, limit = true;
   function edit(type, fields) {
     if (sessionId != null) enqueue({type:"queue", sessionId, data:{type,...fields}});
@@ -64,9 +65,11 @@ globalThis.__queue = (() => {
     if (entry.items?.every(item => item.media)) {
       items = entry.items.map(item => Object.assign(new QueueItem(),item));
     }
-    if (pending && pending.mediaSessionId === sessionId && pending.sequenceNumber === sequence) {
-      const {changeType,itemIds,insertBefore,reorderItemIds} = pending;
-      pending = undefined;
+    while (pending.length && (pending[0].mediaSessionId !== sessionId ||
+           pending[0].sequenceNumber <= sequence || entry.playerState === "IDLE")) {
+      const event = pending.shift();
+      if (event.mediaSessionId !== sessionId) continue;
+      const {changeType,itemIds,insertBefore,reorderItemIds} = event;
       const selected = ids => ids.map(id=>items.find(item=>item.itemId===id)).filter(Boolean);
       if (changeType === "INSERT") await provider?.onItemsInserted?.(selected(itemIds), insertBefore);
       if (changeType === "REMOVE") await provider?.onItemsRemoved?.(itemIds);
@@ -78,9 +81,39 @@ globalThis.__queue = (() => {
     }
   }
   async function request(message) {
-    if (!provider || message.type !== "QUEUE_UPDATE" || !message.jump ||
-        message.mediaSessionId !== sessionId || !items.length ||
+    if (!provider) return message;
+    // The host accepts page contents and shuffle order only from the queue provider.
+    if (message.type === "QUEUE_GET_ITEM_RANGE") delete message.items;
+    const shuffle = message.type === "QUEUE_SHUFFLE" ? message.shuffle ?? true
+      : message.type === "QUEUE_UPDATE" ? message.shuffle : undefined;
+    if (shuffle != null) delete message.itemIds;
+    if (message.mediaSessionId !== sessionId || !items.length ||
         (message.sequenceNumber && message.sequenceNumber !== sequence)) return message;
+    if (message.type === "QUEUE_GET_ITEM_RANGE") {
+      const index = items.findIndex(item => item.itemId === message.itemId);
+      const next = message.nextCount ?? 0, prev = message.prevCount ?? 0;
+      if (index < 0 || !Number.isSafeInteger(next) || !Number.isSafeInteger(prev) ||
+          next < 0 || prev < 0 || next + prev > 1000) return message;
+      if (index + next >= items.length || index < prev) {
+        const page = await provider.fetchItems?.(message.itemId,next,prev);
+        if (page?.length) {
+          const known = new Set(items.map(item => item.itemId));
+          message.items = page.filter(item => !known.has(item.itemId) ||
+            (prev && next && item.itemId === message.itemId));
+          message.sequenceNumber = sequence;
+        }
+      }
+      return message;
+    }
+    if (shuffle != null) {
+      const order = shuffle ? await provider.shuffle?.() : await provider.unshuffle?.();
+      if (order != null) {
+        if (order.length !== items.length) throw Error("invalid receiver order");
+        message.itemIds = order.map(item => item.itemId);
+        message.sequenceNumber = sequence;
+      }
+    }
+    if (message.type !== "QUEUE_UPDATE" || !message.jump) return message;
     const target = manager.getCurrentItemIndex() + message.jump;
     const previous = target < 0;
     if (!previous && target < items.length) return message;
@@ -95,6 +128,6 @@ globalThis.__queue = (() => {
   }
   return {QueueBase, QueueData, QueueItem, QueueManager, manager, initialize, status, request,
     bind(send) { enqueue = send; },
-    change(event) { pending = event; },
+    change(event) { if (provider) pending.push(event); },
     enabled: () => !!provider, start(value) { provider = value; }};
 })();

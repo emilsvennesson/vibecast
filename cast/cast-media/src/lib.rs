@@ -524,9 +524,21 @@ impl MediaSession {
                 return None;
             }
             R::QueueGetItems(r) | R::QueueGetItemRange(r) => {
-                if let Some(mut response) =
-                    self.queue.query(&r, data["type"] == "QUEUE_GET_ITEM_RANGE")
-                {
+                let range = data["type"] == "QUEUE_GET_ITEM_RANGE";
+                if range && self.receiver_queue && !r.items.is_empty() {
+                    let Some(events) = self.queue.extend_range(&r) else {
+                        let _ = channel
+                            .reply(sender, MEDIA, &invalid("INVALID_PARAMS"))
+                            .await;
+                        return None;
+                    };
+                    for mut event in events {
+                        event["mediaSessionId"] = json!(self.media_session_id);
+                        let _ = channel.broadcast(MEDIA, &event).await;
+                    }
+                    let _ = channel.broadcast(MEDIA, &self.status_response(0)).await;
+                }
+                if let Some(mut response) = self.queue.query(&r, range) {
                     response["mediaSessionId"] = json!(self.media_session_id);
                     let _ = channel.reply(sender, MEDIA, &response).await;
                     return None;
