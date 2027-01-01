@@ -2,6 +2,9 @@
 const context = cast.framework.CastReceiverContext.getInstance();
 const player = context.getPlayerManager();
 const manager = player.getBreakManager();
+if (manager.getPlayWatchedBreak()) throw Error();
+manager.setPlayWatchedBreak(true);
+if (!manager.getPlayWatchedBreak()) throw Error();
 const resolved = [];
 const events = [];
 manager.setBreakClipLoadInterceptor(async (clip, info) => {
@@ -9,6 +12,8 @@ manager.setBreakClipLoadInterceptor(async (clip, info) => {
       !info.break.breakClipIds.includes(clip.id)) throw Error();
   await Promise.resolve();
   resolved.push(info.break.id + "/" + clip.id);
+  if (resolved.filter(key => key === "mid/second").length === 2)
+    manager.setPlayWatchedBreak(false);
   if (clip.id === "omit") return null;
   if (clip.contentId === "opaque") {
     clip.contentUrl = location.origin + "/second.wav";

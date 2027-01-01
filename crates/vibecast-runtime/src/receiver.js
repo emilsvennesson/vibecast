@@ -308,7 +308,7 @@
     ads.request(message);
     return queue.request(message);
   }
-  const ads = globalThis.__breaks(() => media, (...args) => player.setMediaInformation(...args), emit, events);
+  const ads = globalThis.__breaks(() => media, (...args) => player.setMediaInformation(...args), emit, events, enqueue);
   const player = {
     broadcastStatus(includeMedia = false, requestId = 0, customData = null, includeQueueItems = false) {
       enqueue({type:"status",data:{requestId,includeMedia,customData,includeQueueItems}});

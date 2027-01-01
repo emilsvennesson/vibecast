@@ -384,6 +384,11 @@ async fn apply(
             Some("play") => player.play().await,
             Some("pause") => player.pause().await,
             Some("stop") => player.stop().await,
+            Some("playWatchedBreak") => {
+                if let Some(enabled) = data.as_bool() {
+                    player.set_play_watched_break(enabled).await;
+                }
+            }
             Some("seek") => {
                 if let Some(pos) = data.as_f64() {
                     if let Some(breaks) = action.get("breaks") {

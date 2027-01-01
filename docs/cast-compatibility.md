@@ -363,15 +363,17 @@ stays private to playback. The `test stitched --dynamic` fixture checks this
 with two senders, including preparation of the next break and the ordering
 of clip loading and playback events. It has passed on Chrome and Kodi.
 
+Client-stitched breaks skip watched items by default. Receivers can enable
+replay with `setPlayWatchedBreak(true)` and inspect the setting with
+`getPlayWatchedBreak()`. An explicit seek can cross a watched break again.
+When playback resumes, reports before the requested start position do not
+count as another crossing. The dynamic fixture verifies a watched pre-roll,
+a backward seek with replay enabled, then a forward seek with replay disabled.
+
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Resolve VAST/VMAP requests. Implement creative information, tracking
   and detailed error events.
-- Apply receiver replay preferences to client-stitched breaks.
-
-- **Proof** — Run pre-, mid- and post-roll with a failed clip, a seek over
-  an unwatched break, a replay and skip attempts before and after the
-  threshold. Verify content resumes correctly and both senders agree.
 
 ### Tracks and live media
 

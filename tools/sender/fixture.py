@@ -279,6 +279,12 @@ def respond(ws, root):
                         assert response.read().startswith(b"WEBVTT")
             position = media.get("startTime", 0)
             state = "PLAYING" if cmd["media"]["autoplay"] else "PAUSED"
+            if position > 0 and state == "PLAYING":
+                # Kodi starts decoding before its asynchronous resume seek lands.
+                ws.send(json.dumps({
+                    "type": "state", "sessionId": cmd["sessionId"], "loadId": media["loadId"],
+                    "playerState": state, "currentTime": 0, "duration": 60,
+                }))
         elif action == "tracks":
             ws.send(
                 json.dumps(
@@ -458,7 +464,7 @@ def exercise_stitched(cast, origin, player, cast_port, dynamic):
             "contentType": origin.mime,
             "metadata": {"title": "Programme"},
             "breaks": [
-                {"id": "pre", "position": 0, "breakClipIds": [c["id"] for c in extra] + ["first"]},
+                {"id": "pre", "position": 0, "isWatched": dynamic, "breakClipIds": [c["id"] for c in extra] + ["first"]},
                 {"id": "mid", "position": 8, "breakClipIds": ["second"]},
                 {"id": "post", "position": -1, "breakClipIds": ["last"]},
             ],
@@ -513,11 +519,23 @@ def exercise_stitched(cast, origin, player, cast_port, dynamic):
                  "breakStatus" not in status(peer))
         if player:
             wait_for("main advancing", lambda: 15.5 < mc.status.current_time < 19)
+        if dynamic:
+            media_request(peer, "SEEK", currentTime=4)
+            wait_for("watched mid-roll replay", lambda: playing(cast, "second"))
+            wait_for("replay skippable", lambda: status(cast)["supportedMediaCommands"] & 512)
+            media_request(cast, "SKIP_AD")
+            wait_for("rewind restored", lambda: 4 <= mc.status.current_time < 8 and
+                     "breakStatus" not in status(peer))
+            if player:
+                wait_for("rewind advancing", lambda: 4.5 < mc.status.current_time < 8)
+            media_request(peer, "SEEK", currentTime=15)
+            wait_for("replay disabled", lambda: 15 <= mc.status.current_time < 19 and
+                     "breakStatus" not in status(peer))
         media_request(peer, "SEEK", currentTime=58 if player else 60)
         wait_for("post-roll", lambda: playing(cast, "last"))
         assert status(peer)["mediaSessionId"] == initial["mediaSessionId"]
         if dynamic:
-            assert status(peer)["customData"]["resolved"] == pre + ["mid/second", "post/last"]
+            assert status(peer)["customData"]["resolved"] == pre + ["mid/second", "post/last", "mid/second"]
         media_request(cast, "SKIP_AD")
         wait_for("end after post-roll", lambda: mc.status.player_state == "IDLE")
     print("PASS stitched pre-, mid- and post-roll with two senders", player or "simulated")

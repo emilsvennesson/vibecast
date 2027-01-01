@@ -99,6 +99,8 @@ pub trait PlaybackController: Send + Sync {
     async fn pause(&self);
     /// Seek to a position in seconds.
     async fn seek(&self, position: f64);
+    /// Allow previously watched client-stitched breaks to play again.
+    async fn set_play_watched_break(&self, _enabled: bool) {}
     /// Seek with a receiver-selected list of breaks, in playback order.
     async fn seek_with_breaks(&self, position: f64, _breaks: Vec<String>) {
         self.seek(position).await

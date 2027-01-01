@@ -1,6 +1,6 @@
 // The host owns the playback timeline. Derive receiver events from the
 // unmodified status so repeated sender polls never replay a transition.
-globalThis.__breaks = (getMedia, update, emit, events) => {
+globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
   class Break {
     constructor(id, breakClipIds, position) {
       Object.assign(this,{id,breakClipIds,position,isWatched:false});
@@ -21,10 +21,13 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
     constructor(brk) { this.break = brk; }
   }
   let active, pending, seekInterceptor, clipInterceptor, prepared;
+  let playWatched = false;
+  const syncReplay = () => enqueue({type:"playWatchedBreak",data:playWatched});
   const resolved = new Map();
   function reset() {
     active = pending = prepared = undefined;
     resolved.clear();
+    if (playWatched) syncReplay();
   }
   async function prepare(br, clips) {
     if (!clipInterceptor || br.isEmbedded) return clips;
@@ -47,7 +50,7 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
   async function resolve(br, clips) {
     const current = manager.getBreakById(br.id) ?? br;
     const result = prepared?.br === current ? prepared.clips : await prepare(current,clips);
-    prepared = undefined;
+    if (prepared?.br === current) prepared = undefined;
     resolved.set(br.id,result);
     return result;
   }
@@ -58,11 +61,16 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
       (b.position === -1 || b.position > previous.position))
       .sort((a,b) => (a.position === -1 ? Infinity : a.position) -
                      (b.position === -1 ? Infinity : b.position))[0];
-    if (!br || resolved.has(br.id)) return;
+    if (!br || prepared?.br === br || resolved.has(br.id)) return;
     const clips = (br.breakClipIds ?? []).map(key => manager.getBreakClipById(key)).filter(Boolean);
     prepared = {br,clips:await prepare(br,clips)};
   }
   class BreakManager {
+    getPlayWatchedBreak() { return playWatched; }
+    setPlayWatchedBreak(value) {
+      playWatched = Boolean(value);
+      if (getMedia()) syncReplay();
+    }
     setBreakClipLoadInterceptor(callback) {
       if (callback != null && typeof callback !== "function") throw TypeError("expected clip interceptor");
       clipInterceptor = callback;

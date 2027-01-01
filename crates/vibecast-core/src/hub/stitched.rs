@@ -7,6 +7,14 @@ use std::collections::VecDeque;
 use vibecast_player_api::{PlaybackMediaPayload, PlayerCommand, PlayerReport};
 use vibecast_sdk::{PlaybackMedia, PlaybackStream};
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Trigger {
+    Load,
+    Seek,
+    Progress,
+    End,
+}
+
 struct Clip {
     status: ClientBreak,
     media: PlaybackMedia,
@@ -64,7 +72,7 @@ impl Session {
     pub(super) fn start_break(
         &mut self,
         position: f64,
-        post: bool,
+        trigger: Trigger,
         autoplay: bool,
         selection: Option<&[String]>,
     ) -> bool {
@@ -76,6 +84,11 @@ impl Session {
             return false;
         };
         let ads = &mut info.ads;
+        // Players may report zero while a resume seek is still pending.
+        // Only count progress past the requested start as another crossing.
+        if trigger == Trigger::Seek {
+            stitched.main.start_time = position;
+        }
         let mut choices = Vec::new();
         for (i, br) in ads.breaks.iter().enumerate() {
             let Some(t) = br["position"].as_f64() else {
@@ -85,14 +98,20 @@ impl Session {
                 if let Some(order) = ids.iter().position(|id| br["id"] == *id) {
                     choices.push((i, order as f64));
                 }
-            } else if br["isWatched"] != true
-                && (if post {
-                    t == -1.
-                } else {
-                    t >= 0.
-                        && t >= c.current_time.min(position)
-                        && t <= c.current_time.max(position)
-                })
+            } else if (br["isWatched"] != true || self.play_watched_break)
+                && match trigger {
+                    Trigger::End => t == -1.,
+                    Trigger::Load => t >= 0. && t == position,
+                    // Exclude the departure point so resuming at the break
+                    // boundary cannot immediately trigger the same break.
+                    Trigger::Seek if position < c.current_time => {
+                        t >= position && t < c.current_time
+                    }
+                    Trigger::Seek => t > c.current_time && t <= position,
+                    Trigger::Progress => {
+                        t > c.current_time.max(stitched.main.start_time) && t <= position
+                    }
+                }
             {
                 choices.push((i, (position - t).abs()));
             }
@@ -113,7 +132,7 @@ impl Session {
         if stitched.selected.is_empty() {
             return false;
         }
-        stitched.post = post;
+        stitched.post = trigger == Trigger::End;
         stitched.main.start_time = position;
         stitched.main.autoplay = autoplay;
         stitched.elapsed = 0.;

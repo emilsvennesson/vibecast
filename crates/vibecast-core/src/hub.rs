@@ -100,6 +100,11 @@ impl PlaybackController for HubPlaybackController {
         self.send(AppPlaybackCommand::Seek(position, None)).await;
     }
 
+    async fn set_play_watched_break(&self, enabled: bool) {
+        self.send(AppPlaybackCommand::PlayWatchedBreak(enabled))
+            .await;
+    }
+
     async fn seek_with_breaks(&self, position: f64, breaks: Vec<String>) {
         self.send(AppPlaybackCommand::Seek(position, Some(breaks)))
             .await;
@@ -194,6 +199,7 @@ enum AppPlaybackCommand {
     Queue(i64, QueueOperation),
     Play,
     Pause,
+    PlayWatchedBreak(bool),
     Seek(f64, Option<Vec<String>>),
     Stop,
 }
@@ -395,6 +401,7 @@ struct Session {
     preload_id: u64,
     preload: Option<Preload>,
     active_route: Option<Box<PlayerPreload>>,
+    play_watched_break: bool,
     stitched: Option<stitched::Stitched>,
     app_key: String,
     app: Arc<dyn AppSession>,
@@ -763,6 +770,7 @@ impl Handler for DeviceHub {
             preload_id: 0,
             preload: None,
             active_route: None,
+            play_watched_break: false,
             stitched: None,
             app_key: app_key.to_string(),
             app,
@@ -920,7 +928,7 @@ impl DeviceHub {
             Command::Seek(r, time, resume) => {
                 let autoplay =
                     resume.unwrap_or(session.coordinator.player_state != PlayerState::Paused);
-                if session.start_break(time, false, autoplay, breaks) {
+                if session.start_break(time, stitched::Trigger::Seek, autoplay, breaks) {
                     self.resolve_break(id, r).await;
                 } else {
                     self.seek(id, r, time, resume).await;
@@ -1312,6 +1320,7 @@ impl DeviceHub {
                     let _ = session.channel.broadcast(ns::MEDIA, &status).await;
                 }
             }
+            AppPlaybackCommand::PlayWatchedBreak(enabled) => session.play_watched_break = enabled,
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
             AppPlaybackCommand::Seek(position, breaks) => {
@@ -1319,7 +1328,7 @@ impl DeviceHub {
                     .coordinator
                     .seek_with_breaks(position, breaks.as_deref());
                 let autoplay = session.coordinator.player_state != PlayerState::Paused;
-                if session.start_break(raw, false, autoplay, breaks.as_deref()) {
+                if session.start_break(raw, stitched::Trigger::Seek, autoplay, breaks.as_deref()) {
                     self.resolve_break(&session_id, 0).await;
                 } else {
                     self.seek(&session_id, 0, raw, None).await;
@@ -1418,7 +1427,12 @@ impl DeviceHub {
         self.broadcast(session_id, ns::MEDIA, &buffering).await;
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.prepare_stitched(&mut payload);
-            if session.start_break(payload.start_time, false, payload.autoplay, None) {
+            if session.start_break(
+                payload.start_time,
+                stitched::Trigger::Load,
+                payload.autoplay,
+                None,
+            ) {
                 self.resolve_break(session_id, 0).await;
                 return;
             }
@@ -1631,7 +1645,16 @@ impl DeviceHub {
                 let finished =
                     player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Finished);
                 if (player_state == PlayerState::Playing || finished)
-                    && session.start_break(current_time, finished, true, None)
+                    && session.start_break(
+                        current_time,
+                        if finished {
+                            stitched::Trigger::End
+                        } else {
+                            stitched::Trigger::Progress
+                        },
+                        true,
+                        None,
+                    )
                 {
                     self.resolve_break(&session_id, 0).await;
                     return;
