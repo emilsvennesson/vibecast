@@ -318,6 +318,53 @@ impl AppSession for Session {
         if let Some(ids) = &r.active_track_ids {
             data["activeTrackIds"] = json!(ids);
         }
+        self.resolve_sender_load(ctx, r, data).await
+    }
+
+    async fn resolve_sender_load(
+        &self,
+        ctx: &AppContext,
+        r: &LoadRequest,
+        mut data: Value,
+    ) -> Result<PlaybackMedia, MediaResolveError> {
+        // A queue starts with a LOAD for the selected item. Keep its original
+        // media fields alongside the receiver's full queue context.
+        if data["type"] == "QUEUE_LOAD" {
+            let mut queue = json!({});
+            for key in ["items", "startIndex", "startTime", "repeatMode", "shuffle"] {
+                if let Some(value) = data.as_object_mut().and_then(|obj| obj.remove(key)) {
+                    queue[key] = value;
+                }
+            }
+            data["queueData"] = queue;
+            data["type"] = json!("LOAD");
+        }
+        let queue = &data["queueData"];
+        if let Some(items) = queue["items"].as_array() {
+            let index = queue["startIndex"].as_u64().unwrap_or_default() as usize;
+            let item = items
+                .get(index)
+                .ok_or_else(|| MediaResolveError::invalid_request("INVALID_PARAMETER"))?;
+            let media = item["media"].clone();
+            let has_time = item.get("startTime").is_some()
+                || queue.get("startTime").is_some()
+                || queue.get("currentTime").is_some();
+            data["media"] = media;
+            if has_time && data.get("currentTime").is_none() {
+                data["currentTime"] = json!(r.current_time);
+            }
+            data["autoplay"] = json!(r.autoplay);
+            if let Some(ids) = &r.active_track_ids {
+                data["activeTrackIds"] = json!(ids);
+            }
+            if let Some(custom) = r
+                .custom_data
+                .as_ref()
+                .filter(|_| data.get("customData").is_none())
+            {
+                data["customData"] = custom.clone();
+            }
+        }
         let result = self
             .dispatch(ctx, json!({"type":"LOAD","data":data}))
             .await?;

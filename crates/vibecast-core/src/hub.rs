@@ -529,6 +529,8 @@ impl DeviceHub {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
+        let envelope =
+            matches!(data["type"].as_str(), Some("LOAD" | "QUEUE_LOAD")).then(|| data.clone());
         let Some(cmd) = session
             .coordinator
             .handle(&session.channel, &sender, data)
@@ -538,7 +540,7 @@ impl DeviceHub {
         };
         match cmd {
             Command::Load(load) => {
-                self.media_load(sender.connection, id, &sender.id, load)
+                self.media_load(sender.connection, id, &sender.id, load, envelope)
                     .await
             }
             Command::Play(r) => self.play(id, r).await,
@@ -696,6 +698,7 @@ impl DeviceHub {
         transport: &str,
         source: &str,
         load: Box<LoadRequest>,
+        envelope: Option<Value>,
     ) {
         let generation = self.sessions[transport].coordinator.generation;
         // Phase 2: resolve media off the mailbox and feed the result back. The
@@ -714,7 +717,10 @@ impl DeviceHub {
             previous.abort();
         }
         session.resolving = Some(tokio::spawn(async move {
-            let result = app.resolve_media(&ctx, &load).await;
+            let result = match envelope {
+                Some(data) => app.resolve_sender_load(&ctx, &load, data).await,
+                None => app.resolve_media(&ctx, &load).await,
+            };
             let _ = self_tx
                 .send(HubEvent::MediaResolved(MediaResolved {
                     generation,
@@ -1133,7 +1139,7 @@ impl DeviceHub {
                 }
                 let status = coordinator.status_response(0);
                 self.broadcast(session_id, ns::MEDIA, &status).await;
-                self.media_load(0, session_id, "", load).await;
+                self.media_load(0, session_id, "", load, None).await;
                 return;
             }
         }

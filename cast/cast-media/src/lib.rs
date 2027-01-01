@@ -362,7 +362,7 @@ impl MediaSession {
                     }
                 }
             }
-            for key in ["customData", "playbackRate"] {
+            for key in ["customData", "playbackRate", "sequenceNumber"] {
                 if !data[key].is_null() {
                     queue[key] = data[key].take();
                 }

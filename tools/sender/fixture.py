@@ -60,6 +60,9 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
+        elif self.path == "/load":
+            mime = "text/html"
+            body = b"<script>" + Path(__file__).with_name("load.js").read_bytes() + b"</script>"
         elif self.path == "/broken":
             mime = "text/html"
             body = b"<script>throw Error('fixture');</script>"
@@ -577,7 +580,61 @@ def exercise_queue(cast, origin, player, cast_port):
     )
 
 
+def exercise_load(cast, origin, cast_port):
+    launch(cast, IDS["default"])
+    for item in ("first", "second"):
+        media = {
+            "contentId": item,
+            "contentType": origin.mime,
+            "metadata": {"studio": "Fixture"},
+            "customData": {"source": "media"},
+            "tracks": [{"trackId": 5, "type": "AUDIO", "isInband": True}],
+            "breaks": [{"id": "example", "position": 60, "breakClipIds": []}],
+            "hlsSegmentFormat": "FMP4",
+            "extension": {"value": 42},
+        }
+        request = {
+            "credentials": "fixture-secret",
+            "credentialsType": "fixture",
+            "customData": {"source": "request", "url": origin.root + origin.media},
+            "loadOptions": {"fixture": True},
+            "sequenceNumber": 0,
+            "mediaSessionId": 0,
+        }
+        if item == "first":
+            request["media"] = media
+        else:
+            request.update(
+                queueData={
+                    "id": "playlist",
+                    "items": [{"media": media, "customData": {"source": "item"}}],
+                },
+                currentTime=0,
+            )
+            media_request(
+                cast, "LOAD", "INVALID_REQUEST", **{**request, "sequenceNumber": 999}
+            )
+        media_request(cast, "LOAD", **request)
+        mc = cast.media_controller
+        wait_for(
+            "intercepted " + item,
+            lambda: mc.status.title == "Received " + item
+            and mc.status.player_state == "PLAYING",
+            20,
+        )
+        with connect("127.0.0.1", cast_port) as peer:
+            peer.media_controller.block_until_active(timeout=5)
+            status = media_request(peer, "GET_STATUS")
+            assert status["status"][0]["media"]["contentId"] == item
+            assert "fixture-secret" not in json.dumps(status)
+    mc.stop()
+    wait_for("stop", lambda: mc.status.player_state == "IDLE")
+    print("PASS load fields, queue context, omitted time and second sender")
+
+
 def exercise(cast, name, origin, player, cast_port, dynamic):
+    if name == "load":
+        return exercise_load(cast, origin, cast_port)
     if name == "controls":
         return exercise_controls(cast, origin, player)
     if name == "queue":
@@ -772,6 +829,8 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls") else "/index.html"
         )
+        if name == "load":
+            origin.page = "/load"
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
         origin.captions = threading.Event()

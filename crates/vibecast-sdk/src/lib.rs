@@ -223,6 +223,18 @@ pub trait AppSession: Send + Sync {
         request: &LoadRequest,
     ) -> Result<PlaybackMedia, MediaResolveError>;
 
+    /// Resolve a validated sender LOAD or QUEUE_LOAD with its original fields.
+    /// The envelope may contain credentials. Never trace it or echo it in status.
+    /// Internally generated queue transitions use [Self::resolve_media].
+    async fn resolve_sender_load(
+        &self,
+        ctx: &AppContext,
+        request: &LoadRequest,
+        _envelope: Value,
+    ) -> Result<PlaybackMedia, MediaResolveError> {
+        self.resolve_media(ctx, request).await
+    }
+
     /// Handle a custom-namespace message (namespaces other than media).
     async fn on_message(
         &self,
