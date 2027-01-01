@@ -105,9 +105,12 @@ def exercise(cast, origin, request):
             lambda: cast.media_controller.status.player_state == "PLAYING",
             20,
         )
+        # Queue promotion also reports IDLE with extendedStatus LOADING.
+        # Reading the sink there truncates the recording during the next track.
         wait_for(
             "end of audio queue",
-            lambda: cast.media_controller.status.player_state == "IDLE",
+            lambda: (cast.media_controller.status.player_state == "IDLE"
+                     and cast.media_controller.status.idle_reason == "FINISHED"),
             35,
         )
         time.sleep(2)
