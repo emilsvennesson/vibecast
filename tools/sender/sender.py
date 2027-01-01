@@ -31,6 +31,7 @@ class Messages(BaseController):
         self.transport = transport
         self.request = request
         self.received = {}
+        self.replies = {}
 
     def receive_message(self, message, data):
         if message.source_id != self.transport or not isinstance(data, dict):
@@ -39,6 +40,8 @@ class Messages(BaseController):
         # Custom protocols also send broadcasts with no request ID or zero.
         if data.get("requestId") not in (None, 0, self.request.get("requestId")):
             return False
+        if data.get("requestId"):
+            self.replies[data.get("type")] = data
         self.received[data.get("type")] = data
         return True
 
@@ -93,7 +96,9 @@ def main():
     message.add_argument("namespace")
     message.add_argument("--expect")
     test = sub.add_parser("test")
-    test.add_argument("scenario", choices=[*IDS, "custom", "reference"], nargs="?")
+    test.add_argument(
+        "scenario", choices=[*IDS, "custom", "reference", "queue"], nargs="?"
+    )
     test.add_argument(
         "--reference", type=str, help="Local Google CastReceiver checkout"
     )
@@ -181,7 +186,7 @@ def main():
 
         if args.scenario == "reference" and not args.reference:
             parser.error("reference needs --reference CHECKOUT")
-        scenarios = list(IDS)
+        scenarios = [*IDS, "queue"]
         if args.dynamic:
             scenarios.append("custom")
         for name in scenarios if args.all else [args.scenario]:

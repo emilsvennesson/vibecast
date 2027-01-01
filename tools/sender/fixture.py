@@ -200,7 +200,8 @@ def respond(ws, root):
             with urlopen(url, timeout=5) as response:
                 if response.read()[:4] != b"RIFF":
                     raise ValueError("not audio")
-            state = "PLAYING"
+            position = cmd["media"].get("startTime", 0)
+            state = "PLAYING" if cmd["media"]["autoplay"] else "PAUSED"
         elif action == "seek":
             position = cmd["position"]
         elif action in ("play", "pause", "stop"):
@@ -321,7 +322,126 @@ def controls(cast, app, cast_port, player, dynamic):
         wait_for("clock after seek", lambda: mc.status.current_time > 15.5)
 
 
+def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
+    """Match the solicited reply, ignoring periodic status broadcasts."""
+    request = {"type": kind, **fields}
+    if kind not in ("QUEUE_LOAD", "LOAD"):
+        request.setdefault(
+            "mediaSessionId", cast.media_controller.status.media_session_id
+        )
+    channel = send(cast, MEDIA, request)
+    try:
+        wait_for(
+            kind + " reply",
+            lambda: any(
+                data.get("requestId") == request.get("requestId")
+                for name, data in channel.replies.items()
+                if name in (expect, "INVALID_REQUEST", "LOAD_FAILED")
+            ),
+        )
+        if expect not in channel.replies:
+            raise RuntimeError(kind + " rejected")
+        return channel.replies[expect]
+    finally:
+        cast.unregister_handler(channel)
+
+
+def exercise_queue(cast, origin, player, cast_port):
+    app = IDS["default"]
+    launch(cast, app)
+    mc = cast.media_controller
+
+    def item(title, **options):
+        return {
+            "media": {
+                "contentUrl": origin.root + origin.media,
+                "contentType": origin.mime,
+                "metadata": {"title": title},
+            },
+            **options,
+        }
+
+    def playing(title):
+        wait_for(
+            title,
+            lambda: mc.status.title == title and mc.status.player_state == "PLAYING",
+            30,
+        )
+
+    def ids():
+        return media_request(cast, "QUEUE_GET_ITEM_IDS", "QUEUE_ITEM_IDS")["itemIds"]
+
+    media_request(
+        cast,
+        "QUEUE_LOAD",
+        startIndex=1,
+        items=[item("One"), item("Two"), item("Three")],
+    )
+    playing("Two")
+    session = mc.status.media_session_id
+    first, second, third = ids()
+    assert len({first, second, third}) == 3
+    with connect("127.0.0.1", cast_port) as peer:
+        peer.media_controller.block_until_active(timeout=5)
+        wait_for(
+            "second sender in queue",
+            lambda: peer.media_controller.status.title == "Two",
+        )
+        result = media_request(
+            peer, "QUEUE_GET_ITEMS", "QUEUE_ITEMS", itemIds=[third, first]
+        )
+        assert [x["media"]["metadata"]["title"] for x in result["items"]] == [
+            "Three",
+            "One",
+        ]
+        media_request(peer, "QUEUE_UPDATE", jump=1)
+        playing("Three")
+    assert mc.status.media_session_id == session
+    media_request(cast, "QUEUE_INSERT", items=[item("Four")], insertBefore=second)
+    fourth = ids()[1]
+    media_request(cast, "QUEUE_REORDER", itemIds=[fourth], insertBefore=first)
+    assert ids() == [fourth, first, second, third]
+    media_request(cast, "QUEUE_REMOVE", itemIds=[third], currentItemId=first)
+    playing("One")
+    media_request(cast, "QUEUE_UPDATE", repeatMode="REPEAT_ALL", currentItemId=second)
+    playing("Two")
+    mc.queue_next()
+    playing("Four")
+    mc.queue_prev()
+    playing("Two")
+    media_request(cast, "QUEUE_UPDATE", "INVALID_REQUEST", sequenceNumber=999, jump=1)
+    media_request(cast, "QUEUE_REMOVE", "INVALID_REQUEST", itemIds=[first, 999])
+    media_request(cast, "STOP", "INVALID_REQUEST", mediaSessionId=session + 1)
+    assert ids() == [fourth, first, second]
+    media_request(
+        cast,
+        "LOAD",
+        queueData={
+            "items": [item("Short", playbackDuration=1), item("Last", autoplay=False)]
+        },
+    )
+    playing("Short")
+    if not player:
+        mc.seek(2)
+    wait_for(
+        "paused at next item",
+        lambda: mc.status.title == "Last" and mc.status.player_state == "PAUSED",
+        25,
+    )
+    mc.play()
+    playing("Last")
+    mc.stop()
+    wait_for("stop", lambda: mc.status.player_state == "IDLE")
+    assert ids() == []
+    print(
+        "PASS queue, two senders, edits, repeat, invalid commands, auto-advance and stop",
+        player or "simulated",
+    )
+
+
 def exercise(cast, name, origin, player, cast_port, dynamic):
+    if name == "queue":
+        return exercise_queue(cast, origin, player, cast_port)
     app = IDS.get(name, "FACECAFE")
     started = time.monotonic()
     launch(cast, app)
@@ -507,7 +627,7 @@ def run(
     with ExitStack() as stack:
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Origin))
         origin.reference = Path(reference).resolve() if name == "reference" else None
-        origin.page = "/direct" if name == "default" else "/index.html"
+        origin.page = "/direct" if name in ("default", "queue") else "/index.html"
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
         origin.dash = None
