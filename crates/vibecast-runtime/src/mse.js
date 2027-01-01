@@ -44,7 +44,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     el.seekable = ranges(Number.isFinite(end) ? [0,end] : []);
     if (changed) {
       if (source.sent && Number.isFinite(duration)) durationChanged(el,duration);
-      fire(el,"durationchange");
+      queue(el,"durationchange");
     }
   }
   function updateRanges(source) {
@@ -126,14 +126,19 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#pending = bytes.byteLength;
       pending += bytes.byteLength;
       this.#update(()=>{
-        const initialized = append(source.id,this.kind,encoded);
+        const duration = append(source.id,this.kind,encoded);
         const active = source.activeSourceBuffers;
-        if (initialized && ![...active].includes(this)) {
+        if (duration != null && !Number.isNaN(duration) && ![...active].includes(this)) {
+          if (Number.isNaN(source.duration)) setDuration(source,duration);
           const order = [...source.sourceBuffers];
           const index = [...active].filter(b=>order.indexOf(b)<order.indexOf(this)).length;
           changeList(active,index,0,this);
+          if (active.length === order.length && source.element.readyState === HTMLMediaElement.HAVE_NOTHING) {
+            source.element.readyState = HTMLMediaElement.HAVE_METADATA;
+            queue(source.element,"loadedmetadata");
+          }
         }
-        return initialized != null;
+        return duration != null;
       });
     }
     #update(action) {
@@ -220,6 +225,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       changeList(old.sourceBuffers,0,old.sourceBuffers.length);
       end(old.id,true);
       old.element = null;
+      el.readyState = 0;
       el.duration = NaN;
       el.buffered = el.seekable = ranges();
       Promise.resolve().then(()=>fire(old,"sourceclose"));
@@ -234,6 +240,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     attached.set(el, source);
     source.id = id;
     source.element = el;
+    el.readyState = 0;
     el.duration = NaN;
     el.buffered = el.seekable = ranges();
     el.currentSrc = el.src;

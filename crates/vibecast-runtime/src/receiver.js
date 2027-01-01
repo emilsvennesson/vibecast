@@ -545,9 +545,10 @@
     }
     if (status === "BUFFERING") return;
     el.paused = status === "PAUSED";
-    if (!el.readyState) {
+    if (el.readyState < 3) {
+      const needsMetadata = el.readyState === 0;
       el.readyState = 4;
-      fire("loadedmetadata");
+      if (needsMetadata) fire("loadedmetadata");
       fire("canplay");
     }
     const sought = el.seeking;

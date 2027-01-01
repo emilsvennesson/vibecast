@@ -200,6 +200,10 @@
     currentSrc = "";
     getVideoPlaybackQuality() { return {totalVideoFrames:0, droppedVideoFrames:0}; }
   };
+  for (const [value,name] of ["HAVE_NOTHING","HAVE_METADATA","HAVE_CURRENT_DATA","HAVE_FUTURE_DATA","HAVE_ENOUGH_DATA"].entries()) {
+    for (const target of [HTMLMediaElement,HTMLMediaElement.prototype])
+      Object.defineProperty(target,name,{value,enumerable:true});
+  }
   globalThis.HTMLVideoElement = class extends HTMLMediaElement {};
   globalThis.HTMLAudioElement = class extends HTMLMediaElement {};
   const create = (name, attrs) => {

@@ -40,6 +40,7 @@ struct Track {
 }
 
 struct Init {
+    duration: f64,
     bytes: Bytes,
     defaults: Trex,
     scale: u32,
@@ -59,8 +60,16 @@ impl Init {
         let [track] = moov.trak.as_slice() else {
             return None;
         };
-        let defaults = moov
-            .mvex?
+        let mvex = moov.mvex?;
+        let duration = mvex
+            .mehd
+            .map(|m| m.fragment_duration)
+            .or(moov.mvhd.duration)
+            .filter(|&ticks| ticks > 0 && moov.mvhd.timescale > 0)
+            .map_or(f64::INFINITY, |ticks| {
+                ticks as f64 / f64::from(moov.mvhd.timescale)
+            });
+        let defaults = mvex
             .trex
             .into_iter()
             .find(|t| t.track_id == track.tkhd.track_id)?;
@@ -103,6 +112,7 @@ impl Init {
         };
         Some(Self {
             media_time,
+            duration,
             bytes: Bytes::new(),
             defaults,
             scale,
@@ -407,11 +417,19 @@ impl Presentation {
         Some(())
     }
 
-    /// Whether a complete initialization segment has been accepted.
-    pub fn initialized(&self, kind: &str) -> bool {
-        self.0
-            .lock()
-            .is_ok_and(|state| state.tracks.get(kind).is_some_and(|t| t.init.is_some()))
+    /// Duration in movie seconds, or infinity if initialization omitted it.
+    /// No value is available until the initialization segment is complete.
+    pub fn initial_duration(&self, kind: &str) -> Option<f64> {
+        Some(
+            self.0
+                .lock()
+                .ok()?
+                .tracks
+                .get(kind)?
+                .init
+                .as_ref()?
+                .duration,
+        )
     }
 
     /// Discard one buffer, including initialization and any incomplete box.
@@ -516,6 +534,7 @@ mod tests {
     fn track() -> Track {
         Track {
             init: Some(Init {
+                duration: f64::INFINITY,
                 defaults: Trex {
                     track_id: 1,
                     default_sample_size: 2,
@@ -665,9 +684,9 @@ mod tests {
         source.append("audio", &fragment(0)).unwrap();
         source.append("audio", &[1, 2, 3]).unwrap();
         source.append("video", &[4, 5]).unwrap();
-        assert!(source.initialized("audio"));
+        assert_eq!(source.initial_duration("audio"), Some(f64::INFINITY));
         source.remove_track("audio");
-        assert!(!source.initialized("audio"));
+        assert!(source.initial_duration("audio").is_none());
         assert!(source.read("audio.mp4").is_none());
         assert_eq!(source.retained_bytes(), 2);
         source.remove_track("video");

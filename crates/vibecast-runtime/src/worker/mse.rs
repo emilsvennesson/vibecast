@@ -117,13 +117,13 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                 let source = sources.get(&id)?;
                 let Some(data) = data else {
                     source.abort(&kind);
-                    return Some(true);
+                    return Some(f64::NAN);
                 };
                 if data.len() > (16 * 1024 * 1024usize).div_ceil(3) * 4 || owner.expired() {
                     return None;
                 }
                 source.append(&kind, &STANDARD.decode(data).ok()?)?;
-                Some(source.initialized(&kind))
+                Some(source.initial_duration(&kind).unwrap_or(f64::NAN))
             },
         )?,
     )?;

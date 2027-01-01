@@ -133,9 +133,13 @@ context.addCustomMessageListener(namespace,async event=>{
       const opened = new Promise(resolve=>other.onsourceopen=resolve);
       audio.src = URL.createObjectURL(other);
       await opened;
+      let metadata = 0;
+      audio.onloadedmetadata = ()=>metadata++;
       const secondary = other.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
       for (const name of event.data.tracks[1].slice(0,2))
         await append(secondary,await (await fetch("/"+name)).arrayBuffer());
+      if (metadata !== 1 || audio.readyState !== audio.HAVE_METADATA || Number.isNaN(other.duration))
+        throw Error("metadata before playback");
       if (source.readyState !== "open" || secondary.buffered.end(0) >= buffers[1].buffered.end(0))
         throw Error("shared source state");
       if (other.activeSourceBuffers[0] !== secondary) throw Error("missing active buffer");

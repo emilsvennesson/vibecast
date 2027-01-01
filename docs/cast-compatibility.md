@@ -510,6 +510,14 @@ accepts separate clear AVC and AAC-LC fMP4 tracks. Each attached media
 element owns its presentation. Up to 32 sources can be attached per receiver
 with one active playback target. Detach unused sources by clearing the
 element's src. Revoking the object URL alone leaves its attachment intact.
+
+`sourceBuffers` lists all attached buffers. Each track joins
+`activeSourceBuffers` when its initialization segment arrives. Once all
+tracks have initialized, the element enters `HAVE_METADATA` and queues
+`loadedmetadata` before player startup. Removing a buffer cancels pending
+updates and releases that track's cached bytes. Track selection changes
+within a buffer remain unsupported.
+
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
 timing, defaults and single-entry edit lists. A partial box stays pending
@@ -543,9 +551,10 @@ and JavaScript copies can require additional memory.
 
 The media provider tracks the intersection of retained audio and video
 separately from the decoder buffer and the duration. Buffered presentations
-do not advertise a Cast live window. A finite duration set by the receiver
-applies immediately. Otherwise the Cast duration is unknown until the
-presentation ends. For a finite duration the media element exposes a
+do not advertise a Cast live window. The receiver can set the duration
+explicitly. Otherwise the first initialization segment supplies the movie
+duration when available. Without either, the Cast duration remains unknown
+until the presentation ends. For a finite duration the media element exposes a
 seekable range from zero to the duration.
 
 Seeking within any retained range uses a player seek. For a missing range
