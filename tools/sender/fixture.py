@@ -332,6 +332,9 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         "streamType": "BUFFERED",
     }
     load = {"type": "LOAD", "media": media, "autoplay": True, "currentTime": 0}
+    if name == "default" and dynamic:
+        # Some senders provide only a playable URL and no logical content ID.
+        media["contentUrl"] = media.pop("contentId")
     if name in ("viaplay", "custom"):
         channel = send(
             cast,
@@ -354,6 +357,10 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
     mc = cast.media_controller
     wait_for("media transfer", origin.reads.is_set)
     wait_for("PLAYING", lambda: mc.status.player_state == "PLAYING", 40)
+    if "contentId" not in media and (
+        not mc.status.content_id or mc.status.content_id == media["contentUrl"]
+    ):
+        raise RuntimeError("expected an opaque media ID for a URL-only load")
     if player:
         wait_for("player clock", lambda: mc.status.current_time > 1)
     controls(cast, app, cast_port, player, dynamic)

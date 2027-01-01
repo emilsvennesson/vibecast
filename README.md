@@ -39,6 +39,19 @@ flowchart LR
 - DAZN
 - Default Media Receiver for direct HTTP(S) audio and video
 
+### Default Media Receiver compatibility
+
+Vibecast supports single-item playback. The built-in receiver accepts a playable
+`contentUrl` or a URL in `contentId`. With web receivers preferred, vibecast
+loads the receiver page and supplies its own subset of the Cast framework.
+Both paths use the same Cast message parser, playback controls and player bridge.
+If the sender omits `contentId`, vibecast assigns a local ID. A web receiver can
+also resolve an `entity` deep link into a playable URL.
+
+Play, pause, seek, stop, volume and status work for the active item. Multi-item
+queues, sender-directed track selection and playback-rate changes are unsupported.
+The browser player can still select audio and subtitle tracks locally.
+
 ### Experimental web receivers
 
 For an unregistered Cast app ID, vibecast can look up the web receiver and run

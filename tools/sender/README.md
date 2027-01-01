@@ -20,7 +20,8 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 
 | Scenario | What it exercises |
 | --- | --- |
-| `test default` | Default Media Receiver (`CC1AD845`) loading a direct WAV |
+| `test default` | Built-in Default Media Receiver (`CC1AD845`) loading a WAV from `contentId` |
+| `test default --dynamic` | Local JavaScript receiver loading a WAV from `contentUrl` alone and reporting an opaque content ID |
 | `test viaplay` | Bundled Viaplay (`6313CF39`), setup, session reply, service lookup and position messages |
 | `test viaplay --dynamic` | Same traffic against a synthetic module with an asynchronous catalog lookup |
 | `test custom` | Unregistered ID (`FACECAFE`) starting playback via a custom message alone |
