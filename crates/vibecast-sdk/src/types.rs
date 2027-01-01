@@ -55,6 +55,46 @@ pub enum StreamSource {
     /// Serve this app-generated manifest body directly. The `content_type`
     /// on the owning [`PlaybackStream`] selects the manifest kind.
     InlineManifest(String),
+    /// A finite, seekable audio or video resource owned by this load.
+    InlineMedia(InlineMedia),
+}
+
+/// Immutable media shared across playback snapshots without copying its body.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InlineMedia(pub bytes::Bytes);
+
+impl std::fmt::Debug for InlineMedia {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("InlineMedia").field(&self.0.len()).finish()
+    }
+}
+
+impl InlineMedia {
+    /// Resolve a single HTTP byte range into a nonempty half-open slice.
+    pub fn byte_range(header: &str, size: usize) -> Option<std::ops::Range<usize>> {
+        let (unit, spec) = header.trim().split_once('=')?;
+        if !unit.eq_ignore_ascii_case("bytes") {
+            return None;
+        }
+        let (first, last) = spec.split_once('-')?;
+        let number = |s: &str| {
+            s.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| s.parse::<usize>().ok())
+                .flatten()
+        };
+        let start = if first.is_empty() {
+            size.saturating_sub(number(last)?)
+        } else {
+            number(first)?
+        };
+        let end = if first.is_empty() || last.is_empty() {
+            size
+        } else {
+            size.min(number(last)?.saturating_add(1))
+        };
+        (start < end).then_some(start..end)
+    }
 }
 
 impl StreamSource {
@@ -63,7 +103,7 @@ impl StreamSource {
     pub fn as_url(&self) -> Option<&str> {
         match self {
             StreamSource::Url(url) => Some(url),
-            StreamSource::InlineManifest(_) => None,
+            StreamSource::InlineManifest(_) | StreamSource::InlineMedia(_) => None,
         }
     }
 }

@@ -93,8 +93,8 @@ pub use context::{
 pub use error::{LaunchError, MediaErrorData, MediaErrorType, MediaResolveCode, MediaResolveError};
 pub use license::{LicenseForwarder, LicenseRequest, LicenseResponse, LicenseRoute};
 pub use types::{
-    DrmInfo, DrmSystem, LaunchCredentials, NetworkHooks, NetworkRequest, NetworkResource,
-    PlaybackMedia, PlaybackState, PlaybackStream, StreamSource,
+    DrmInfo, DrmSystem, InlineMedia, LaunchCredentials, NetworkHooks, NetworkRequest,
+    NetworkResource, PlaybackMedia, PlaybackState, PlaybackStream, StreamSource,
 };
 
 // Re-export the Cast protocol types apps need so they depend on this crate only.

@@ -169,9 +169,14 @@
     return Object.values(hooks).includes(true) ? hooks : undefined;
   }
   let binaryOutput;
-  globalThis.__takeBinary = () => {
-    const bytes = binaryOutput;
-    binaryOutput = undefined;
+  const lookupBlob = globalThis.__lookupBlob;
+  delete globalThis.__lookupBlob;
+  const pinned = Symbol();
+  globalThis.__takeBinary = index => {
+    const load = index == null ? result : actions[index].data;
+    const bytes = load?.[pinned] ?? (index == null ? binaryOutput : undefined);
+    if (load?.[pinned]) delete load[pinned];
+    if (index == null) binaryOutput = undefined;
     if (bytes == null) return null;
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > 16*1024*1024)
       throw TypeError("invalid binary response");
@@ -213,6 +218,9 @@
     }
     const url = urlResolver && await urlResolver(data);
     if (urlResolver && (typeof url !== "string" || !url)) throw Error("invalid media URL");
+    const source = url ?? data.media.contentUrl ?? data.media.contentId;
+    const blob = String(source).startsWith("blob:") ? lookupBlob(source) : null;
+    if (blob && !blob.bytes.length) throw Error("empty media");
     if (preload) {
       await emit(new events.LoadEvent("PLAYER_PRELOADING",data.media));
       prepared = {id:preload.id, publicId:preload.contentId, media:data.media, config, network:nextNetworkId};
@@ -224,7 +232,9 @@
     }
     // Keep the resolved URL out of getMediaInformation and Cast status.
     if (url) data = {...data, media:{...data.media, contentUrl:url}};
-    return {data, network:bindNetwork(config, preload), licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
+    if (blob) data = {...data, media:{...data.media, contentUrl:source,
+      contentType:blob.type || data.media.contentType}};
+    return {[pinned]:blob?.bytes, data, network:bindNetwork(config, preload), licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
   }
   const messageTypes = values([
     "CLOUD_STATUS CUSTOM_COMMAND DISPLAY_STATUS EDIT_AUDIO_TRACKS EDIT_TRACKS_INFO FOCUS_STATE",
@@ -388,7 +398,7 @@
     load: async data => {
       const prepared = await prepareLoad(data);
       if (!prepared.data?.media) throw Error("load cancelled");
-      if (!prepared.data.media.contentId)
+      if (!prepared.data.media.contentId || prepared.data.media.contentId.startsWith("blob:"))
         prepared.data.media.contentId = "receiver-load-" + nextLoad++;
       publicId = prepared.data.media.contentId;
       enqueue({type: "load", data: prepared});
@@ -476,7 +486,7 @@
   proto.play = async function() {
     const source = this.querySelector("source");
     const url = this.getAttribute("src") ? this.src : source?.src;
-    if (!url || !/^https?:/.test(url)) throw Error("media URL required");
+    if (!url || !/^(https?|blob):/.test(url)) throw Error("media URL required");
     if (activeElement === this && this.currentSrc === url) {
       if (this.paused) player.play();
     } else {

@@ -1672,6 +1672,11 @@ impl DeviceHub {
                 use vibecast_player_api::{manifest_route_suffix, ManifestKind, RouteId};
                 let id = RouteId::manifest(index);
                 let route = &proxy.manifest_routes[&id];
+                if let crate::proxy::ManifestSource::Media { key, .. } = &route.source {
+                    stream.url = format!("{base}/media/{key}");
+                    stream.headers.clear();
+                    continue;
+                }
                 let relay = if route.kind == ManifestKind::Unknown {
                     format!("{base}/{}", proxy.relay.register(&stream.url, route))
                 } else {

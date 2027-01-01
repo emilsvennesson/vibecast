@@ -402,6 +402,7 @@ async fn prepare(
                 host.deadline.set(Instant::now() + TIME);
                 host.requests.set(0);
                 let mut binary = None;
+                let mut loads = std::collections::HashMap::new();
                 let result = context.with(|ctx| -> Result<Value> {
                     let dispatch: Function = ctx.globals().get("__dispatch")?;
                     let bytes = body
@@ -414,14 +415,37 @@ async fn prepare(
                     ctx.drain_jobs().map_err(|_| Error::Script)?;
                     // rquickjs 0.15 only exposes borrowed byte slices via unsafe APIs.
                     // QuickJS encodes the exact view natively, outside the JSON budget.
-                    if let Some(encoded) = ctx.eval::<Option<String>, _>("__takeBinary()")? {
-                        binary = Some(STANDARD.decode(encoded).map_err(|_| Error::Invalid)?);
-                    }
                     let text: String = ctx.eval("__take()")?;
                     if text.len() > MAX {
                         return Err(Error::Limit);
                     }
-                    serde_json::from_str(&text).map_err(|_| Error::Invalid)
+                    let response: Value =
+                        serde_json::from_str(&text).map_err(|_| Error::Invalid)?;
+                    let take: Function = ctx.globals().get("__takeBinary")?;
+                    let mut remaining = 16 * 1024 * 1024usize;
+                    let mut decode = |encoded: String| {
+                        let data = STANDARD.decode(encoded).map_err(|_| Error::Invalid)?;
+                        remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
+                        Ok::<_, Error>(data)
+                    };
+                    binary = take
+                        .call::<_, Option<String>>(())?
+                        .map(&mut decode)
+                        .transpose()?;
+                    for (i, action) in response["actions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .take(32)
+                        .enumerate()
+                    {
+                        if action["type"] == "load" {
+                            if let Some(encoded) = take.call::<_, Option<String>>((i,))? {
+                                loads.insert(i, decode(encoded)?);
+                            }
+                        }
+                    }
+                    Ok(response)
                 });
                 delay = result
                     .as_ref()
@@ -436,6 +460,7 @@ async fn prepare(
                             &names,
                             &senders,
                             response,
+                            loads,
                             &host.page.origin().ascii_serialization(),
                         ))
                         .map_err(|_| Error::Invalid),
@@ -719,6 +744,17 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         let location = rquickjs::Object::new(ctx.clone())?;
         location.set("href", host.page.as_str())?;
         ctx.globals().set("location", location)?;
+        ctx.globals().set(
+            "__uuid",
+            Function::new(ctx.clone(), || uuid::Uuid::new_v4().to_string())?,
+        )?;
+        ctx.globals().set(
+            "__byteRange",
+            Function::new(ctx.clone(), |value: String, size: usize| {
+                vibecast_sdk::InlineMedia::byte_range(&value, size)
+                    .map(|range| vec![range.start, range.end])
+            })?,
+        )?;
         ctx.globals()
             .set("__capabilities", host.capabilities.as_str())?;
         ctx.globals()

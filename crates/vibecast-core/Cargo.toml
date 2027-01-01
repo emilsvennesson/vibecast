@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes.workspace = true
 cast-receiver = { path = "../../cast/cast-receiver" }
 cast-media = { path = "../../cast/cast-media" }
 cast-messages = { path = "../../cast/cast-messages" }

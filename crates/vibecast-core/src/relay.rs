@@ -314,6 +314,58 @@ impl Relay {
     }
 }
 
+pub(crate) fn inline(
+    body: &bytes::Bytes,
+    mime: &str,
+    method: Method,
+    headers: HeaderMap,
+) -> ProxyResult<MediaResponse> {
+    let size = body.len();
+    let mime = mime.split(';').next().unwrap_or("").trim();
+    let mime = if mime.starts_with("audio/") || mime.starts_with("video/") {
+        mime
+    } else {
+        "application/octet-stream"
+    };
+    let mut out = http::Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::ACCEPT_RANGES, "bytes");
+    let range = match headers
+        .get(header::RANGE)
+        .filter(|_| method == Method::GET && !headers.contains_key(header::IF_RANGE))
+    {
+        None => 0..size,
+        Some(value) => match value
+            .to_str()
+            .ok()
+            .and_then(|v| vibecast_sdk::InlineMedia::byte_range(v, size))
+        {
+            Some(range) => {
+                out = out.status(206).header(
+                    header::CONTENT_RANGE,
+                    format!("bytes {}-{}/{size}", range.start, range.end - 1),
+                );
+                range
+            }
+            None => {
+                out = out
+                    .status(416)
+                    .header(header::CONTENT_RANGE, format!("bytes */{size}"));
+                0..0
+            }
+        },
+    };
+    let stream = if method == Method::HEAD || range.is_empty() {
+        futures_util::stream::empty().boxed()
+    } else {
+        futures_util::stream::iter([Ok(body.slice(range.clone()))]).boxed()
+    };
+    out.header(header::CONTENT_LENGTH, range.len())
+        .body(stream)
+        .map_err(|_| ProxyError::Internal("invalid media response".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

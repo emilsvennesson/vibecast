@@ -295,6 +295,21 @@
     async arrayBuffer() { return blobs.get(this).slice().buffer; }
     async text() { return __decodeUtf8(blobs.get(this).toBase64()); }
   };
+  const objects = new Map();
+  const lookup = url => objects.get(String(url).split("#",1)[0]);
+  URL.createObjectURL = blob => {
+    if (!blobs.has(blob)) throw TypeError("expected Blob");
+    if (objects.size >= 1024) throw Error("object URL limit");
+    const url = "blob:" + location.origin + "/" + __uuid();
+    objects.set(url,blob);
+    return url;
+  };
+  URL.revokeObjectURL = url => { objects.delete(String(url)); };
+  globalThis.__lookupBlob = url => {
+    const blob = lookup(url);
+    if (!blob) throw TypeError("unknown object URL");
+    return {type:blob.type, bytes:blobs.get(blob)};
+  };
   globalThis.__xhrEvent = (raw, bytes) => {
     const event = JSON.parse(raw);
     pending.get(event.id)?.(event,bytes);
@@ -395,6 +410,28 @@
         this.setRequestHeader("content-type",body.type);
       const data = this.#method === "POST" ? bytesOf(body ?? "") : null;
       const binary = this.responseType === "arraybuffer" || this.responseType === "blob";
+      if (this.url.protocol === "blob:") {
+        const blob = lookup(this.url);
+        const range = Object.entries(this.#headers).find(([key]) => key.toLowerCase() === "range");
+        Promise.resolve().then(() => {
+          if (!blob || data) return fail();
+          let bytes = blobs.get(blob);
+          const headers = {"content-type":blob.type};
+          if (range) {
+            const slice = __byteRange(range[1], bytes.length);
+            if (!slice) return fail();
+            const [start,end] = slice;
+            headers["content-range"] = `bytes ${start}-${end-1}/${bytes.length}`;
+            bytes = bytes.subarray(start,end);
+          }
+          headers["content-length"] = String(bytes.length);
+          pending.get(id)?.({id,status:range ? 206 : 200,headers});
+          if (binary) pending.get(id)?.({id},bytes);
+          else pending.get(id)?.({id,chunk:__decodeUtf8(bytes.toBase64())});
+          pending.get(id)?.({id,done:true,ok:true});
+        });
+        return;
+      }
       if (data?.length > 256*1024 ||
           !__xhrStart(id,this.url.href,JSON.stringify(Object.entries(this.#headers)),data?.toBase64() ?? null,mode,binary))
         Promise.resolve().then(fail);

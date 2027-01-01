@@ -42,6 +42,10 @@ pub(crate) enum ManifestSource {
     Upstream(String),
     /// Serve these app-generated manifest bytes verbatim (already absolute).
     Inline(Vec<u8>),
+    Media {
+        key: String,
+        body: bytes::Bytes,
+    },
 }
 
 /// A resolved manifest target.
@@ -336,6 +340,14 @@ impl ManifestHandler for SessionProxy {
         method: http::Method,
         headers: HeaderMap,
     ) -> ProxyResult<Option<vibecast_player_api::proxy::MediaResponse>> {
+        for route in self.manifest_routes.values() {
+            if let ManifestSource::Media { key, body } = &route.source {
+                if key == resource {
+                    return crate::relay::inline(body, &route.content_type, method, headers)
+                        .map(Some);
+                }
+            }
+        }
         self.relay
             .get(
                 resource,
@@ -416,6 +428,9 @@ impl ManifestHandler for SessionProxy {
                     status: 200,
                     headers: HeaderMap::new(),
                 });
+            }
+            (None, ManifestSource::Media { .. }) => {
+                return Ok(error_manifest(404, "not a manifest"))
             }
             (None, ManifestSource::Upstream(url)) => url,
         };
@@ -693,6 +708,7 @@ pub(crate) fn manifest_kind_for(stream: &PlaybackStream) -> Option<ManifestKind>
             let kind = infer_manifest_kind(Some(&stream.content_type), url);
             (kind != ManifestKind::Unknown).then_some(kind)
         }
+        StreamSource::InlineMedia(_) => None,
         StreamSource::InlineManifest(_) => {
             Some(infer_manifest_kind(Some(&stream.content_type), ""))
         }
@@ -713,6 +729,10 @@ pub(crate) fn collect_routes(
             let kind = manifest_kind_for(stream).unwrap_or(ManifestKind::Unknown);
             let source = match &stream.source {
                 StreamSource::Url(url) => ManifestSource::Upstream(url.clone()),
+                StreamSource::InlineMedia(media) => ManifestSource::Media {
+                    key: uuid::Uuid::new_v4().simple().to_string(),
+                    body: media.0.clone(),
+                },
                 StreamSource::InlineManifest(body) => {
                     ManifestSource::Inline(body.clone().into_bytes())
                 }
@@ -798,7 +818,7 @@ pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
                 // has no player-facing URL, so it is dropped to an empty string.
                 url: match &stream.source {
                     StreamSource::Url(url) => url.clone(),
-                    StreamSource::InlineManifest(_) => String::new(),
+                    StreamSource::InlineManifest(_) | StreamSource::InlineMedia(_) => String::new(),
                 },
                 content_type: stream.content_type.clone(),
                 drm: stream.drm.as_ref().map(|drm| DrmPayload {

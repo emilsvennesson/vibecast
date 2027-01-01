@@ -493,7 +493,16 @@ Aborting a fetch cancels its underlying XHR. Tests cancel eight simultaneous
 requests, expire a slow XHR, abort during binary progress and reuse the
 same object without completing it with bytes from an earlier request.
 
-- Add streaming response readers, object URL lifetime and redirect tests.
+Finite audio and video Blobs can play through CAF or a media element.
+Each worker owns up to 1,024 object URLs. Revocation prevents new reads.
+Loads and preloads retain their bytes independently, with a combined 16 MiB
+binary transfer budget per worker turn. The bridge serves an opaque URL
+for each load with HEAD and single byte ranges. `test blob` verifies
+seeking after revocation on Chrome and Kodi. The simulated player also
+checks range responses and route expiration after STOP. This path requires
+the entire file in memory and does not provide MediaSource.
+
+- Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage,
   DOM events, workers and other browser APIs separately from the CAF inventory.
 - Follow the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)

@@ -14,7 +14,8 @@ import wave
 from contextlib import ExitStack, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from pychromecast.controllers import BaseController
 from pychromecast.error import RequestFailed
@@ -113,7 +114,7 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched"):
+        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -320,12 +321,13 @@ def port(receiver, label):
     return int(number)
 
 
-def simulate(ws, root):
+def simulate(ws, origin):
     with suppress(ConnectionClosed):
-        respond(ws, root)
+        respond(ws, origin)
 
 
-def respond(ws, root):
+def respond(ws, origin):
+    root = origin.root
     position = 0
     window = None
     state = "IDLE"
@@ -342,7 +344,18 @@ def respond(ws, root):
                 for _ in range(2):
                     ws.send(json.dumps(dict(report, playerState="IDLE", idleReason="FINISHED")))
                 continue
-            if url not in (root + "/audio.wav", root + "/second.wav", root + "/short-ad.wav"):
+            if origin.page == "/blob":
+                assert re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/manifest/[^/]+/media/[a-f0-9]{32}",url)
+                origin.blob_url = url
+                with urlopen(Request(url, method="HEAD"), timeout=5) as reply:
+                    assert int(reply.headers["Content-Length"]) == len(Origin.audio)
+                    assert reply.headers["Accept-Ranges"] == "bytes"
+                for spec in ("8-11", "-4", "12-"):
+                    with urlopen(Request(url, headers={"Range":"bytes="+spec}), timeout=5) as reply:
+                        assert reply.status == 206
+                        assert reply.read() == {"8-11":b"WAVE", "-4":Origin.audio[-4:], "12-":Origin.audio[12:]}[spec]
+                expect_error(Request(url, headers={"Range":"bytes=99999999-"}), 416)
+            elif url not in (root + "/audio.wav", root + "/second.wav", root + "/short-ad.wav"):
                 raise ValueError("unexpected audio route")
             with urlopen(url, timeout=5) as response:
                 if response.read()[:4] != b"RIFF":
@@ -541,6 +554,36 @@ def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
         return channel.replies[expect]
     finally:
         cast.unregister_handler(channel)
+
+
+def expect_error(request, status):
+    try:
+        with urlopen(request, timeout=5):
+            raise AssertionError(f"expected HTTP {status}")
+    except HTTPError as error:
+        error.close()
+        assert error.code == status
+
+
+def exercise_blob(cast, origin):
+    launch(cast, IDS["default"])
+    media = dict(contentId="recording", contentType="audio/wav")
+    media_request(cast, "LOAD", media=media)
+
+    def playing():
+        status = media_request(cast, "GET_STATUS")["status"][0]
+        assert "blob:" not in json.dumps(status)
+        assert status["media"]["contentId"] == "recording"
+        return status["playerState"] == "PLAYING"
+
+    wait_for("object URL playback", playing, 15)
+    media_request(cast, "SEEK", currentTime=15)
+    wait_for("seek after revocation", lambda: playing() and cast.media_controller.status.current_time >= 14)
+    media_request(cast, "STOP")
+    if hasattr(origin, "blob_url"):
+        expect_error(origin.blob_url, 404)
+    media_request(cast, "LOAD", "LOAD_FAILED", media=media)
+    print("PASS receiver Blob playback, private URL, seek and revocation")
 
 
 def exercise_live(cast, origin, dynamic, cast_port, player):
@@ -1625,6 +1668,8 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
+    if name == "blob":
+        return exercise_blob(cast, origin)
     if name == "live":
         return exercise_live(cast, origin, dynamic, cast_port, player)
     if name == "tracks":
@@ -1832,7 +1877,7 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
         )
-        if name in ("load","cloud","ads","vast","tracks","live","stitched"):
+        if name in ("load","cloud","ads","vast","tracks","live","stitched","blob"):
             origin.page = "/" + name
         origin.visibility = []
         origin.subtitle_visible = lambda: origin.visibility[-1:] == ["/subtitle-on"]
@@ -2020,7 +2065,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                 }
             )
         )
-        threading.Thread(target=simulate, args=(ws, origin.root), daemon=True).start()
+        threading.Thread(target=simulate, args=(ws, origin), daemon=True).start()
     cast_port = port(receiver, "cast")
     if android:
         cast_port = forward(stack, cast_port)

@@ -137,7 +137,7 @@ impl AppSession for DirectSession {
         _id: u64,
         r: &LoadRequest,
     ) -> Option<PlaybackMedia> {
-        playback(ctx, r.clone(), None).ok()
+        playback(ctx, r.clone(), None, None).ok()
     }
 
     async fn resolve_media(
@@ -145,7 +145,7 @@ impl AppSession for DirectSession {
         ctx: &AppContext,
         r: &LoadRequest,
     ) -> Result<PlaybackMedia, MediaResolveError> {
-        playback(ctx, r.clone(), None)
+        playback(ctx, r.clone(), None, None)
     }
 }
 
@@ -172,6 +172,7 @@ fn media(
     ctx: &AppContext,
     mut config: Value,
     original: Option<&LoadRequest>,
+    bytes: Option<Vec<u8>>,
     origin: &str,
 ) -> Result<PlaybackMedia, MediaResolveError> {
     let invalid = || MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA");
@@ -185,7 +186,7 @@ fn media(
     }
     value["requestId"] = json!(0);
     let load: LoadRequest = serde_json::from_value(value).map_err(|_| invalid())?;
-    let mut result = playback(ctx, load, original)?;
+    let mut result = playback(ctx, load, original, bytes)?;
 
     if let Some(hooks) = config.get("network") {
         result.network = Some(vibecast_sdk::NetworkHooks {
@@ -237,14 +238,25 @@ fn playback(
     ctx: &AppContext,
     load: LoadRequest,
     original: Option<&LoadRequest>,
+    bytes: Option<Vec<u8>>,
 ) -> Result<PlaybackMedia, MediaResolveError> {
     let item = load.media;
     let url = item.content_url.as_deref().unwrap_or(&item.content_id);
-    worker::media_url(url)
-        .ok_or_else(|| MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA"))?;
+    let invalid = || MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA");
+    let stream = if url.starts_with("blob:") {
+        PlaybackStream {
+            source: vibecast_sdk::StreamSource::InlineMedia(vibecast_sdk::InlineMedia(
+                bytes.ok_or_else(invalid)?.into(),
+            )),
+            ..PlaybackStream::url("", item.content_type)
+        }
+    } else {
+        worker::media_url(url).ok_or_else(invalid)?;
+        PlaybackStream::url(url, item.content_type)
+    };
     let mut result = PlaybackMedia::new(
         &ctx.session_id,
-        vec![PlaybackStream::url(url, item.content_type)],
+        vec![stream],
         vibecast_sdk::normalize_stream_type(item.stream_type),
     );
     result.content_id = Some(original.map_or(item.content_id, |r| r.media.content_id.clone()));
@@ -278,9 +290,17 @@ fn playback(
 
 impl Session {
     async fn dispatch(&self, ctx: &AppContext, event: Value) -> Result<Value, MediaResolveError> {
-        let result = self
+        Ok(self.dispatch_bytes(ctx, event).await?.0)
+    }
+
+    async fn dispatch_bytes(
+        &self,
+        ctx: &AppContext,
+        event: Value,
+    ) -> Result<(Value, Option<Vec<u8>>), MediaResolveError> {
+        let (result, bytes) = self
             .0
-            .call(ctx, event)
+            .call_bytes(ctx, event, None)
             .await
             .map_err(|_| MediaResolveError::internal("RECEIVER_SCRIPT_FAILED"))?;
         if let Some(error) = result.get("receiverError") {
@@ -288,7 +308,7 @@ impl Session {
             failure.response = serde_json::from_value(error.clone()).ok();
             return Err(failure);
         }
-        Ok(result)
+        Ok((result, bytes))
     }
 }
 
@@ -297,14 +317,16 @@ async fn apply(
     namespaces: &[String],
     senders: &std::collections::HashMap<String, AppContext>,
     response: Value,
+    mut loads: std::collections::HashMap<usize, Vec<u8>>,
     origin: &str,
 ) -> Result<Value, MediaResolveError> {
     let player = ctx.playback_controller();
-    for action in response["actions"]
+    for (i, action) in response["actions"]
         .as_array()
         .into_iter()
         .flatten()
         .take(32)
+        .enumerate()
     {
         let data = &action["data"];
         match action["type"].as_str() {
@@ -322,7 +344,11 @@ async fn apply(
                     }
                 }
             }
-            Some("load") => player.load(media(ctx, data.clone(), None, origin)?).await,
+            Some("load") => {
+                player
+                    .load(media(ctx, data.clone(), None, loads.remove(&i), origin)?)
+                    .await
+            }
             Some("information") => {
                 if let Ok(mut info) =
                     serde_json::from_value::<vibecast_sdk::MediaInfo>(data.clone())
@@ -502,8 +528,8 @@ impl AppSession for Session {
         id: u64,
         r: &LoadRequest,
     ) -> Option<PlaybackMedia> {
-        let result=self.dispatch(ctx,json!({"type":"PRELOAD","id":id,"data":load_data(r,"PRELOAD"),"contentId":r.media.content_id})).await.ok()?;
-        media(ctx, result, Some(r), &self.0.origin).ok()
+        let (result,bytes)=self.dispatch_bytes(ctx,json!({"type":"PRELOAD","id":id,"data":load_data(r,"PRELOAD"),"contentId":r.media.content_id})).await.ok()?;
+        media(ctx, result, Some(r), bytes, &self.0.origin).ok()
     }
 
     async fn finish_preload(&self, ctx: &AppContext, id: u64, activate: bool) -> bool {
@@ -648,13 +674,13 @@ impl AppSession for Session {
                 data["customData"] = custom.clone();
             }
         }
-        let result = self
-            .dispatch(
+        let (result,bytes) = self
+            .dispatch_bytes(
                 ctx,
                 json!({"type":"LOAD","data":data,"contentId":r.media.content_id, "senderId":ctx.sender_id()}),
             )
             .await?;
-        media(ctx, result, Some(r), &self.0.origin)
+        media(ctx, result, Some(r), bytes, &self.0.origin)
     }
     async fn on_sender_connected(&self, ctx: &AppContext, id: &str) {
         let _ = self
@@ -756,6 +782,53 @@ mod tests {
         assert_eq!(result.streams[0].source.as_url(), Some(url));
         assert_eq!(result.start_time, 12.5);
         assert!(!result.autoplay);
+    }
+
+    #[tokio::test]
+    async fn preloads_retain_object_bytes_after_revocation() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const source=new Uint8Array([0,255,1,0]);
+          const url=URL.createObjectURL(new Blob([source.subarray(1,3)],{type:"audio/wav"}));
+          source.fill(0);
+          c.getPlayerManager().setMessageInterceptor("PRELOAD",r=>{
+            r.media.contentUrl=url;
+            return r;
+          });
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            URL.revokeObjectURL(url);
+            if (await fetch(url).then(()=>true,()=>false)) throw Error("still readable");
+            r.media.contentUrl="https://example.test/ok";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        let request = load("recording");
+        let media = app
+            .session
+            .prepare_preload(&ctx, 1, &request)
+            .await
+            .unwrap();
+        assert!(app.session.finish_preload(&ctx, 1, false).await);
+        app.session.resolve_media(&ctx, &request).await.unwrap();
+        assert!(app
+            .session
+            .prepare_preload(&ctx, 2, &request)
+            .await
+            .is_none());
+        assert_eq!(media.streams[0].content_type, "audio/wav");
+        let vibecast_sdk::StreamSource::InlineMedia(body) = &media.streams[0].source else {
+            panic!("missing body")
+        };
+        assert_eq!(body.0.as_ref(), &[255, 1]);
     }
 
     #[tokio::test]
@@ -927,7 +1000,7 @@ mod tests {
             subtitle: Some(" Receiver subtitle ".into()),
             ..Default::default()
         });
-        let result = playback(&context(), resolved, Some(&original)).unwrap();
+        let result = playback(&context(), resolved, Some(&original), None).unwrap();
         assert_eq!(result.title.as_deref(), Some("Sender title"));
         assert_eq!(result.subtitle.as_deref(), Some("Receiver subtitle"));
     }
@@ -1490,6 +1563,14 @@ mod tests {
           const bus=mgr.getCastMessageBus("urn:x-cast:remote","JSON");
           const video=document.createElement("VIDEO");
           bus.onMessage=async e=>{
+            if (e.data.key==="objects") {
+              for (const byte of [1,2]) {
+                const url=URL.createObjectURL(new Blob([new Uint8Array([byte])],{type:"audio/wav"}));
+                await new Audio(url).play();
+                URL.revokeObjectURL(url);
+              }
+              return;
+            }
             if(!mgr.isSystemReady() || !video.canPlayType('video/mp4; codecs="avc1.42001E"'))
               throw Error("not ready");
             const reply=await fetch("/resolve",{method:"POST",body:e.data.key});
@@ -1583,6 +1664,17 @@ mod tests {
         assert_eq!(meta.subtitle.as_deref(), Some("Series"));
         assert_eq!(meta.images.len(), 1);
         assert_eq!(meta.images[0].url, "https://cdn.example/cover");
+        app.session
+            .on_message(&ctx, &app.namespaces[0], &json!({"key":"objects"}))
+            .await;
+        for byte in [1, 2] {
+            let item = received.try_recv().unwrap();
+            assert!(!item.content_id.unwrap().contains("blob:"));
+            let vibecast_sdk::StreamSource::InlineMedia(body) = &item.streams[0].source else {
+                panic!("missing body")
+            };
+            assert_eq!(body.0.as_ref(), &[byte]);
+        }
         assert!(received.try_recv().is_err());
     }
 
