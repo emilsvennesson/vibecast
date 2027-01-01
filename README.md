@@ -37,6 +37,58 @@ flowchart LR
 - TV4 Play
 - Viaplay
 - DAZN
+- Default Media Receiver for direct HTTP(S) audio and video
+
+### Experimental web receivers
+
+For an unregistered Cast app ID, vibecast can look up the web receiver and run
+its JavaScript with embedded QuickJS. The selected player handles playback and
+DRM. Bundled providers take priority by default.
+
+Enable this trial on a trusted network by adding the following to
+`~/.vibecast/config.toml` and restarting. Merge keys into existing sections.
+
+```toml
+[cast]
+dynamic_receivers = true
+# Uncomment to run web receivers even for bundled Cast IDs.
+# prefer_web_receivers = true
+# Optional reporting overrides for all web receivers and players.
+# receiver_resolution = [3840, 2160]
+# receiver_video_codecs = ["h264", "hevc"]
+```
+
+To try a bundled service's web receiver, enable both flags. This applies to
+**all eight-digit hexadecimal app IDs**. A failed web launch stays failed.
+Bundled settings are preserved, though features implemented by those providers
+do not run while the web receiver is selected.
+
+Signed-out YouTube playback works for the public clip in the
+[sender tests](tools/sender/README.md#live-receivers-without-bundled-providers).
+The TV web app chooses a combined audio and video stream. Available quality
+can differ from the bundled provider, and its SponsorBlock integration is
+available only with the bundled provider.
+
+By default the web receiver sees the selected player's resolution and codecs.
+Use `[1920, 1080]` for an HD comparison. Overrides affect capability queries
+and can cause a service to select media the player cannot decode. They do not
+guarantee a particular bitrate. Set `model`, `manufacturer` and `locale` in
+`[device]`, `user_agent` and `build_revision` in `[cast]`, and display, input
+and hi-res audio flags in `[cast.device_capabilities]`.
+
+For Android builds, use `./gradlew :app:assembleDebug -PdynamicReceivers=true`
+from `android/`. The build flag controls execution. Opted-in builds read the
+Cast profile and preference from `config.toml` in the app's private files
+directory. The app setting controls the model.
+
+This runs downloaded code in the receiver process with access to LAN resources.
+The runtime limits memory, time and host APIs, but a worker thread cannot contain
+a native crash. Leave it disabled on untrusted networks. Only a subset of the
+Cast Application Framework works. Custom interfaces, browser-specific APIs and
+service-specific authentication may require an explicit provider.
+
+See the [sender harness](tools/sender/README.md) for reproducible playback tests,
+the compatibility matrix and provider generation.
 
 ## Install
 

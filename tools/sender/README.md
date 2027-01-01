@@ -1,0 +1,277 @@
+# Cast sender and playback checks
+
+This standalone [PyChromecast](https://github.com/home-assistant-libs/pychromecast)
+client uses the real CastV2 connection. Python and uv are development dependencies
+only. Start at the repository root with Rust, uv and Python 3.12 or 3.13.
+
+```sh
+cargo build --locked -p vibecast-platform --example sender_fixture
+cd tools/sender
+uv run --locked sender.py test --all
+uv run --locked sender.py test --all --dynamic
+uv run --locked python -m unittest
+```
+
+Each scenario starts an isolated loopback receiver with temporary TLS material,
+a synthetic service and an ephemeral player. No mDNS advertisement, installed
+certificates, accounts or service credentials are used. The simulated WebSocket
+player reads the audio and reports state. It does not decode media. The fixture
+exits on stdin close. Rebuild the example after changing Rust or embedded assets.
+
+| Scenario | What it exercises |
+| --- | --- |
+| `test default` | Default Media Receiver (`CC1AD845`) loading a direct WAV |
+| `test viaplay` | Bundled Viaplay (`6313CF39`), setup, session reply, service lookup and position messages |
+| `test viaplay --dynamic` | Same traffic against a synthetic module with an asynchronous catalog lookup |
+| `test custom` | Unregistered ID (`FACECAFE`) starting playback via a custom message alone |
+| `test reference --reference DIR` | Unmodified Google sample served by the local fixture |
+
+Dynamic runs omit every bundled provider. They also attempt to replace the
+playing app with a broken script, then verify the original transport survives.
+A second sender joins, reads status and leaves. The first pauses, seeks, resumes
+and stops. A timeout or failed check gives a nonzero exit status.
+
+### Real browser player
+
+Specify a Chrome executable. Chrome runs headless with a fresh profile and
+muted audio. The tests require media reads and an advancing clock both before
+and after seeking. The player page needs access to its Shaka dependency.
+
+```sh
+chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+uv run --locked sender.py test --all --chrome "$chrome"
+uv run --locked sender.py test custom --chrome "$chrome"
+uv run --locked sender.py test viaplay --dynamic --cors --chrome "$chrome"
+uv run --locked sender.py test reference --reference /path/to/CastReceiver --chrome "$chrome"
+```
+
+The reference input is a local checkout of
+[googlecast/CastReceiver](https://github.com/googlecast/CastReceiver/tree/ddfb06c7fb94db902d7706f610553d8dd4ba85e7)
+containing `receiver.html` and `js/`. Use trusted source only. The CORS case
+needs ffmpeg with libx264. It packages a test pattern and silent audio as DASH
+and serves them without CORS headers. Both tracks must be requested.
+The origin must observe both a direct browser segment request and a relayed one.
+
+### Kodi on macOS
+
+Use a trusted local Kodi installation with InputStream Adaptive, InputStream
+Helper and the WebSocket module installed. Close Kodi first. This opens a
+window using temporary copies of Kodi resources, those add-ons and this repo's
+service. The harness sets a temporary home and [portable profile](https://kodi.wiki/view/Portable_mode).
+It does not load your existing Kodi settings, databases or accounts.
+
+```sh
+uv run --locked sender.py test viaplay --dynamic --kodi /Applications/Kodi.app
+uv run --locked sender.py test viaplay --dynamic --cors --kodi /Applications/Kodi.app
+uv run --locked sender.py test viaplay --dynamic --cors --kodi /Applications/Kodi.app --force-relay
+```
+
+The last command inserts a test-only WebSocket forwarder to select the
+bridge-provided `relayUrl` on LOAD. The DASH origin checks which route carried
+segment bytes. This isolates the relay from the player's error classification.
+Both paths must survive the same pause, seek and immediate resume sequence.
+
+### Live receivers without bundled providers
+
+Build the example as above. The `live` command starts a loopback receiver with
+an empty provider catalog, downloads the selected receiver from the Cast
+registry and runs its JavaScript. No test origin, bundled app, or direct URL
+fallback participates. The receiver can access the LAN. Use public inputs on a
+trusted network. The browser or Kodi still owns playback.
+
+With just an app ID the test checks launch. For seekable public media over
+16 seconds long, add a content ID. The sender sends a standard autoplay LOAD
+with that ID and a buffered stream type. It checks the ID in media status,
+an advancing playback clock, a second sender joining the session, pause, seek
+to 15 seconds, resume, another clock check and stop. An expired programme or a
+geographic restriction can cause a previously successful test to fail.
+
+```sh
+chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+uv run --locked sender.py live 95370A1C ep3Xn43 --chrome "$chrome"
+uv run --locked sender.py live 95370A1C ep3Xn43 --kodi /Applications/Kodi.app
+uv run --locked sender.py live E1DE188D --chrome "$chrome"
+```
+
+For services that send commands outside the standard media namespace, pass
+a PyChromecast `quick_play` controller. These examples play the public YouTube
+clip *Me at the zoo* without a signed-in account. The controller handles the
+sender's pairing and selection messages. The downloaded TV app resolves the
+video and calls `play()` on its own media element.
+
+```sh
+uv run --locked sender.py live 233637DE jNQXAC9IVRw --controller youtube --expect-duration 19 --chrome "$chrome"
+uv run --locked sender.py live 233637DE jNQXAC9IVRw --controller youtube --expect-duration 19 --kodi /Applications/Kodi.app
+```
+
+In controller mode the harness verifies that the launched app and transport
+stay active. The receiver can use a different content ID from the sender.
+`--expect-duration` waits up to 60 seconds for playback within one second of
+the specified duration before testing controls. This also lets a shorter
+initial item finish. Duration alone cannot uniquely identify a video.
+
+To test an app's custom setup sequence, supply one JSON message on stdin and
+name the expected reply type. The harness keeps the sender connected for any
+subsequent LOAD. It prints no response bodies or activation URLs.
+
+```sh
+echo '{"type":"SETUP_INFO","contentRoot":"https://content.viaplay.se","countryCode":"se","receiverLanguageCode":"sv","platform":"web","userId":"fixture"}' |
+  uv run --locked sender.py live 6313CF39 --setup urn:x-cast:tv.viaplay.chromecast \
+    --expect AUTHORIZATION_REQUIRED --chrome "$chrome"
+```
+
+For a desktop profile comparison, set `VIBECAST_FIXTURE_CONFIG_DIR` to a
+directory containing a [config.toml](../../README.md#experimental-web-receivers)
+before running `live`. Change only `cast.receiver_resolution` between runs and
+keep the player, content and codecs fixed. The fixture always uses an empty
+provider catalog for these runs. The command above checks the sign-in prompt.
+For account playback use a signed-in Cast sender. The harness has no embedded
+service login or saved account.
+
+### Compatibility observed during development
+
+| Receiver input | Host and player | Result |
+| --- | --- | --- |
+| Viaplay-shaped fixture, bundled provider | macOS and ARM64 Android TV with desktop Chrome | Setup, audio and controls passed |
+| Viaplay-shaped fixture, JavaScript only | macOS and ARM64 Android TV with desktop Chrome | DASH recovered automatically from missing CORS permission |
+| Same synthetic receiver | macOS with desktop Kodi | Direct WAV, direct DASH and forced relay DASH passed |
+| Same synthetic receiver | ARM64 Android TV with desktop Kodi | Forced relay DASH and controls passed |
+| Google CastReceiver sample, unchanged | macOS and ARM64 Android TV with desktop Chrome, macOS with Kodi | Local clear audio and controls passed |
+| Custom-message fixture | macOS with Chrome | Timer-triggered playback without a media LOAD passed |
+| Live SVT Play, public programme ID only | macOS with Chrome and Kodi, ARM64 Android TV with desktop Chrome | Receiver resolved media and both playback clock checks and controls passed |
+| Live YouTube, signed out, PyChromecast controller | macOS with Chrome and Kodi, ARM64 Android TV with desktop Chrome | Paired, played a 19-second public clip, joined from another sender, paused, sought, resumed and stopped |
+| Live Viaplay | macOS and ARM64 Android TV with desktop Chrome | Launched and replied `AUTHORIZATION_REQUIRED` to an unauthenticated setup |
+| Viaplay trailer, authenticated test sender | macOS with Chrome | HD and UHD profiles both played clear DASH and passed join, pause, seek, resume and stop |
+| Viaplay live World Darts Championship, authenticated test sender | macOS with Chrome Widevine | UHD profile played protected DASH, second sender joined, clock advanced before and after pause/resume, stop passed |
+| Live DAZN | macOS with Chrome | Launched and advertised its legacy message bus. No `SessionInitialized` within 25 seconds of a tokenless `InitSession` |
+
+The fixture uses the Viaplay app ID `6313CF39`. The catalog identifies
+`2DB7CC49` as YouTube Music. For the authenticated checks a temporary sender
+provided account setup and catalogue metadata. The downloaded receiver
+resolved the streams and license URL. It selected different HD and 4K device
+profiles with HEVC advertised at 1920×1080 and 3840×2160. The live event's
+highest advertised track was 720p at 5 Mbps on both profiles. This measures
+the manifest ceiling only.
+
+The original service-specific Kodi failure remains unverified. Missing
+CORS permission alone did not reproduce it in Kodi.
+
+### Android receiver
+
+Use a single ADB device or select one with `ANDROID_SERIAL`. From the repository
+root with the [Android build environment](../../docs/android.md) configured, run
+
+```sh
+cargo ndk -t arm64-v8a -P 24 build --release -p vibecast-platform --example sender_fixture
+cd tools/sender
+chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+tv=../../target/aarch64-linux-android/release/examples/sender_fixture
+uv run --locked sender.py live 95370A1C ep3Xn43 --android "$tv" --chrome "$chrome"
+uv run --locked sender.py test --all --dynamic --android "$tv"
+uv run --locked sender.py test viaplay --dynamic --android "$tv" --chrome "$chrome" --cors
+uv run --locked sender.py test viaplay --dynamic --android "$tv" --kodi /Applications/Kodi.app --cors --force-relay
+```
+
+This pushes the test executable to a temporary directory, forwards local ports
+and removes those resources on exit. It leaves installed apps alone. Chrome
+or Kodi runs on the development machine. The TV hosts the Rust receiver and proxy.
+
+### An existing receiver
+
+```sh
+uv run --locked sender.py discover
+uv run --locked sender.py --device "$UUID" launch default
+uv run --locked sender.py --device "$UUID" send urn:x-cast:com.google.cast.media --expect MEDIA_STATUS < load.json
+uv run --locked sender.py --host "$HOST" --port "$CAST_PORT" status
+uv run --locked sender.py --device "$UUID" pause
+uv run --locked sender.py --device "$UUID" seek 15
+uv run --locked sender.py --device "$UUID" play
+uv run --locked sender.py --device "$UUID" stop
+```
+
+Use the advertised Cast port, which differs from the player bridge port. Each
+invocation opens its own sender connection. To exercise a stateful protocol,
+keep a single connection as in `fixture.py`. Supply JSON through stdin, for
+example `{"type":"LOAD","media":{"contentId":"https://example.org/audio.wav","contentType":"audio/wav"}}`
+with a reachable URL. Keep private payloads outside the repo.
+
+For an opt-in startup check against Google's catalog, run the following at the
+repository root. This downloads and executes remote code under the same runtime
+limits as a dynamic session, with no bundled provider, player or credentials.
+
+```sh
+VIBECAST_PROBE_APP=6313CF39 cargo test -p vibecast-runtime live_registry_launch -- --ignored --nocapture
+```
+
+### Scope and media routing
+
+Keep app IDs, service URLs and custom setup payloads in the test inputs.
+When a receiver fails, reproduce the missing browser or Cast behavior with
+a small synthetic page and an unrelated ID. Keep service-specific overrides
+in the explicit provider catalog. The live harness never consults that catalog.
+
+Each web receiver runs in a separate QuickJS heap. The runtime exposes parts of
+CAF and the legacy Cast message bus, including LOAD interception, custom
+messages, sender events and player feedback. Codec and resolution queries use
+the selected player's capabilities unless overridden. Level-only AVC and HEVC
+queries approximate UHD decoder support using the reported dimensions.
+The model is available through the registry query and the navigator model hint.
+The configured device flags feed both the Cast API and the
+`CAST-DEVICE-CAPABILITIES` HTTP header. The document model supports basic
+element lookups, templates, session-local storage, URL handling, lifecycle events and
+timers. The runtime supplies the Cast SDK surface itself. No page is rendered.
+
+Receivers can play an HTTP(S) URL through an audio or video element. The
+registered player provides the clock and playback state. Media element loads
+get an opaque Cast ID to keep signed URLs out of that field. Codec probes use
+`canPlayType` or the Cast API. The runtime does not expose Media Source
+Extensions because it cannot accept JavaScript-fed source buffers. This can
+limit quality to a stream with combined audio and video. A receiver that
+requires MSE cannot use this path.
+
+Inline scripts, same-origin modules, dynamically appended same-origin scripts
+and relative version landing pages are supported. A remote HTTPS page can also
+declare HTTPS classic scripts from a CDN with a JavaScript MIME type. Script
+fetches do not follow redirects. Fetch and asynchronous XHR support text and
+JSON over GET and POST. XHR delivers incremental text while a long poll stays
+open. Cross-origin requests require CORS, including preflight for POST and
+explicit `Content-Type` or `X-*` headers. Each receiver has an in-memory cookie jar for
+fetch and XHR. Cross-origin credentialed reads require an exact allowed origin
+and explicit credential permission. Cookies are discarded on teardown. LAN
+access is allowed. Each realm has a 64 MiB heap limit, a 2 MiB JS stack,
+up to 192 timers and eight simultaneous HTTP requests from scripts. A launch
+or event has eight seconds and 32 requests. Background HTTP requests can
+remain open for 65 seconds. Scripts are limited to 4 MiB each, other text
+responses to 2 MiB and POST bodies to 256 KiB.
+
+CAF playback configuration can supply an HTTPS license URL and protection
+system to the normal player license route. Browser rendering, persistent account
+storage, binary HTTP bodies, native receiver apps and scripted license
+callbacks remain outside the supported subset. Launch alone does not verify
+a service's setup protocol or playback.
+
+Core routing normalizes recognized DASH and HLS across providers, including
+HLS child playlists. Media stays direct unless the stream declares required
+headers or the browser encounters a segment network error. The browser tries
+the supplied `relayUrl` once for that candidate. Kodi and older players use the
+initial route. A generic player error cannot identify a CORS failure. Proxy
+targets are registered per load, support byte ranges, and discard sensitive
+headers on cross-origin redirects. License handling stays separate.
+
+### Generate a reviewable exception
+
+From this directory, choose a new output directory and pass local scripts.
+
+```sh
+uv run --locked generate.py FACECAFE /tmp/review-provider receiver.js --flag skip_intro
+```
+
+The tool scans literal namespaces, known callbacks and import counts without
+executing the input. It writes an SDK module, a review checklist and synthetic
+JSON message templates. Boolean flags are opt-in, per-player and default off.
+Review inferred namespaces and supply real protocol behavior yourself. The
+generated module deliberately rejects loads until implemented. It needs
+`vibecast-sdk` and `async-trait`. Follow an existing app crate and register the
+reviewed provider in `vibecast-platform` explicitly. Replay edited JSON through
+`send` or add a multi-message scenario to `fixture.py`. Computed registrations,
+authentication, settings semantics and stream selection need manual review.

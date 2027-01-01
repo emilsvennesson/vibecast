@@ -61,6 +61,7 @@ jobs:
               - '.github/workflows/**'
               - '*release-please*.json'
             rust:
+              - 'tools/sender/**'
               - 'crates/**'
               - 'cast/*/Cargo.toml'
               - 'cast/*/src/**'
@@ -151,6 +152,16 @@ jobs:
         run: cargo nextest run --all-features --profile ci --locked
       - name: doctests
         run: cargo test --doc --all-features --locked
+      - name: Loopback Cast sender
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sender"
+          "$RUNNER_TEMP/sender/bin/pip" install uv==0.11.16
+          cargo build --locked -p vibecast-platform --example sender_fixture
+          cd tools/sender
+          "$RUNNER_TEMP/sender/bin/uv" run --locked python -m unittest
+          "$RUNNER_TEMP/sender/bin/uv" run --locked sender.py test --all
+          "$RUNNER_TEMP/sender/bin/uv" run --locked sender.py test --all --dynamic
       - name: Upload JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,600 @@
+"""Loopback-only integration scenarios. Never load a user's Cast certificates."""
+
+import io
+import json
+import os
+import re
+import select
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import wave
+from contextlib import ExitStack, contextmanager, suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.request import urlopen
+
+from pychromecast.error import RequestFailed
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect as websocket
+from websockets.sync.server import serve
+
+from sender import IDS, MEDIA, VIAPLAY, connect, launch, send, wait_for
+
+
+def silence():
+    out = io.BytesIO()
+    with wave.open(out, "wb") as track:
+        track.setparams((1, 2, 8000, 0, "NONE", ""))
+        track.writeframes(bytes(8000 * 2 * 60))
+    return out.getvalue()
+
+
+class Origin(BaseHTTPRequestHandler):
+    audio = silence()
+
+    def log_message(self, *_):
+        pass
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        root = self.server.root
+        mime = "application/json"
+        status = 200
+        if self.path.startswith("/registry?"):
+            from urllib.parse import parse_qs, urlsplit
+
+            app = parse_qs(urlsplit(self.path).query)["a"][0]
+            body = json.dumps(
+                {
+                    "app_id": app,
+                    "display_name": "Dynamic fixture",
+                    "url": root
+                    + ("/broken" if app == "DEADBEEF" else self.server.page),
+                }
+            ).encode()
+        elif self.path == "/direct":
+            mime = "text/html"
+            body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
+        elif self.path == "/broken":
+            mime = "text/html"
+            body = b"<script>throw Error('fixture');</script>"
+        elif self.path == "/index.html":
+            mime = "text/html"
+            body = (
+                (self.server.reference / "receiver.html").read_bytes()
+                if self.server.reference
+                else b'<script type="module" src="/receiver.js"></script>'
+            )
+        elif (
+            self.server.reference
+            and self.path.startswith("/js/")
+            and self.path.endswith(".js")
+        ):
+            page = (self.server.reference / self.path[1:]).resolve()
+            if (
+                not page.is_relative_to(self.server.reference / "js")
+                or not page.is_file()
+            ):
+                self.send_error(404)
+                return
+            body = page.read_bytes()
+        elif self.path == "/receiver.js":
+            body = Path(__file__).with_name("receiver.js").read_bytes()
+        elif self.path == "/catalog.js":
+            body = (
+                b"export async function lookup(url){return (await fetch(url)).json()}"
+            )
+        elif self.path.startswith("/chromecast"):
+            body = b'{"user":{"userId":"test","firstName":"Test","lastName":"User"}}'
+        elif self.path.startswith("/play/"):
+            body = json.dumps(
+                {
+                    "duration": 60,
+                    "contentUrl": root + self.server.media,
+                    "contentType": self.server.mime,
+                }
+            ).encode()
+        elif self.server.dash and re.fullmatch(
+            r"/[a-zA-Z0-9._-]+\.(mpd|m4s)", self.path
+        ):
+            manifest = self.path.endswith(".mpd")
+            video = "stream0" in self.path
+            mime = (
+                "application/dash+xml"
+                if manifest
+                else "video/mp4"
+                if video
+                else "audio/mp4"
+            )
+            if not manifest:
+                if self.path.startswith("/chunk-"):
+                    (self.server.video if video else self.server.audio).set()
+                self.server.reads.set()
+                if (
+                    self.headers.get("Origin")
+                    or "kodi" in self.headers.get("User-Agent", "").lower()
+                ):
+                    self.server.direct.set()
+                else:
+                    self.server.relay.set()
+            body = (self.server.dash / self.path[1:]).read_bytes()
+        elif self.path == "/audio.wav":
+            self.server.reads.set()
+            mime = "audio/wav"
+            body = self.audio
+            match = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+            if match:
+                status = 206
+                start = int(match[1])
+                end = min(int(match[2] or len(body) - 1), len(body) - 1)
+                body = body[start : end + 1]
+        else:
+            self.send_error(404)
+            return
+        self.send_response(status)
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(self.audio)}")
+        if not self.server.dash:
+            self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with suppress(BrokenPipeError, ConnectionResetError):
+            self.wfile.write(body)
+
+
+@contextmanager
+def process(*args, env=None):
+    with subprocess.Popen(
+        args,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        try:
+            yield proc
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+def port(receiver, label):
+    if not select.select([receiver.stdout], [], [], 20)[0]:
+        raise TimeoutError(label)
+    kind, number = receiver.stdout.readline().decode().split()
+    if kind != label:
+        raise RuntimeError("unexpected fixture output")
+    return int(number)
+
+
+def simulate(ws, root):
+    with suppress(ConnectionClosed):
+        respond(ws, root)
+
+
+def respond(ws, root):
+    position = 0
+    state = "IDLE"
+    for frame in ws:
+        cmd = json.loads(frame)
+        action = cmd["type"]
+        if action == "load":
+            url = cmd["media"]["streams"][0]["url"]
+            if url != root + "/audio.wav":
+                raise ValueError("unexpected audio route")
+            with urlopen(url, timeout=5) as response:
+                if response.read()[:4] != b"RIFF":
+                    raise ValueError("not audio")
+            state = "PLAYING"
+        elif action == "seek":
+            position = cmd["position"]
+        elif action in ("play", "pause", "stop"):
+            state = {"play": "PLAYING", "pause": "PAUSED", "stop": "IDLE"}[action]
+        else:
+            continue
+        ws.send(
+            json.dumps(
+                {
+                    "type": "state",
+                    "sessionId": cmd["sessionId"],
+                    "playerState": state,
+                    "currentTime": position,
+                    "duration": 60,
+                }
+            )
+        )
+
+
+def live(app, content, chrome, kodi, android, setup, controller=None, duration=None):
+    with ExitStack() as stack:
+        cast, cast_port = start(stack, None, chrome, kodi, android, True, False)
+        launch(cast, app)
+        print("launched remote receiver", app, flush=True)
+        if setup:
+            namespace, message, expected = setup
+            channel = send(cast, namespace, message)
+            wait_for("receiver setup", lambda: expected in channel.received, 25)
+            print("received expected setup response", flush=True)
+        if content is None:
+            return
+        mc = cast.media_controller
+        transport = cast.status.transport_id
+        if controller:
+            from pychromecast.quick_play import quick_play
+
+            quick_play(cast, controller, {"media_id": content})
+        else:
+            send(
+                cast,
+                MEDIA,
+                {
+                    "type": "LOAD",
+                    "autoplay": True,
+                    "media": {"contentId": content, "streamType": "BUFFERED"},
+                },
+            )
+        # A controller can queue more than one item. Wait for the requested
+        # clip before operating any controls on it.
+        wait_for(
+            "matching playback" if duration is not None else "PLAYING",
+            lambda: mc.status.player_state == "PLAYING"
+            and (
+                duration is None
+                or (
+                    mc.status.duration is not None
+                    and abs(mc.status.duration - duration) <= 1
+                )
+            ),
+            60,
+        )
+        wait_for("player clock", lambda: mc.status.current_time > 1)
+        if cast.app_id != app or cast.status.transport_id != transport:
+            raise RuntimeError("sender changed receiver session")
+        if not controller and mc.status.content_id != content:
+            raise RuntimeError("unexpected content ID")
+        print("player clock advancing", flush=True)
+        controls(cast, app, cast_port, True, False)
+        mc.stop()
+        wait_for("stop", lambda: mc.status.player_state == "IDLE")
+        print("PASS join, pause, seek, resume, stop", "Kodi" if kodi else "Shaka")
+
+
+def controls(cast, app, cast_port, player, dynamic):
+    mc = cast.media_controller
+    transport = cast.status.transport_id
+    if dynamic:
+        try:
+            cast.start_app("DEADBEEF", timeout=5)
+        except RequestFailed:
+            pass
+        else:
+            raise RuntimeError("broken receiver accepted")
+    with connect("127.0.0.1", cast_port) as second:
+        second.start_app(app, force_launch=True)
+        wait_for(
+            "second sender joining", lambda: second.status.transport_id == transport
+        )
+        second.media_controller.block_until_active(timeout=5)
+        wait_for(
+            "second sender status",
+            lambda: second.media_controller.status.player_state == "PLAYING",
+        )
+    if cast.status.transport_id != transport:
+        raise RuntimeError("lost running session")
+    mc.pause()
+    wait_for("pause", lambda: mc.status.player_state == "PAUSED")
+    mc.seek(15)
+    wait_for("seek", lambda: mc.status.current_time >= 14)
+    mc.play()
+    wait_for("resume", lambda: mc.status.player_state == "PLAYING")
+    if player:
+        wait_for("clock after seek", lambda: mc.status.current_time > 15.5)
+
+
+def exercise(cast, name, origin, player, cast_port, dynamic):
+    app = IDS.get(name, "FACECAFE")
+    started = time.monotonic()
+    launch(cast, app)
+    print("launched", app, f"in {time.monotonic() - started:.2f}s", flush=True)
+    media = {
+        "contentId": origin.root + origin.media,
+        "contentType": origin.mime,
+        "streamType": "BUFFERED",
+    }
+    load = {"type": "LOAD", "media": media, "autoplay": True, "currentTime": 0}
+    if name in ("viaplay", "custom"):
+        channel = send(
+            cast,
+            VIAPLAY,
+            {
+                "type": "SETUP_INFO",
+                "contentRoot": origin.root,
+                "countryCode": "se",
+                "userId": "test",
+                "profileId": "fixture",
+            },
+        )
+        wait_for("SESSION_OK", lambda: "SESSION_OK" in channel.received)
+        load["customData"] = {"playUrl": origin.root + "/play/1"}
+        media["contentId"] = "fixture"
+    if name == "custom":
+        channel.send_message({"type": "START", "url": origin.root + "/play/1"})
+    else:
+        send(cast, MEDIA, load)
+    mc = cast.media_controller
+    wait_for("media transfer", origin.reads.is_set)
+    wait_for("PLAYING", lambda: mc.status.player_state == "PLAYING", 40)
+    if player:
+        wait_for("player clock", lambda: mc.status.current_time > 1)
+    controls(cast, app, cast_port, player, dynamic)
+    if name in ("viaplay", "custom"):
+        wait_for(
+            "Viaplay feedback",
+            lambda: (
+                "RECEIVER_STATE" in channel.received
+                and channel.received.get("POSDUR", {}).get("position", 0) >= 14
+            ),
+        )
+    if cast.app_id != app:
+        raise RuntimeError("application switched")
+    if origin.dash and not (origin.video.is_set() and origin.audio.is_set()):
+        raise RuntimeError("expected both audio and video segments")
+    if (
+        origin.dash
+        and player == "Shaka"
+        and not (origin.direct.is_set() and origin.relay.is_set())
+    ):
+        raise RuntimeError("expected both direct and relayed segment transfers")
+    mc.stop()
+    wait_for("stop", lambda: mc.status.player_state == "IDLE")
+    if origin.dash and player == "Kodi":
+        if (
+            origin.force_relay != origin.relay.is_set()
+            or origin.force_relay == origin.direct.is_set()
+        ):
+            raise RuntimeError("unexpected Kodi segment path")
+        print("Kodi segments", "direct" if origin.direct.is_set() else "relayed")
+    print("PASS", name, player or "simulated player")
+
+
+def adb(*args):
+    return subprocess.check_output(["adb", *args], text=True, timeout=30).strip()
+
+
+def android_host(stack, origin, executable):
+    """Use only the selected ADB device, a temporary directory and ephemeral ports."""
+    folder = adb("shell", "mktemp", "-d", "/data/local/tmp/vibecast.XXXXXXXX")
+    if not re.fullmatch(r"/data/local/tmp/vibecast[.][a-zA-Z0-9]+", folder):
+        raise RuntimeError("unexpected device directory")
+    stack.callback(adb, "shell", "rm", "-rf", folder)
+    binary = folder + "/receiver"
+    adb("push", executable, binary)
+    adb("shell", "chmod", "700", binary)
+    if origin:
+        server = f"tcp:{origin.server_port}"
+        adb("reverse", "--no-rebind", server, server)
+        stack.callback(adb, "reverse", "--remove", server)
+    return ["adb", "shell", "-T", f"TMPDIR={folder}", binary]
+
+
+def forward(stack, number, *, mirror=False):
+    if mirror:
+        # Keep absolute URLs generated on the TV reachable from desktop Chrome.
+        adb("forward", "--no-rebind", f"tcp:{number}", f"tcp:{number}")
+        local = number
+    else:
+        local = int(adb("forward", "tcp:0", f"tcp:{number}"))
+    stack.callback(adb, "forward", "--remove", f"tcp:{local}")
+    return local
+
+
+def relay_bridge(stack, bridge):
+    """Test both paths without changing the add-on or the platform policy."""
+
+    def forward_reports(player, receiver):
+        with suppress(ConnectionClosed):
+            for report in player:
+                receiver.send(report)
+        receiver.close()
+
+    def connect_player(player):
+        with (
+            suppress(ConnectionClosed),
+            websocket(f"ws://127.0.0.1:{bridge}/player", proxy=None) as receiver,
+        ):
+            threading.Thread(
+                target=forward_reports, args=(player, receiver), daemon=True
+            ).start()
+            for command in receiver:
+                payload = json.loads(command)
+                if payload["type"] == "load":
+                    for stream in payload["media"]["streams"]:
+                        stream["url"] = stream.pop("relayUrl")
+                    command = json.dumps(payload)
+                player.send(command)
+
+    server = stack.enter_context(serve(connect_player, "127.0.0.1", 0))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.socket.getsockname()[1]
+
+
+def kodi_player(stack, bundle, bridge):
+    """Use a private macOS portable tree with the repository add-on."""
+    home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    app = Path(bundle).resolve() / "Contents"
+    resources = home / "resources"
+    shutil.copytree(app / "Resources/Kodi", resources, symlinks=True)
+    addons = resources / "addons"
+    installed = Path.home() / "Library/Application Support/Kodi/addons"
+    extra = ["script.module.websocket", "script.module.inputstreamhelper"]
+    for name in [*extra, "inputstream.adaptive"]:
+        if not (addons / name).exists():
+            shutil.copytree(installed / name, addons / name, symlinks=True)
+    shutil.copytree(
+        Path(__file__).resolve().parents[2] / "kodi/service.vibecast",
+        addons / "service.vibecast",
+        ignore=shutil.ignore_patterns("__pycache__", "tests"),
+    )
+    manifest = resources / "system/addon-manifest.xml"
+    entries = "".join(f"<addon>{name}</addon>" for name in [*extra, "service.vibecast"])
+    manifest.write_text(
+        manifest.read_text().replace("</addons>", entries + "</addons>")
+    )
+    userdata = resources / "portable_data/userdata"
+    settings = userdata / "addon_data/service.vibecast/settings.xml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        f'<settings version="2"><setting id="server_port">{bridge}</setting></settings>'
+    )
+    (userdata / "advancedsettings.xml").write_text(
+        "<advancedsettings><fullscreen>false</fullscreen><services><zeroconf>false</zeroconf>"
+        "<upnp>false</upnp></services></advancedsettings>"
+    )
+    (userdata / "guisettings.xml").write_text(
+        '<settings version="2"><setting id="videoscreen.screenmode">WINDOW</setting><audio><mute>true</mute></audio></settings>'
+    )
+    env = {**os.environ, "HOME": str(home), "KODI_HOME": str(resources)}
+    stack.enter_context(process(app / "MacOS/Kodi", "-p", env=env))
+
+
+def run(
+    name,
+    chrome,
+    dynamic=False,
+    cors=False,
+    reference=None,
+    android=None,
+    kodi=None,
+    force_relay=False,
+):
+    with ExitStack() as stack:
+        origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Origin))
+        origin.reference = Path(reference).resolve() if name == "reference" else None
+        origin.page = "/direct" if name == "default" else "/index.html"
+        origin.root = f"http://127.0.0.1:{origin.server_port}"
+        origin.reads = threading.Event()
+        origin.dash = None
+        origin.force_relay = force_relay
+        origin.media, origin.mime = "/audio.wav", "audio/wav"
+        if cors:
+            origin.direct, origin.relay = threading.Event(), threading.Event()
+            origin.video, origin.audio = threading.Event(), threading.Event()
+            origin.dash = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            origin.media, origin.mime = "/media.mpd", "application/dash+xml"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=320x180:rate=24",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc",
+                    "-t",
+                    "60",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "veryfast",
+                    "-g",
+                    "96",
+                    "-c:a",
+                    "aac",
+                    "-f",
+                    "dash",
+                    "-seg_duration",
+                    "4",
+                    str(origin.dash / "media.mpd"),
+                ],
+                check=True,
+            )
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        stack.callback(origin.shutdown)
+        cast, cast_port = start(
+            stack, origin, chrome, kodi, android, dynamic, force_relay
+        )
+        print("dynamic fixture" if dynamic else "built-in", flush=True)
+        exercise(
+            cast,
+            name,
+            origin,
+            "Kodi" if kodi else "Shaka" if chrome else None,
+            cast_port,
+            dynamic,
+        )
+
+
+def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
+    command = (
+        android_host(stack, origin, android)
+        if android
+        else [
+            Path(__file__).resolve().parents[2] / "target/debug/examples/sender_fixture"
+        ]
+    )
+    if dynamic:
+        command.append(str(origin.server_port) if origin else "--live")
+    receiver = stack.enter_context(process(*command))
+    bridge = port(receiver, "player")
+    if android:
+        bridge = forward(stack, bridge, mirror=bool(chrome or kodi))
+    if kodi:
+        if force_relay:
+            bridge = relay_bridge(stack, bridge)
+        kodi_player(stack, kodi, bridge)
+    elif chrome:
+        profile = stack.enter_context(tempfile.TemporaryDirectory())
+        stack.enter_context(
+            process(
+                chrome,
+                "--headless",
+                "--mute-audio",
+                "--autoplay-policy=no-user-gesture-required",
+                f"--user-data-dir={profile}",
+                f"http://127.0.0.1:{bridge}/",
+            )
+        )
+    else:
+        ws = stack.enter_context(
+            websocket(f"ws://127.0.0.1:{bridge}/player", proxy=None)
+        )
+        ws.send(
+            json.dumps(
+                {
+                    "type": "register",
+                    "player": {
+                        "playerId": "loopback",
+                        "name": "Fixture",
+                        "capabilities": {"platform": "android"},
+                    },
+                }
+            )
+        )
+        threading.Thread(target=simulate, args=(ws, origin.root), daemon=True).start()
+    cast_port = port(receiver, "cast")
+    if android:
+        cast_port = forward(stack, cast_port)
+    return stack.enter_context(connect("127.0.0.1", cast_port)), cast_port
