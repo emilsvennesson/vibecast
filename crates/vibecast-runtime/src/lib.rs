@@ -248,6 +248,7 @@ fn playback(
     result.autoplay = load.autoplay;
     result.duration = item.duration;
     result.custom_data = item.custom_data;
+    result.ads = Some(item.ads);
     result.tracks = item.tracks;
     result.text_track_style = item.text_track_style;
     // An interceptor can replace the sender's MediaInfo with just a stream.

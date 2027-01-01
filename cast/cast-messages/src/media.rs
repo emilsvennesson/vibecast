@@ -15,6 +15,7 @@ pub mod media_command {
     pub const PAUSE: i64 = 1;
     /// Seek is supported.
     pub const SEEK: i64 = 2;
+    pub const SKIP_AD: i64 = 512;
     /// Stream volume change is supported.
     pub const STREAM_VOLUME: i64 = 4;
     /// Stream mute is supported.
@@ -298,6 +299,7 @@ pub enum MediaRequest {
     Pause(PauseRequest),
     /// SEEK.
     Seek(SeekRequest),
+    SkipAd(PlayRequest),
     /// STOP.
     Stop(MediaStopRequest),
     /// SET_VOLUME.
@@ -329,6 +331,7 @@ impl MediaRequest {
             MediaRequest::Load(r) => r.request_id,
             MediaRequest::Play(r) => r.request_id,
             MediaRequest::Pause(r) => r.request_id,
+            MediaRequest::SkipAd(r) => r.request_id,
             MediaRequest::Seek(r) => r.request_id,
             MediaRequest::Stop(r) => r.request_id,
             MediaRequest::SetVolume(r) => r.request_id,
@@ -381,6 +384,8 @@ pub struct LiveSeekableRange {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_status: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_seekable_range: Option<LiveSeekableRange>,
     /// Media session id.
@@ -611,6 +616,7 @@ mod tests {
     #[test]
     fn media_status_serializes_camel_case_and_omits_none() {
         let status = MediaStatus {
+            break_status: None,
             live_seekable_range: None,
             media_session_id: 2,
             media: None,

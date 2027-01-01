@@ -283,10 +283,24 @@ pub enum TrackType {
     Text,
 }
 
+/// Preserve clip-specific fields and receiver extensions across LOAD and status.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdSchedule {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaks: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub break_clips: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmap_ads_request: Option<Value>,
+}
+
 /// Description of a media item in LOAD / MEDIA_STATUS messages.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaInfo {
+    #[serde(flatten)]
+    pub ads: AdSchedule,
     /// Logical content identifier. A sender may supply a URL or entity instead.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_id: String,

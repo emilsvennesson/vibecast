@@ -23,7 +23,7 @@ mod util;
 mod tests;
 
 pub use common::{
-    ApplicationStatus, CastNamespace, IdleReason, MediaCategory, MediaImage, MediaInfo,
+    AdSchedule, ApplicationStatus, CastNamespace, IdleReason, MediaCategory, MediaImage, MediaInfo,
     MediaMetadata, PlayerState, ReceiverStatus, StreamType, Track, TrackType, Volume, VolumeUpdate,
 };
 pub use connection::{CloseRequest, ConnectRequest, ConnectionMessage, SenderInfo};

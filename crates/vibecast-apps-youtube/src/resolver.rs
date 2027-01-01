@@ -454,6 +454,7 @@ fn playback_media(
     Ok(PlaybackMedia {
         network: None,
         tracks: Vec::new(),
+        ads: Default::default(),
         text_track_style: None,
         session_id: String::new(),
         streams: vec![PlaybackStream::inline_manifest(

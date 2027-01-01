@@ -1,6 +1,7 @@
 //! Optional media commands and Cast playback status, independent of the player.
 #![forbid(unsafe_code)]
 use cast_receiver::{messages::*, namespace::MEDIA, Channel, Sender};
+mod ads;
 mod controls;
 mod queue;
 use queue::{Action, Edit, Queue};
@@ -72,6 +73,7 @@ pub struct MediaSession {
     queue: Queue,
     pub prepared: Option<PreloadKey>,
     pub buffered_until: Option<f64>,
+    skipped_until: Option<f64>,
     queue_observer: Option<QueueObserver>,
     /// Allow a receiver-managed queue to supply stable item IDs.
     pub receiver_queue: bool,
@@ -100,6 +102,7 @@ impl MediaSession {
             queue: Queue::default(),
             prepared: None,
             buffered_until: None,
+            skipped_until: None,
             queue_observer: None,
             receiver_queue: false,
             limit_queue_status: true,
@@ -129,6 +132,7 @@ impl MediaSession {
     pub fn set_idle(&mut self, idle_reason: Option<IdleReason>) {
         self.player_state = PlayerState::Idle;
         self.current_time = 0.0;
+        self.skipped_until = None;
         self.idle_reason = idle_reason;
     }
 
@@ -211,8 +215,12 @@ impl MediaSession {
             self.player_state,
             PlayerState::Playing | PlayerState::Paused | PlayerState::Buffering
         );
+        let ad = self.active_ad();
         let commands = if is_active {
             let mut flags = media_command::ACTIVE | self.queue.flags();
+            if ad.as_ref().is_some_and(|clip| clip.skip_to.is_some()) {
+                flags |= media_command::SKIP_AD;
+            }
             if self.playback_rate_range.is_some() {
                 flags |= media_command::PLAYBACK_RATE;
             }
@@ -234,6 +242,7 @@ impl MediaSession {
             0.0
         };
         Some(MediaStatus {
+            break_status: ad.map(|clip| clip.status),
             live_seekable_range: self.live_seekable_range.filter(|_| is_active),
             media_session_id: self.media_session_id,
             media: if is_idle {
@@ -270,6 +279,7 @@ impl MediaSession {
     /// Build an IDLE + LOADING extended status during media resolution.
     pub fn loading_response(&self, request_id: i64, media: &MediaInfo) -> MediaStatusResponse {
         let status = MediaStatus {
+            break_status: None,
             live_seekable_range: None,
             media_session_id: self.media_session_id,
             media: Some(media.clone()),
@@ -306,6 +316,7 @@ pub fn loading_media_info(request: &LoadRequest) -> MediaInfo {
         request.media.content_type.clone()
     };
     MediaInfo {
+        ads: request.media.ads.clone(),
         content_id: request.media.content_id.clone(),
         entity: request.media.entity.clone(),
         tracks: request.media.tracks.clone(),
@@ -662,6 +673,10 @@ impl MediaSession {
             _ if self.current_media.is_none() => None,
             R::Play(_) => return Some(Command::Play(id)),
             R::Pause(_) => return Some(Command::Pause(id)),
+            R::SkipAd(_) => self.active_ad().and_then(|clip| clip.skip_to).map(|end| {
+                self.skipped_until = Some(end);
+                Action::Seek(end)
+            }),
             R::Seek(r) => {
                 let position = r
                     .relative_time
@@ -678,6 +693,7 @@ impl MediaSession {
                     if !t.is_finite() || t < 0.0 {
                         return None;
                     }
+                    self.skipped_until = None;
                     Some(Action::Seek(
                         self.live_seekable_range
                             .map_or(t, |range| t.clamp(range.start, range.end)),
@@ -811,6 +827,9 @@ impl MediaSession {
         }
         self.player_state = state;
         self.current_time = position;
+        if self.skipped_until.is_some_and(|end| position >= end) {
+            self.skipped_until = None;
+        }
         self.idle_reason = reason;
         if let (Some(media), Some(duration)) = (&mut self.current_media, duration) {
             media.duration = Some(duration);
@@ -823,6 +842,33 @@ impl MediaSession {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn embedded_expanded_clips_follow_player_clock_and_gate_skip() {
+        let request = serde_json::from_value(json!({"requestId":1,"media":{
+            "contentId":"show","breaks":[{"id":"mid","isEmbedded":true,"expanded":true,
+                "position":10,"breakClipIds":["a","b"]}],
+            "breakClips":[{"id":"a","duration":5},{"id":"b","duration":7,"whenSkippable":2}]
+        }}))
+        .unwrap();
+        let mut session = MediaSession::new(Volume::default());
+        session.begin_item(&request);
+        let mut at = |time| {
+            json!(session.report(PlayerState::Playing, time, Some(90.), None, 0))["status"][0]
+                .clone()
+        };
+        assert!(at(9.)["breakStatus"].is_null());
+        let first = at(12.);
+        assert_eq!(first["breakStatus"]["breakClipId"], "a");
+        assert_eq!(first["media"]["breakClips"][1]["duration"], 7);
+        let second = at(15.);
+        assert_eq!(second["breakStatus"]["currentBreakTime"], 5.);
+        assert_eq!(second["breakStatus"]["currentBreakClipTime"], 0.);
+        assert_eq!(second["supportedMediaCommands"].as_i64().unwrap() & 512, 0);
+        assert_ne!(at(17.)["supportedMediaCommands"].as_i64().unwrap() & 512, 0);
+        assert!(at(22.)["breakStatus"].is_null());
+        assert_eq!(at(23.)["media"]["duration"], 90.);
+    }
 
     #[test]
     fn preload_uses_buffer_or_remaining_clip_and_invalidates_on_edit() {

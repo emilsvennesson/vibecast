@@ -173,6 +173,8 @@ pub struct NetworkRequest {
 /// Canonical media description returned by an app's `resolve_media`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackMedia {
+    /// A receiver may replace or clear the sender’s ad schedule.
+    pub ads: Option<cast_messages::AdSchedule>,
     pub network: Option<NetworkHooks>,
     /// Tracks supplied by the receiver, if it replaced the sender's list.
     pub tracks: Vec<cast_messages::Track>,
@@ -215,6 +217,7 @@ impl PlaybackMedia {
             streams,
             stream_type,
             tracks: Vec::new(),
+            ads: None,
             text_track_style: None,
             content_id: None,
             title: None,

@@ -1174,6 +1174,7 @@ impl DeviceHub {
                     AppPlaybackCommand::Information(update, broadcast)
                         if update.content_id == info.content_id =>
                     {
+                        info.ads = update.ads;
                         info.metadata = update.metadata;
                         info.duration = update.duration.or(info.duration);
                         info.start_absolute_time =
@@ -1313,6 +1314,9 @@ impl DeviceHub {
                 let coordinator = &mut session.coordinator;
                 let mut info = media_info(&media);
                 if let Some(original) = &coordinator.current_media {
+                    if media.ads.is_none() {
+                        info.ads.clone_from(&original.ads);
+                    }
                     info.entity.clone_from(&original.entity);
                     info.start_absolute_time = original.start_absolute_time;
                     if let Some(metadata) = &original.metadata {

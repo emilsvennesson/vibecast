@@ -454,6 +454,11 @@ def exercise_controls(cast, origin, player):
             "contentType": origin.mime,
             "tracks": [track],
             "metadata": {"title": "Controls"},
+            "breaks": [{
+                "id": "mid", "isEmbedded": True, "expanded": True,
+                "position": 32, "breakClipIds": ["spot"],
+            }],
+            "breakClips": [{"id": "spot", "duration": 16, "whenSkippable": 8}],
         },
         activeTrackIds=[17],
         playbackRate=1.0 if player == "Kodi" else 1.25,
@@ -535,6 +540,29 @@ def exercise_controls(cast, origin, player):
             "player clock after relative seek",
             lambda: 26.5 < mc.status.current_time < 31,
         )
+    media_request(cast, "SEEK", currentTime=35, resumeState="PLAYBACK_PAUSE")
+    wait_for("paused in break", lambda: mc.status.player_state == "PAUSED" and 34 <= mc.status.current_time < 39)
+    if player:
+        time.sleep(1)  # Allow deferred player seeks to settle after the Cast reply.
+    early = status()
+    assert early["breakStatus"]["breakClipId"] == "spot"
+    assert not early["supportedMediaCommands"] & 512
+    media_request(cast, "SKIP_AD", "INVALID_REQUEST")
+    media_request(cast, "SEEK", currentTime=43, resumeState="PLAYBACK_PAUSE")
+    wait_for("skippable clip", lambda: status()["supportedMediaCommands"] & 512)
+    if player:
+        time.sleep(1)
+    skipped = media_request(cast, "SKIP_AD")["status"][0]
+    assert skipped["currentTime"] == 48 and "breakStatus" not in skipped
+    if player:
+        time.sleep(1)
+        settled = status()
+        assert abs(settled["currentTime"] - 48) < 0.5
+        assert "breakStatus" not in settled
+        mc.play()
+        wait_for("playback after skip", lambda: 48.5 <= mc.status.current_time < 52)
+    assert "breakStatus" not in status()
+    media_request(cast, "SKIP_AD", "INVALID_REQUEST")
     if not player:
         media_request(cast, "SET_VOLUME", volume={"level": 0.4, "muted": True})
         media_request(cast, "SET_VOLUME", volume={"muted": False})
@@ -544,7 +572,7 @@ def exercise_controls(cast, origin, player):
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
     print(
-        "PASS controls, captions, rate capabilities, absolute and relative seeks, invalid commands and stop",
+        "PASS controls, captions, rate, seeks, embedded ad skip, invalid commands and stop",
         player or "simulated",
     )
 

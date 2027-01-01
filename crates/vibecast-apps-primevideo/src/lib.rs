@@ -570,6 +570,7 @@ impl AppSession for PrimeSession {
         Ok(PlaybackMedia {
             network: None,
             tracks: Vec::new(),
+            ads: Default::default(),
             text_track_style: None,
             session_id: ctx.session_id.clone(),
             streams,
@@ -1189,6 +1190,7 @@ mod tests {
             custom_data: None,
             entity: None,
             tracks: Vec::new(),
+            ads: Default::default(),
             text_track_style: None,
             content_url: None,
             media_category: None,
