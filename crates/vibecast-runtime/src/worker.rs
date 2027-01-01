@@ -784,6 +784,29 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         )?;
         let owner = host.clone();
         ctx.globals().set(
+            "__mediaRanges",
+            Function::new(ctx.clone(), move |id: String, kind: String| {
+                let active = owner.presentation.borrow();
+                let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
+                Some(source.ranges(&kind))
+            })?,
+        )?;
+        let owner = host.clone();
+        ctx.globals().set(
+            "__removeMedia",
+            Function::new(
+                ctx.clone(),
+                move |id: String, kind: String, start: f64, end: f64| {
+                    owner
+                        .presentation
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|(key, source)| key == &id && source.remove(&kind, start, end))
+                },
+            )?,
+        )?;
+        let owner = host.clone();
+        ctx.globals().set(
             "__makeMediaRoom",
             Function::new(
                 ctx.clone(),
@@ -804,12 +827,13 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
                     let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
                     let Some(data) = data else {
                         source.abort(&kind);
-                        return Some(Vec::new());
+                        return Some(true);
                     };
                     if data.len() > (16 * 1024 * 1024usize).div_ceil(3) * 4 || owner.expired() {
                         return None;
                     }
-                    source.append(&kind, &STANDARD.decode(data).ok()?)
+                    source.append(&kind, &STANDARD.decode(data).ok()?)?;
+                    Some(true)
                 },
             )?,
         )?;

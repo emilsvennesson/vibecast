@@ -512,8 +512,8 @@ files and complete fragments at opaque bridge URLs without transcoding.
 The [DASH writer](../crates/vibecast-runtime/src/mse/dash.rs) uses
 [quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) to publish one MPD
 with a single period and one representation per track. Each SegmentTimeline
-uses the track's timescale, with absolute timestamps and monotonically
-increasing segment numbers. The period keeps a whole-second availability
+uses the track's timescale and absolute timestamps. DASH `$Time$` URLs keep
+retained fragments stable when other fragments are removed or reinserted. The period keeps a whole-second availability
 origin across updates so converting between track clocks does not introduce
 fractional ticks. At end of stream the MPD becomes static with the full
 presentation duration. Apps that supply a manifest URL continue to use
@@ -529,7 +529,7 @@ fragments per track. When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target
 duration as the safety margin behind the reported position, keeping at
 least three target durations in each playlist.
-Sequence numbers advance without reusing segment URLs. An append that
+An append that
 cannot fit raises `QuotaExceededError` without discarding the old window.
 These limits cover media payloads. Allocator capacity, in-flight responses
 and JavaScript copies can require additional memory.
@@ -541,7 +541,7 @@ applies immediately. Otherwise the Cast duration is unknown until the
 presentation ends. For a finite duration the media element exposes a
 seekable range from zero to the duration.
 
-Seeking within the retained range uses a player seek. For a missing range
+Seeking within any retained range uses a player seek. For a missing range
 vibecast retires the old fragment URLs and tells the app the requested time
 through the media element's `seeking` event. The app must fetch and append
 the missing fragments. The buffer keeps its initialization data and releases
@@ -554,9 +554,19 @@ for a position within that tolerance before firing `seeked`. A newer seek or
 STOP supersedes the request. The 30-second timeout covers both appends and
 decoder startup.
 
-This is a single contiguous buffer. A refill discards the previous range
-and requires the same track configuration. It does not merge disjoint
-ranges or recover bytes without help from the app.
+The runtime supports [range removal](https://www.w3.org/TR/media-source-2/#sourcebuffer-range-removal)
+at fragment granularity. `SourceBuffer.remove(start, end)` drops complete
+fragments overlapping the interval. Non-aligned requests may discard earlier
+frames or leave dependencies at the next fragment boundary. Frame-accurate
+trimming through the next random access point remains open. Update events
+use the runtime's promise queue. Removal cannot revoke data already decoded
+or cached by a player.
+
+Track and media element `buffered` snapshots can contain multiple ranges.
+Appending missing fragments in timestamp order or out of order closes a
+gap without replacing later media. Overlapping appends are rejected. A Cast
+seek into a hole requests a fresh presentation as for an evicted range,
+discarding the previous media and retaining the track configuration.
 
 Players use presentation seconds by default. A player with a playlist-relative
 clock sets `windowRelative: true` in state reports. It then uses raw seconds
@@ -593,9 +603,9 @@ Android TV.
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on explicit range removal, timestamp offsets, append windows,
-  gaps, representation changes, WebM and error recovery. Only continuous
-  segments with one track per buffer are supported. Measure latency,
+  work on coded frame removal, timestamp offsets, append windows,
+  playing through unfilled gaps, representation changes, WebM and error recovery.
+  One track per buffer is supported. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide
   a browser key session or a compatible player decryption system. Preserve

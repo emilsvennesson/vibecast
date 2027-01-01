@@ -73,8 +73,8 @@ pub struct MediaBuffer {
 pub trait MediaResources: Send + Sync {
     /// Relative name of the initial manifest.
     fn entry(&self) -> &'static str;
-    /// Current retained media, if the provider manages a buffer.
-    fn buffered(&self) -> Option<MediaBuffer> {
+    /// Sorted, disjoint retained ranges. An empty list means no playable media.
+    fn buffered(&self) -> Option<Vec<MediaBuffer>> {
         None
     }
     /// Snapshot a file by exact relative name and return its MIME type.

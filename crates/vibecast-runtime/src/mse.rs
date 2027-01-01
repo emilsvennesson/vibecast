@@ -4,7 +4,7 @@ use bytes::{Bytes, BytesMut};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use vibecast_sdk::MediaResources;
+use vibecast_sdk::{MediaBuffer, MediaResources};
 
 const LIMIT: usize = 64 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 4096;
@@ -188,13 +188,6 @@ impl Track {
                         .init
                         .as_ref()?
                         .fragment(Moof::decode(&mut atom).ok()?)?;
-                    if self
-                        .segments
-                        .last()
-                        .is_some_and(|(prev, _)| prev.end != f.start)
-                    {
-                        return None;
-                    }
                     self.fragment = Some(f);
                 }
                 b"mdat" => {
@@ -202,12 +195,21 @@ impl Track {
                     if size != f.size || self.segments.len() >= MAX_SEGMENTS {
                         return None;
                     }
+                    let i = self.segments.partition_point(|(s, _)| s.start < f.start);
+                    if (i > 0 && self.segments[i - 1].0.end > f.start)
+                        || self
+                            .segments
+                            .get(i)
+                            .is_some_and(|(next, _)| f.end > next.start)
+                    {
+                        return None;
+                    }
                     if self.target == 0 {
                         self.target =
                             (f.end - f.start).div_ceil(u64::from(self.init.as_ref()?.scale));
                     }
                     self.segments
-                        .push((f, self.pending.split_to(self.scanned).freeze()));
+                        .insert(i, (f, self.pending.split_to(self.scanned).freeze()));
                     self.scanned = 0;
                 }
                 _ => return None,
@@ -219,6 +221,24 @@ impl Track {
         self.scanned = 0;
         self.fragment = None;
         std::mem::take(&mut self.pending).len()
+    }
+
+    fn ranges(&self) -> Vec<MediaBuffer> {
+        let Some(init) = &self.init else {
+            return Vec::new();
+        };
+        let scale = f64::from(init.scale);
+        let mut ranges: Vec<MediaBuffer> = Vec::new();
+        for (f, _) in &self.segments {
+            let start = f.start as f64 / scale;
+            let end = f.end as f64 / scale;
+            if let Some(last) = ranges.last_mut().filter(|r| r.end == start) {
+                last.end = end;
+            } else {
+                ranges.push(MediaBuffer { start, end });
+            }
+        }
+        ranges
     }
 
     fn range(&self) -> Option<[f64; 2]> {
@@ -242,12 +262,87 @@ impl Track {
     }
 }
 
+impl State {
+    fn buffered(&self) -> Vec<MediaBuffer> {
+        let mut tracks = self.tracks.values().map(Track::ranges);
+        let first = tracks.next().unwrap_or_default();
+        let Some(second) = tracks.next() else {
+            return first;
+        };
+        // One audio and one video track at most. Only their intersection plays.
+        let mut common = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while let (Some(a), Some(b)) = (first.get(i), second.get(j)) {
+            let start = a.start.max(b.start);
+            let end = a.end.min(b.end);
+            if start < end {
+                common.push(MediaBuffer { start, end });
+            }
+            if a.end <= b.end {
+                i += 1;
+            }
+            if b.end <= a.end {
+                j += 1;
+            }
+        }
+        common
+    }
+}
+
 impl Presentation {
+    pub fn ranges(&self, kind: &str) -> Vec<f64> {
+        let Ok(state) = self.0.lock() else {
+            return Vec::new();
+        };
+        let ranges = if kind.is_empty() {
+            state.buffered()
+        } else {
+            state
+                .tracks
+                .get(kind)
+                .map(Track::ranges)
+                .unwrap_or_default()
+        };
+        ranges.into_iter().flat_map(|r| [r.start, r.end]).collect()
+    }
+
+    /// Fragments are indivisible. Retire every fragment touching [start, end).
+    pub fn remove(&self, kind: &str, start: f64, end: f64) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        if !start.is_finite() || start < 0.0 || end.is_nan() || end <= start {
+            return false;
+        }
+        state.ended = false;
+        let Some(track) = state.tracks.get_mut(kind) else {
+            return true;
+        };
+        let Some(init) = &track.init else { return true };
+        let scale = f64::from(init.scale);
+        let first = track
+            .segments
+            .partition_point(|(f, _)| f.end as f64 / scale <= start);
+        let last = track
+            .segments
+            .partition_point(|(f, _)| (f.start as f64 / scale) < end);
+        if first == 0 {
+            track.sequence += last as u64;
+        }
+        let freed = track
+            .segments
+            .drain(first..last)
+            .map(|(_, b)| b.len())
+            .sum::<usize>();
+        state.used -= freed;
+        true
+    }
+
     /// Check all queued appends before copying data from the JS heap. Both
     /// tracks advance together and a failed reservation keeps the old window.
-    pub fn make_room(&self, incoming: usize, position: f64) -> Option<Vec<f64>> {
+    pub fn make_room(&self, incoming: usize, position: f64) -> Option<bool> {
         let mut state = self.0.lock().ok()?;
-        if state.ended || incoming > LIMIT || !position.is_finite() {
+        if incoming > LIMIT || !position.is_finite() {
             return None;
         }
         if incoming <= LIMIT - state.used
@@ -256,7 +351,8 @@ impl Presentation {
                 .values()
                 .all(|t| t.segments.len() < MAX_SEGMENTS)
         {
-            return Some(Vec::new());
+            state.ended = false;
+            return Some(false);
         }
         // AAC frame rounding can make its target one second longer than
         // video's. Use the same playback margin for both renditions.
@@ -281,21 +377,11 @@ impl Presentation {
             track.sequence += count as u64;
         }
         state.used -= reclaimed;
-        Some(
-            ["audio", "video"]
-                .iter()
-                .map(|kind| {
-                    state
-                        .tracks
-                        .get(*kind)
-                        .and_then(Track::range)
-                        .map_or(0.0, |r| r[0])
-                })
-                .collect(),
-        )
+        state.ended = false;
+        Some(true)
     }
 
-    pub fn append(&self, kind: &str, data: &[u8]) -> Option<Vec<f64>> {
+    pub fn append(&self, kind: &str, data: &[u8]) -> Option<()> {
         let mut state = self.0.lock().ok()?;
         if state.ended || !matches!(kind, "audio" | "video") || data.len() > LIMIT - state.used {
             return None;
@@ -306,7 +392,7 @@ impl Presentation {
             state.used -= track.abort();
             return None;
         }
-        Some(track.range().map(Vec::from).unwrap_or_default())
+        Some(())
     }
 
     pub fn abort(&self, kind: &str) {
@@ -360,16 +446,8 @@ impl MediaResources for Presentation {
         "index.mpd"
     }
 
-    fn buffered(&self) -> Option<vibecast_sdk::MediaBuffer> {
-        let state = self.0.lock().ok()?;
-        let mut start = 0.0_f64;
-        let mut end = f64::INFINITY;
-        for track in state.tracks.values() {
-            let [first, last] = track.range()?;
-            start = start.max(first);
-            end = end.min(last);
-        }
-        (end.is_finite() && start < end).then_some(vibecast_sdk::MediaBuffer { start, end })
+    fn buffered(&self) -> Option<Vec<MediaBuffer>> {
+        Some(self.0.lock().ok()?.buffered())
     }
 
     fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
@@ -387,17 +465,14 @@ impl MediaResources for Presentation {
         };
         match ext {
             "mp4" if stem == kind => Some((track.init.as_ref()?.bytes.clone(), mime)),
-            "m4s" => Some((
-                track
+            "m4s" => {
+                let time = idx.parse::<u64>().ok()?;
+                let i = track
                     .segments
-                    .get(
-                        usize::try_from(idx.parse::<u64>().ok()?.checked_sub(track.sequence)?)
-                            .ok()?,
-                    )?
-                    .1
-                    .clone(),
-                mime,
-            )),
+                    .binary_search_by_key(&time, |(f, _)| f.start)
+                    .ok()?;
+                Some((track.segments[i].1.clone(), mime))
+            }
             _ => None,
         }
     }
@@ -465,19 +540,18 @@ mod tests {
             .tracks
             .insert("audio".into(), track());
         for b in &bytes[..bytes.len() - 1] {
-            assert!(source.append("audio", &[*b]).unwrap().is_empty());
+            source.append("audio", &[*b]).unwrap();
+            assert!(source.ranges("audio").is_empty());
             assert!(source.read("audio-0.m4s").is_none());
         }
         assert!(!source.end());
         let next = fragment(3072);
         let tail = [&bytes[bytes.len() - 1..], &next].concat();
-        assert_eq!(
-            source.append("audio", &tail).unwrap(),
-            [0.0, 5120.0 / 48000.0]
-        );
+        source.append("audio", &tail).unwrap();
+        assert_eq!(source.ranges("audio"), [0.0, 5120.0 / 48000.0]);
         assert_eq!(source.read("audio-0.m4s").unwrap().0, bytes);
-        assert_eq!(source.read("audio-1.m4s").unwrap().0, next);
-        assert!(source.read("../audio-1.m4s").is_none());
+        assert_eq!(source.read("audio-2048.m4s").unwrap().0, next);
+        assert!(source.read("../audio-2048.m4s").is_none());
         assert!(source.read("video-0.m4s").is_none());
         assert!(source.end());
         assert!(source.append("audio", &next).is_none());
@@ -523,6 +597,34 @@ mod tests {
     }
 
     #[test]
+    fn removal_reopens_and_refills_disjoint_tracks_without_changing_later_urls() {
+        let source = Presentation::default();
+        for kind in ["audio", "video"] {
+            let mut t = track();
+            let init = t.init.as_mut().unwrap();
+            init.media_time = 0;
+            init.scale = 1536;
+            source.0.lock().unwrap().tracks.insert(kind.into(), t);
+            for n in 0..5 {
+                source.append(kind, &fragment(n * 3072)).unwrap();
+            }
+        }
+        assert!(source.end());
+        assert!(source.remove("video", 2., 4.));
+        assert!(source.remove("audio", 6., 8.));
+        assert_eq!(source.ranges(""), [0., 2., 4., 6., 8., 10.]);
+        assert_eq!(source.0.lock().unwrap().used, 8 * fragment(0).len());
+        assert!(source.read("video-3072.m4s").is_none());
+        assert_eq!(source.read("video-6144.m4s").unwrap().0, fragment(6144));
+        assert!(source.append("video", &fragment(3073)).is_none());
+        source.append("video", &fragment(3072)).unwrap();
+        assert_eq!(source.ranges(""), [0., 6., 8., 10.]);
+        assert!(source.remove("audio", 0., f64::INFINITY));
+        assert!(source.ranges("").is_empty());
+        assert_eq!(source.0.lock().unwrap().used, 5 * fragment(0).len());
+    }
+
+    #[test]
     fn eviction_keeps_nearly_aligned_renditions_together() {
         let source = Presentation::default();
         for (kind, scale) in [("audio", 1535), ("video", 1536)] {
@@ -535,12 +637,13 @@ mod tests {
                 source.append(kind, &fragment(n * 3072)).unwrap();
             }
         }
-        let starts = source
+        assert!(source
             .make_room(LIMIT - 14 * fragment(0).len(), 10.5)
-            .unwrap();
+            .unwrap());
+        let starts = [source.ranges("audio")[0], source.ranges("video")[0]];
         assert_eq!(starts[1], 6.0);
         assert!((starts[0] - starts[1]).abs() < 0.01);
-        let range = source.buffered().unwrap();
+        let range = source.buffered().unwrap()[0];
         assert_eq!((range.start, range.end), (starts[0], 20.0));
     }
 
@@ -561,31 +664,35 @@ mod tests {
         for n in 0..8 {
             source.append("audio", &fragment(n * 3072)).unwrap();
         }
-        let initial = source.buffered().unwrap();
+        let initial = source.buffered().unwrap()[0];
         assert_eq!((initial.start, initial.end), (0., 16.));
-        let retained = source.read("audio-4.m4s").unwrap().0;
+        let retained = source.read("audio-12288.m4s").unwrap().0;
         // A paused or insufficiently advanced playhead cannot free enough.
         let incoming = LIMIT - 5 * len;
         assert!(source.make_room(incoming, 0.0).is_none());
         assert!(source.make_room(incoming, 6.0).is_none());
-        assert_eq!(source.buffered().unwrap(), initial);
-        assert_eq!(source.make_room(incoming, 8.0).unwrap(), [6.0, 0.0]);
+        assert_eq!(source.buffered().unwrap(), [initial]);
+        assert!(source.make_room(incoming, 8.0).unwrap());
+        assert_eq!(source.ranges("audio"), [6., 16.]);
         assert_eq!(source.0.lock().unwrap().used, 5 * len);
-        assert_eq!(source.read("audio-3.m4s").unwrap().0, fragment(3 * 3072));
-        assert!(source.read("audio-2.m4s").is_none());
-        assert_eq!(source.read("audio-4.m4s").unwrap().0, retained);
+        assert_eq!(source.read("audio-9216.m4s").unwrap().0, fragment(3 * 3072));
+        assert!(source.read("audio-6144.m4s").is_none());
+        assert_eq!(source.read("audio-12288.m4s").unwrap().0, retained);
         source.append("audio", &fragment(8 * 3072)).unwrap();
         // Keep three target durations available even at the live edge.
+        assert!(source.make_room(LIMIT - 3 * len, 18.0).unwrap());
+        assert!(source.read("audio-15360.m4s").is_none());
         assert_eq!(
-            source.make_room(LIMIT - 3 * len, 18.0).unwrap(),
-            [12.0, 0.0]
+            source.read("audio-18432.m4s").unwrap().0,
+            fragment(6 * 3072)
         );
-        assert!(source.read("audio-5.m4s").is_none());
-        assert_eq!(source.read("audio-6.m4s").unwrap().0, fragment(6 * 3072));
         assert!(source.end());
-        let range = source.buffered().unwrap();
+        let range = source.buffered().unwrap()[0];
         assert_eq!((range.start, range.end), (12., 18.));
-        assert_eq!(source.read("audio-8.m4s").unwrap().0, fragment(8 * 3072));
+        assert_eq!(
+            source.read("audio-24576.m4s").unwrap().0,
+            fragment(8 * 3072)
+        );
     }
 
     #[test]
@@ -602,8 +709,8 @@ mod tests {
         source.append("audio", &fragment(30720)).unwrap();
         assert!(source.end());
         assert!(source.reset());
-        assert!(source.buffered().is_none());
-        assert!(source.read("audio-0.m4s").is_none());
+        assert!(source.buffered().unwrap().is_empty());
+        assert!(source.read("audio-30720.m4s").is_none());
         assert!(source.read(source.entry()).is_none());
         let next = fragment(3072);
         source.append("audio", &next[..7]).unwrap();
@@ -611,7 +718,7 @@ mod tests {
         assert_eq!(source.read("audio.mp4").unwrap().0.as_ref(), b"init");
         source.append("audio", &next).unwrap();
         assert_eq!(source.0.lock().unwrap().used, 4 + next.len());
-        assert_eq!(source.read("audio-0.m4s").unwrap().0, next);
+        assert_eq!(source.read("audio-3072.m4s").unwrap().0, next);
         assert!(source.end());
     }
 
@@ -632,7 +739,7 @@ mod tests {
         assert!(source.read("audio-0.m4s").is_none());
         source.append("audio", &fragment(0)).unwrap();
         assert!(source.append("audio", &fragment(0)).is_none());
-        assert!(source.read("audio-1.m4s").is_none());
+        assert!(source.read("audio-2048.m4s").is_none());
         assert!(source.end());
     }
 }

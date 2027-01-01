@@ -31,7 +31,7 @@ def generate(stack, origin, rolling):
     origin.fragments = {p.name: p.read_bytes() for p in root.glob("*.m4s")}
 
 
-def inspect_mpd(origin, end, closed):
+def inspect_mpd(origin, end, closed, gap=False):
     with urlopen(origin.mpd_url, timeout=5) as reply:
         assert reply.headers.get_content_type() == "application/dash+xml"
         root = ElementTree.fromstring(reply.read())
@@ -56,10 +56,12 @@ def inspect_mpd(origin, end, closed):
         position = int(segments[0].attrib["t"])
         assert abs(position / scale - 2 * number) < 0.1
         urls = [template.attrib["initialization"]]
-        for i, segment in enumerate(segments, number):
+        for segment in segments:
+            if gap and kind == "video" and position == 2 * scale:
+                position = 4 * scale
             assert int(segment.attrib["t"]) == position
             position += int(segment.attrib["d"])
-            urls.append(template.attrib["media"].replace("$Number$", str(i)))
+            urls.append(template.attrib["media"].replace("$Time$", segment.attrib["t"]))
         assert abs(position / scale - end) < 0.1
         tracks[kind] = number, urls
     assert set(tracks) == {"audio", "video"}
@@ -79,6 +81,7 @@ def exercise(cast, origin, player, recover):
 
     def feed(start, stop, last=False):
         request = {"duration": 40 if origin.rolling else None, "last": last, "tracks": [t[start:stop] for t in tracks]}
+        request["roundtrip"] = bool(player and not origin.rolling and start == 0)
         channel = send(cast, "urn:x-cast:test.fragments", request)
         try:
             wait_for("receiver append", lambda: bool(channel.received), 12)
@@ -140,7 +143,12 @@ def exercise(cast, origin, player, recover):
                              and 7 < mc.status.current_time < 10, 15)
                 else:
                     assert origin.reloaded.endswith("index.mpd")
-                    with urlopen(urljoin(origin.reloaded, "video-1.m4s"), timeout=5) as reply:
+                    with urlopen(origin.reloaded, timeout=5) as reply:
+                        template = ElementTree.fromstring(reply.read()).find(
+                            ".//{*}Representation[@id='video']/{*}SegmentTemplate")
+                    stamp = template.findall("{*}SegmentTimeline/{*}S")[1].attrib["t"]
+                    name = template.attrib["media"].replace("$Time$", stamp)
+                    with urlopen(urljoin(origin.reloaded, name), timeout=5) as reply:
                         assert reply.read() == origin.fragments[tracks[0][3]]
                 after = media_request(cast, "GET_STATUS")["status"][0]
                 assert before["mediaSessionId"] == after["mediaSessionId"]
@@ -174,6 +182,28 @@ def exercise(cast, origin, player, recover):
             print("PASS rolling MSE, stable URLs, evicted segments and retained playback")
             return
     else:
+        if not player:
+            original = inspect_mpd(origin, 6, False)
+            channel = send(cast, "urn:x-cast:test.fragments", {"remove": True})
+            try:
+                wait_for("receiver removal", lambda: bool(channel.received))
+                assert "removed" in channel.received, channel.received
+            finally:
+                cast.unregister_handler(channel)
+            gap = inspect_mpd(origin, 6, False, gap=True)
+            assert gap["audio"] == original["audio"]
+            _, video = original["video"]
+            assert gap["video"][1] == [video[0], video[1], video[3]]
+            expect_error(urljoin(origin.mpd_url, video[2]), 404)
+            with urlopen(urljoin(origin.mpd_url, video[3]), timeout=5) as reply:
+                assert reply.read() == origin.fragments[tracks[0][3]]
+            channel = send(cast, "urn:x-cast:test.fragments", {"tracks": [[tracks[0][2]], []]})
+            try:
+                wait_for("receiver refill", lambda: bool(channel.received))
+                assert "ready" in channel.received, channel.received
+            finally:
+                cast.unregister_handler(channel)
+            assert inspect_mpd(origin, 6, False) == original
         feed(4, 7, True)
         check_timeline(12)
     if player:
@@ -207,6 +237,18 @@ def exercise(cast, origin, player, recover):
             stream, = json.loads(decoded)["streams"]
             assert stream["codec_type"] == kind
             assert int(stream["nb_read_frames"]) >= (288 if kind == "video" else 562)
+        # Removal after endOfStream reopens the source. A Cast seek into the
+        # hole must request fresh data, even with later fragments present.
+        channel = send(cast, "urn:x-cast:test.fragments", {"remove": True})
+        try:
+            wait_for("reopened source", lambda: bool(channel.received))
+            assert "removed" in channel.received, channel.received
+            pending = media_request(cast, "SEEK", currentTime=3)["status"][0]
+            assert pending["playerState"] == "BUFFERING" and pending["currentTime"] == 3
+            wait_for("seek into gap", lambda: "seeking" in channel.received)
+            assert channel.received["seeking"]["time"] == 3
+        finally:
+            cast.unregister_handler(channel)
         mc.stop()
     print("PASS separate fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
 
@@ -220,12 +262,11 @@ def inspect_window(origin):
     for i, track in enumerate(("video", "audio")):
         sequence, lines = mpd[track]
         assert 10 <= sequence <= 12, sequence
-        assert f"{track}-{sequence}.m4s" in lines
         try:
             read(f"{track}-0.m4s")
             raise AssertionError("evicted URL still resolves")
         except HTTPError as error:
             error.close()
             assert error.code == 404
-        assert read(f"{track}-15.m4s") == origin.fragments[f"chunk-stream{i}-00016.m4s"]
+        assert read(lines[1 + 15 - sequence]) == origin.fragments[f"chunk-stream{i}-00016.m4s"]
         assert read(f"{track}.mp4") == origin.fragments[f"init-stream{i}.m4s"]

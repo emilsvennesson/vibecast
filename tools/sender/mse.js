@@ -1,7 +1,7 @@
 const context = cast.framework.CastReceiverContext.getInstance();
 const namespace = "urn:x-cast:test.fragments";
 let source, buffers, video;
-function append(buffer,bytes) {
+function update(buffer,action) {
   return new Promise((resolve,reject) => {
     const trace = [];
     buffer.onupdatestart = () => trace.push(buffer.updating);
@@ -11,14 +11,49 @@ function append(buffer,bytes) {
       if (trace.join() !== "true,false" || buffer.updating) reject(Error("update events"));
       else resolve();
     };
-    buffer.appendBuffer(bytes);
+    action();
     if (!buffer.updating) reject(Error("not updating"));
   });
+}
+function append(buffer,bytes) {
+  return update(buffer,()=>buffer.appendBuffer(bytes));
+}
+function expectError(name,action) {
+  try { action(); } catch(e) { if (e.name === name) return; throw e; }
+  throw Error("missing "+name);
+}
+async function removeMiddle() {
+  const [v,a] = buffers;
+  const before = video.buffered, videoEnd = v.buffered.end(0);
+  for (const [start,end] of [[-1,2],[1,1],[NaN,2],[2,NaN]])
+    expectError("TypeError",()=>v.remove(start,end));
+  const pending = update(v,()=>v.remove(2,4));
+  expectError("InvalidStateError",()=>v.abort());
+  expectError("InvalidStateError",()=>v.remove(0,1));
+  await pending;
+  if (before.length !== 1 || a.buffered.length !== 1 ||
+      video.seekable.end(0) !== before.end(0)) throw Error("range snapshot");
+  for (const r of [v.buffered,video.buffered]) {
+    if (r.length !== 2 || r.start(0) !== 0 || r.end(0) !== 2 ||
+        r.start(1) !== 4 || r.end(1) !== (r === v.buffered ? videoEnd : before.end(0))) throw Error("missing gap");
+  }
 }
 context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if (event.data.remove) {
+      step = "remove";
+      const ended = source.readyState === "ended";
+      if (ended) expectError("TypeError",()=>buffers[0].remove(source.duration+1,Infinity));
+      let reopened = false;
+      source.onsourceopen = ()=>{reopened = true;};
+      await removeMiddle();
+      if (ended !== reopened || source.readyState !== "open") throw Error("sourceopen");
+      video.onseeking = ()=>reply({type:"seeking",time:video.currentTime});
+      reply({type:"removed"});
+      return;
+    }
     if (event.data.refill) {
       const events = [];
       video.onwaiting = () => events.push("waiting");
@@ -57,6 +92,7 @@ context.addCustomMessageListener(namespace,async event=>{
       if (MediaSource.isTypeSupported('video/webm; codecs="vp9"')) throw Error();
       buffers = ['video/mp4; codecs="avc1.42c01e"','audio/mp4; codecs="mp4a.40.2"']
         .map(t=>source.addSourceBuffer(t));
+      if (Number.isNaN(source.duration)) expectError("TypeError",()=>buffers[0].remove(0,1));
       const aborted = [];
       buffers[0].onabort = () => aborted.push("abort");
       buffers[0].onupdateend = () => aborted.push("end");
@@ -73,6 +109,12 @@ context.addCustomMessageListener(namespace,async event=>{
         await append(buffer,bytes.subarray(5));
       }
     }
+    if (event.data.roundtrip) {
+      step = "remove";
+      await removeMiddle();
+      await append(buffers[0],await (await fetch("/"+event.data.tracks[0][2])).arrayBuffer());
+    }
+    if (video.buffered.length !== 1) throw Error("unfilled gap");
     step = "play";
     if (event.data.last) source.endOfStream();
     else if (video.paused) await video.play();

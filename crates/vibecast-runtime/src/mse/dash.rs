@@ -1,5 +1,5 @@
-//! One period, one representation per SourceBuffer. Media time and segment
-//! numbers stay absolute as the retained window slides.
+//! One period, one representation per SourceBuffer. Address fragments by
+//! presentation time so removing a middle segment cannot redirect old URLs.
 use super::{Bytes, State, Track};
 use quick_xml::Writer;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -90,7 +90,7 @@ fn write_track(xml: &mut Writer<Vec<u8>>, kind: &str, track: &Track) -> std::io:
                     .with_attribute(("timescale", scale.as_str()))
                     .with_attribute(("startNumber", track.sequence.to_string().as_str()))
                     .with_attribute(("initialization", format!("{kind}.mp4").as_str()))
-                    .with_attribute(("media", format!("{kind}-$Number$.m4s").as_str()))
+                    .with_attribute(("media", format!("{kind}-$Time$.m4s").as_str()))
                     .write_inner_content(|w| {
                         w.create_element("SegmentTimeline")
                             .write_inner_content(|w| {

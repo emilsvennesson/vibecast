@@ -455,7 +455,7 @@ struct Session {
 }
 
 impl Session {
-    fn buffer(&self) -> Option<vibecast_sdk::MediaBuffer> {
+    fn buffer(&self) -> Option<Vec<vibecast_sdk::MediaBuffer>> {
         self.routes.as_ref()?.proxy.resource_buffer()
     }
 
@@ -1124,7 +1124,12 @@ impl DeviceHub {
             position
         };
         if session.refill.is_some()
-            || buffer.is_some_and(|b| position < b.start || position > b.end)
+            || buffer.as_ref().is_some_and(|ranges| {
+                !ranges
+                    .iter()
+                    .any(|r| r.start <= position && position < r.end)
+                    && ranges.last().is_none_or(|r| position != r.end)
+            })
         {
             let play = resume
                 .or_else(|| session.refill.as_ref().map(|r| r.autoplay))
@@ -1165,7 +1170,9 @@ impl DeviceHub {
             return;
         }
         let start = buffer
-            .map(|b| b.start)
+            .as_ref()
+            .and_then(|b| b.first())
+            .map(|r| r.start)
             .or_else(|| session.coordinator.live_seekable_range.map(|r| r.start));
         let player_position = session.clock.seek(position, start);
         self.transition(session_id, request_id, |coordinator| {
@@ -1383,7 +1390,7 @@ impl DeviceHub {
                 {
                     payload.active_track_ids = Some(session.coordinator.active_track_ids.clone());
                 }
-                let origin = session.buffer().map(|b| b.start);
+                let origin = session.buffer().and_then(|b| b.first().map(|r| r.start));
                 payload.start_time = session.clock.seek(payload.start_time, origin);
                 session.refill.as_mut().unwrap().decoder_start = Some(payload.start_time);
                 self.player
@@ -1946,7 +1953,9 @@ impl DeviceHub {
                     })
                 };
                 let start = buffer
-                    .map(|b| b.start)
+                    .as_ref()
+                    .and_then(|b| b.first())
+                    .map(|r| r.start)
                     .or_else(|| c.live_seekable_range.map(|r| r.start));
                 let offset = session.clock.offset(
                     window_relative,

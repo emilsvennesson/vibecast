@@ -242,7 +242,7 @@ impl Timeline {
 }
 
 impl SessionProxy {
-    pub(crate) fn resource_buffer(&self) -> Option<vibecast_sdk::MediaBuffer> {
+    pub(crate) fn resource_buffer(&self) -> Option<Vec<vibecast_sdk::MediaBuffer>> {
         self.manifest_routes
             .values()
             .find_map(|route| match &route.source {
