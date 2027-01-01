@@ -294,6 +294,11 @@ receiver paths passed both transitions with zero silent frames and
 tracks also played continuously in Chrome. This measures the stream
 feeding the media element, before device output.
 
+In one run alongside Kodi and Rust tests, Chrome preserved both boundaries
+but the meter counted 335,776 of 336,000 frames on the final FLAC track.
+Both isolated reruns passed the full frame count. Whether the shortfall was
+in playback or capture is unresolved. Keep the final-track assertion enabled.
+
 Kodi uses its native music playlist for unclipped buffered audio when the
 playlist is empty. The receiver supplies one upcoming item, then promotes
 the same token on the next AV start. The add-on leaves user-edited
