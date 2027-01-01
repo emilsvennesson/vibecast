@@ -225,7 +225,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cast-discovery"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "axum-server",
@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "cast-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cast-receiver",
  "serde_json",
@@ -253,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "cast-messages"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "cast-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "prost",
@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "cast-receiver"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "cast-discovery",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "cast-security"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "base64",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "cast-transport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "cast-proto",

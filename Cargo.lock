@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "cast-discovery"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "axum-server",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "cast-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cast-receiver",
  "serde_json",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "cast-messages"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "cast-primitives-ffi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cast-discovery",
  "cast-proto",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "cast-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "proptest",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "cast-receiver"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "cast-discovery",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "cast-receiver-ffi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cast-media",
  "cast-receiver",
@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "cast-security"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -596,7 +596,7 @@ dependencies = [
 
 [[package]]
 name = "cast-transport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "cast-proto",
