@@ -607,7 +607,28 @@ def exercise_live(cast, origin, dynamic, cast_port):
     at(120, 120)
     assert not media_request(cast, "GET_STATUS")["status"][0]["supportedMediaCommands"] & 2
     media_request(cast, "SEEK", "INVALID_REQUEST", currentTime=15)
-    print("PASS live edge, explicit zero, expired pause, DVR bounds and live end")
+    media_request(cast, "QUEUE_LOAD", items=[
+        {"media": media, "startTime": 15}, {"media": media}, {"media": media, "startTime": 0},
+    ])
+    at(15, 0)
+    media_request(cast, "QUEUE_UPDATE", jump=1)
+    at(120, 0)
+    media_request(cast, "QUEUE_UPDATE", jump=1)
+    at(0, 0)
+    for override in (False, True):
+        media_request(cast, "QUEUE_LOAD", items=[
+            {"media": dict(media, contentId="intro", streamType="BUFFERED", duration=60)},
+            {"media": media, "preloadTime": 65},
+        ])
+        wait_for("preloaded live item", lambda: media_request(
+            cast, "GET_STATUS")["status"][0].get("preloadedItemId"))
+        if override:
+            media_request(cast, "QUEUE_UPDATE", jump=1, currentTime=0)
+            at(0, 0)
+        else:
+            media_request(cast, "SEEK", currentTime=60)
+            at(120, 0)
+    print("PASS live edge, explicit zero, expired pause, DVR bounds, live end and queue starts")
 
 
 def exercise_vast(cast, origin, player, cast_port, dynamic):

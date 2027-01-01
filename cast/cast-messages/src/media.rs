@@ -85,9 +85,8 @@ pub struct LoadRequest {
     /// Whether playback starts automatically.
     #[serde(default = "default_true")]
     pub autoplay: bool,
-    /// Resume position in seconds.
-    #[serde(default)]
-    pub current_time: f64,
+    /// An omitted position joins live, while explicit zero requests the beginning.
+    pub current_time: Option<f64>,
     /// Top-level custom data (distinct from `media.custom_data`).
     #[serde(default)]
     pub custom_data: Option<Value>,
@@ -198,8 +197,9 @@ pub struct QueueItem {
     pub media: MediaInfo,
     #[serde(default = "default_true")]
     pub autoplay: bool,
-    #[serde(default)]
-    pub start_time: f64,
+    /// Preserve the live edge through queue edits, preload and replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<f64>,
     /// Negative disables preload. Preserve the difference between omitted and explicit zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preload_time: Option<f64>,
@@ -559,7 +559,7 @@ mod tests {
             MediaRequest::Load(load) => {
                 assert_eq!(load.request_id, 8);
                 assert_eq!(load.media.content_id, "egWnL16");
-                assert_eq!(load.current_time, 12.5);
+                assert_eq!(load.current_time, Some(12.5));
                 assert!(load.autoplay);
             }
             _ => panic!("expected LOAD"),

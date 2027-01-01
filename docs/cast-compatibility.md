@@ -425,7 +425,9 @@ language matching, forced captions, persisted preferences, TTML, Kodi style
 support and changes across periods.
 
 - [Live playback](https://developers.google.com/cast/docs/web_receiver/live)
-  distinguishes omitted time (join live) from explicit zero on initial LOAD.
+  distinguishes omitted time (join live) from explicit zero on initial LOAD,
+  queue jumps and automatic advance. A jump overriding the requested start
+  discards the prepared successor and resolves it with the new time.
   `test live` exercises a simulated moving window with two senders, resuming
   at the earliest available point after a pause expires. It checks bounds,
   non-seekable windows, replay after live end, receiver events and absolute
@@ -445,8 +447,8 @@ support and changes across periods.
   Chrome can keep an infinite media duration after the playlist becomes
   static. The player infers completion only for a fully buffered, ended event
   stalled within 200 ms of its end for at least two seconds.
-  Program metadata, absolute origins derived from manifests, and live queue
-  transitions need more work.
+  Program metadata, absolute origins derived from manifests and live-to-live
+  transitions on physical players need more work.
   Google warns that the Live and Ad Breaks APIs are unsupported together.
   Evaluate that combination separately.
 

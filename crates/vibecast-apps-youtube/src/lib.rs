@@ -130,7 +130,7 @@ impl AppSession for YouTubeSession {
             .ok_or_else(|| MediaResolveError::invalid_request("INVALID_YOUTUBE_VIDEO_ID"))?;
         let resolve = self.resolver.resolve(
             &video_id,
-            request.current_time,
+            request.current_time.unwrap_or_default(),
             &self.capabilities,
             preferred_video_codec,
         );
@@ -138,7 +138,7 @@ impl AppSession for YouTubeSession {
         let (media, prepared) = tokio::join!(resolve, prepare);
         let media = media.map_err(map_resolve_error)?;
         self.sponsorblock
-            .activate(prepared, request.current_time)
+            .activate(prepared, request.current_time.unwrap_or_default())
             .await;
         Ok(media)
     }

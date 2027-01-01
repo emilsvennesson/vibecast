@@ -81,7 +81,7 @@ impl Queue {
                 media: load.media.clone(),
                 item_id: 1,
                 autoplay: load.autoplay,
-                start_time: 0.0,
+                start_time: None,
                 preload_time: None,
                 playback_duration: None,
                 active_track_ids: load.active_track_ids.clone(),
@@ -143,8 +143,8 @@ impl Queue {
         request_id: i64,
         time: Option<f64>,
     ) -> Option<LoadRequest> {
-        let current_time = time.unwrap_or(item.start_time);
-        if current_time < 0.0 {
+        let current_time = time.or(item.start_time);
+        if current_time.is_some_and(|t| t < 0.0) {
             return None;
         }
         Some(LoadRequest {
@@ -521,7 +521,7 @@ fn valid(item: &QueueItem) -> bool {
     super::controls::valid_tracks(
         &item.media.tracks,
         item.active_track_ids.as_deref().unwrap_or_default(),
-    ) && item.start_time >= 0.0
+    ) && item.start_time.is_none_or(|t| t >= 0.0)
         && item.playback_duration.is_none_or(|s| s > 0.0)
 }
 
@@ -535,7 +535,7 @@ mod tests {
             "items":[{"media":{"contentId":"first"}},{"media":{"contentId":"second"},"startTime":3.0}]
         })).unwrap();
         let (queue, load) = Queue::from_load(request, false).unwrap();
-        assert_eq!(load.current_time, 8.0);
+        assert_eq!(load.current_time, Some(8.0));
         queue
     }
 
@@ -609,7 +609,7 @@ mod tests {
             .edit(Edit::Update, request(json!({"repeatMode":"REPEAT_SINGLE"})))
             .unwrap();
         let repeated = queue.advance().unwrap();
-        assert_eq!(repeated.current_time, 3.0);
+        assert_eq!(repeated.current_time, Some(3.0));
         assert_eq!(repeated.media.content_id, "second");
         queue
             .edit(Edit::Update, request(json!({"repeatMode":"REPEAT_ALL"})))

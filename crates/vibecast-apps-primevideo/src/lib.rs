@@ -587,7 +587,7 @@ impl AppSession for PrimeSession {
             autoplay: request.autoplay,
             start_at_live_edge: None,
             start_absolute_time: None,
-            start_time: request.current_time,
+            start_time: request.current_time.unwrap_or_default(),
             custom_data: Some(merged_custom_data(&[
                 request.media.custom_data.as_ref(),
                 request.custom_data.as_ref(),
@@ -1753,7 +1753,7 @@ mod tests {
                 ..media("amzn1.dv.gti.example", StreamType::Buffered, None)
             },
             autoplay: true,
-            current_time: 0.0,
+            current_time: Some(0.0),
             custom_data: Some(json!({"deviceId": "cast-device-1"})),
         };
 
@@ -1839,7 +1839,7 @@ mod tests {
                 }),
             ),
             autoplay: true,
-            current_time: 64092211200.0,
+            current_time: Some(64092211200.0),
             custom_data: Some(json!({
                 "deviceId": "cast-device-live",
                 "playbackEnvelope": {"envelope": "live-envelope-v1", "correlationId": "live-corr-1"},
@@ -1914,7 +1914,7 @@ mod tests {
             request_id: 1,
             media: media("amzn1.dv.gti.linear-example", StreamType::Buffered, None),
             autoplay: true,
-            current_time: 0.0,
+            current_time: Some(0.0),
             custom_data: Some(json!({
                 "deviceId": "cast-device-live",
                 "playbackEnvelope": {
@@ -1981,7 +1981,7 @@ mod tests {
             request_id: 1,
             media: media("amzn1.dv.gti.sports", StreamType::Live, None),
             autoplay: true,
-            current_time: 0.0,
+            current_time: Some(0.0),
             custom_data: Some(json!({
                 "deviceId": "cast-device-live",
                 "playbackEnvelope": {"envelope": "sports-envelope-v1"},
@@ -2063,7 +2063,7 @@ mod tests {
             request_id: 1,
             media: media("amzn1.dv.gti.example", StreamType::Buffered, None),
             autoplay: true,
-            current_time: 0.0,
+            current_time: Some(0.0),
             custom_data: None,
         };
 
@@ -2114,7 +2114,7 @@ mod tests {
             request_id: 1,
             media: media("amzn1.dv.gti.example", StreamType::Buffered, None),
             autoplay: true,
-            current_time: 0.0,
+            current_time: Some(0.0),
             custom_data: Some(json!({
                 "playbackEnvelope": {"envelope": "envelope-v1"},
             })),

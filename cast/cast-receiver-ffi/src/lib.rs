@@ -42,9 +42,13 @@ pub struct Config {
 }
 
 fn load_data(load: &LoadRequest) -> Value {
-    json!({"type":"LOAD","requestId":load.request_id,"media":load.media,
-        "currentTime":cast_media::stream_time(&load.media.ads,load.current_time),"autoplay":load.autoplay,"customData":load.custom_data,
-        "activeTrackIds":load.active_track_ids, "playbackRate":load.playback_rate})
+    let mut data = json!({"type":"LOAD","requestId":load.request_id,"media":load.media,
+        "autoplay":load.autoplay,"customData":load.custom_data,
+        "activeTrackIds":load.active_track_ids, "playbackRate":load.playback_rate});
+    if let Some(time) = load.current_time {
+        data["currentTime"] = json!(cast_media::stream_time(&load.media.ads, time));
+    }
+    data
 }
 
 struct Session {
@@ -130,11 +134,9 @@ impl Handler for Host {
                         Command::Load(load) => {
                             if data["type"] != "LOAD" || data["queueData"]["items"].is_array() {
                                 data = load_data(&load);
-                            } else if load.current_time != 0. {
-                                data["currentTime"] = json!(cast_media::stream_time(
-                                    &load.media.ads,
-                                    load.current_time
-                                ));
+                            } else if let Some(time) = load.current_time.filter(|t| *t != 0.) {
+                                data["currentTime"] =
+                                    json!(cast_media::stream_time(&load.media.ads, time));
                             }
                             media.current_media = Some(load.media);
                         }
@@ -345,5 +347,21 @@ impl Receiver {
         if let Some(running) = self.running.lock().unwrap().take() {
             self.runtime.block_on(running.shutdown());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_live_loads_preserve_absent_and_explicit_start() {
+        let mut load: LoadRequest = serde_json::from_value(json!({
+            "requestId":1, "media":{"contentId":"event","streamType":"LIVE"}
+        }))
+        .unwrap();
+        assert!(load_data(&load).get("currentTime").is_none());
+        load.current_time = Some(0.0);
+        assert_eq!(load_data(&load)["currentTime"], 0.0);
     }
 }

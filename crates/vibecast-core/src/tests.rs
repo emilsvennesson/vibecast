@@ -170,7 +170,7 @@ impl AppSession for FakeSession {
         );
         media.title = Some("Fake Title".into());
         media.duration = Some(120.0);
-        media.start_time = request.current_time;
+        media.start_time = request.current_time.unwrap_or_default();
         Ok(media)
     }
 

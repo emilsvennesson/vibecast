@@ -154,8 +154,11 @@ struct Session(worker::Worker);
 fn load_data(r: &LoadRequest, kind: &str) -> Value {
     let mut data = json!({
         "type":kind, "requestId":r.request_id, "media":r.media,
-        "currentTime":r.current_time, "autoplay":r.autoplay, "customData":r.custom_data
+        "autoplay":r.autoplay, "customData":r.custom_data
     });
+    if let Some(time) = r.current_time {
+        data["currentTime"] = json!(time);
+    }
     if let Some(rate) = r.playback_rate {
         data["playbackRate"] = json!(rate);
     }
@@ -181,12 +184,9 @@ fn media(
         info["contentId"] = info["contentUrl"].clone();
     }
     value["requestId"] = json!(0);
-    let omitted_start = !value["currentTime"].is_number();
     let load: LoadRequest = serde_json::from_value(value).map_err(|_| invalid())?;
     let mut result = playback(ctx, load, original)?;
-    if result.stream_type == vibecast_sdk::StreamType::Live {
-        result.start_at_live_edge = Some(omitted_start);
-    }
+
     if let Some(hooks) = config.get("network") {
         result.network = Some(vibecast_sdk::NetworkHooks {
             id: hooks["id"].as_u64().ok_or_else(invalid)?,
@@ -248,7 +248,10 @@ fn playback(
         vibecast_sdk::normalize_stream_type(item.stream_type),
     );
     result.content_id = Some(original.map_or(item.content_id, |r| r.media.content_id.clone()));
-    result.start_time = load.current_time;
+    result.start_time = load.current_time.unwrap_or_default();
+    if result.stream_type == vibecast_sdk::StreamType::Live {
+        result.start_at_live_edge = Some(load.current_time.is_none());
+    }
     result.start_absolute_time = item.start_absolute_time;
     result.autoplay = load.autoplay;
     result.duration = item.duration;
@@ -629,12 +632,9 @@ impl AppSession for Session {
                 .get(index)
                 .ok_or_else(|| MediaResolveError::invalid_request("INVALID_PARAMETER"))?;
             let media = item["media"].clone();
-            let has_time = item.get("startTime").is_some()
-                || queue.get("startTime").is_some()
-                || queue.get("currentTime").is_some();
             data["media"] = media;
-            if has_time && data.get("currentTime").is_none() {
-                data["currentTime"] = json!(r.current_time);
+            if let Some(time) = r.current_time {
+                data["currentTime"] = json!(time);
             }
             data["autoplay"] = json!(r.autoplay);
             if let Some(ids) = &r.active_track_ids {

@@ -517,7 +517,7 @@ impl MediaSession {
         self.queue.explicit
             && self.clip_end().is_none()
             && next.autoplay
-            && next.start_time == 0.0
+            && next.start_time.unwrap_or_default() == 0.0
             && next.preload_time.unwrap_or_default() >= 0.0
             && current
                 .media
@@ -556,7 +556,7 @@ impl MediaSession {
     /// Absolute end position for a clipped queue item.
     pub fn clip_end(&self) -> Option<f64> {
         let item = self.queue.active()?;
-        Some(item.start_time + item.playback_duration?)
+        Some(item.start_time.unwrap_or_default() + item.playback_duration?)
     }
 
     fn queue_load(&mut self, request: QueueLoadRequest) -> Option<Action> {
@@ -652,7 +652,7 @@ impl MediaSession {
         let mut change = None;
         let action = match request {
             R::Load(mut load)
-                if load.current_time >= 0.0
+                if load.current_time.is_none_or(|time| time >= 0.0)
                     && load
                         .playback_rate
                         .is_none_or(|rate| rate == 1.0 || self.supports_rate(rate))
@@ -1001,7 +1001,7 @@ mod tests {
         assert!(session.preload_target().is_none());
         session.buffered_until = Some(55.0);
         let key = session.preload_target().unwrap();
-        assert_eq!(session.preload_request().unwrap().current_time, 3.0);
+        assert_eq!(session.preload_request().unwrap().current_time, Some(3.0));
         session.prepared = Some(key);
         assert_eq!(
             session.status_response(0).status[0].preloaded_item_id,

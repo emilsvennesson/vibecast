@@ -95,6 +95,11 @@ shows how to use `MediaSession`. In Python, set `media=True` on the receiver
 and call `event.report("PLAYING", position=0)` when playback starts or
 `event.report("IDLE", reason="ERROR")` if loading fails.
 
+Rust hosts receive `LoadRequest.current_time` and `QueueItem.start_time` as
+`Option<f64>`. For live content, `None` joins live and `Some(0.0)` requests
+the beginning of the available window. For buffered content, use
+`unwrap_or_default()` to start at zero when the sender omits the position.
+
 The media session handles queue queries and mutations. On natural completion,
 a Rust host calls `media.advance()` before reporting terminal idle. If it returns
 a load, play it with the same media session ID. Use `media.generation` to

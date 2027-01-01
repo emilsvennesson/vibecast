@@ -25,7 +25,12 @@ pub async fn handle(media: &mut MediaSession, channel: &Channel, event: Event) {
                     } else {
                         PlayerState::Paused
                     };
-                    (load.request_id, state, load.current_time, None)
+                    (
+                        load.request_id,
+                        state,
+                        load.current_time.unwrap_or_default(),
+                        None,
+                    )
                 }
                 Command::Play(id) => (id, PlayerState::Playing, media.current_time, None),
                 Command::Pause(id) => (id, PlayerState::Paused, media.current_time, None),

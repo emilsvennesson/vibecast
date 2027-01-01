@@ -301,7 +301,7 @@ fn direct_media(ctx: &AppContext, request: &LoadRequest, content_id: &str) -> Pl
         autoplay: request.autoplay,
         start_at_live_edge: None,
         start_absolute_time: None,
-        start_time: request.current_time,
+        start_time: request.current_time.unwrap_or_default(),
         custom_data: Some(Value::Object(custom_data)),
     }
 }
@@ -368,7 +368,7 @@ fn playback_media_from_resolved(
         autoplay: request.autoplay,
         start_at_live_edge: None,
         start_absolute_time: None,
-        start_time: request.current_time,
+        start_time: request.current_time.unwrap_or_default(),
         custom_data: Some(Value::Object(custom_payload)),
     }
 }
@@ -595,7 +595,7 @@ mod tests {
                 is_live_media: None,
             },
             autoplay: true,
-            current_time: 0.0,
+            current_time: Some(0.0),
             custom_data,
         }
     }

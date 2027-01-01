@@ -415,6 +415,7 @@ impl Drop for PlayerPreload {
 }
 
 struct Preload {
+    requested_start: Option<f64>,
     player: Option<Box<PlayerPreload>>,
     key: PreloadKey,
     media: Option<Box<PlaybackMedia>>,
@@ -465,12 +466,14 @@ impl Session {
         if let Some(key) = target {
             if let Some(load) = self.coordinator.preload_request() {
                 self.preload_id += 1;
+                let requested_start = load.current_time;
                 if self
                     .jobs
                     .try_send(AppJob::Prepare(self.preload_id, Box::new(load)))
                     .is_ok()
                 {
                     self.preload = Some(Preload {
+                        requested_start,
                         key,
                         media: None,
                         player: None,
@@ -645,11 +648,9 @@ impl Handler for DeviceHub {
                 }
                 let player = self.prepare_player(&session_id, id, &media);
                 let session = self.sessions.get_mut(&session_id).unwrap();
-                session.preload = Some(Preload {
-                    key,
-                    media: Some(media),
-                    player,
-                });
+                let preload = session.preload.as_mut().unwrap();
+                preload.media = Some(media);
+                preload.player = player;
                 session.coordinator.prepared = Some(key);
                 let status = session.coordinator.status_response(0);
                 self.broadcast(&session_id, ns::MEDIA, &status).await;
@@ -1158,7 +1159,12 @@ impl DeviceHub {
         let prepared = session
             .preload
             .as_mut()
-            .filter(|p| envelope.is_none() && session.coordinator.can_promote(p.key))
+            .filter(|p| {
+                // A jump can override the queued position, including live edge → zero.
+                envelope.is_none()
+                    && p.requested_start == load.current_time
+                    && session.coordinator.can_promote(p.key)
+            })
             .and_then(|p| p.media.take());
         let preload_id = session.preload_id;
         let mut player_preload = None;
@@ -1169,17 +1175,8 @@ impl DeviceHub {
             session.discard_preload();
         }
         session.resolving = Some(tokio::spawn(async move {
-            let explicit_start = envelope.as_ref().is_some_and(|data| {
-                let queue = data.get("queueData").unwrap_or(data);
-                let index = queue["startIndex"].as_u64().unwrap_or_default() as usize;
-                data["currentTime"].is_number()
-                    || queue["startTime"].is_number()
-                    || queue["currentTime"].is_number()
-                    || queue["items"][index]["startTime"].is_number()
-            });
             let mut result = match (envelope, prepared) {
-                (None, Some(mut media)) if app.finish_preload(&ctx, preload_id, true).await => {
-                    media.start_time = load.current_time;
+                (None, Some(media)) if app.finish_preload(&ctx, preload_id, true).await => {
                     Ok(*media)
                 }
                 (Some(data), _) => app.resolve_sender_load(&ctx, &load, data).await,
@@ -1192,7 +1189,7 @@ impl DeviceHub {
                 if media.stream_type == vibecast_sdk::StreamType::Live {
                     media
                         .start_at_live_edge
-                        .get_or_insert(!explicit_start && media.start_time == 0.0);
+                        .get_or_insert(load.current_time.is_none() && media.start_time == 0.0);
                 }
                 if media.ads.is_none() && load.media.ads.vmap_ads_request.is_some() {
                     media.ads = Some(load.media.ads.clone());

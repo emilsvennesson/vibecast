@@ -312,7 +312,7 @@ impl AppSession for ViaplaySession {
             autoplay: request.autoplay,
             start_at_live_edge: None,
             start_absolute_time: None,
-            start_time: request.current_time,
+            start_time: request.current_time.unwrap_or_default(),
             custom_data: Some(Value::Object(custom_data)),
         })
     }
@@ -940,7 +940,7 @@ mod tests {
                 is_live_media: None,
             },
             autoplay: true,
-            current_time: 12.5,
+            current_time: Some(12.5),
             custom_data,
         }
     }
