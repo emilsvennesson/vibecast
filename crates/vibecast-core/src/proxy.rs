@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use cast_messages::LiveSeekableRange;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use vibecast_player_api::headers::{filter_upstream_response_headers, HOP_BY_HOP_REQUEST_HEADERS};
 use vibecast_player_api::{
@@ -109,13 +110,51 @@ impl ManifestRoute {
 pub(crate) struct SessionProxy {
     pub network: Option<vibecast_sdk::NetworkHooks>,
     pub relay: Relay,
+    event: Mutex<Option<LiveSeekableRange>>,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
     license_routes: HashMap<RouteId, LicenseRoute>,
     pub manifest_routes: HashMap<RouteId, ManifestRoute>,
 }
 
+// An EVENT playlist retains the entire presentation. A sliding playlist
+// cannot be placed on the player's timeline from its current EXTINFs alone.
+fn event_range(body: &[u8]) -> Option<LiveSeekableRange> {
+    let mut lines = std::str::from_utf8(body).ok()?.lines();
+    if lines.next()? != "#EXTM3U" {
+        return None;
+    }
+    let mut event = false;
+    let mut end = 0.0;
+    let mut done = false;
+    let mut pending = None;
+    for line in lines {
+        if line == "#EXT-X-PLAYLIST-TYPE:EVENT" {
+            event = true;
+        } else if line == "#EXT-X-ENDLIST" {
+            done = true;
+        } else if let Some(value) = line.strip_prefix("#EXTINF:") {
+            let duration = value.split(',').next()?.parse::<f64>().ok()?;
+            if !duration.is_finite() || duration <= 0.0 || pending.replace(duration).is_some() {
+                return None;
+            }
+        } else if !line.is_empty() && !line.starts_with('#') {
+            end += pending.take()?;
+        }
+    }
+    (event && pending.is_none() && end > 0.0 && end.is_finite()).then_some(LiveSeekableRange {
+        start: 0.0,
+        end,
+        is_moving_window: false,
+        is_live_done: done,
+    })
+}
+
 impl SessionProxy {
+    pub(crate) fn event_range(&self) -> Option<LiveSeekableRange> {
+        *self.event.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn new(
         app: Arc<dyn AppSession>,
         ctx: AppContext,
@@ -125,6 +164,7 @@ impl SessionProxy {
         Self {
             network: None,
             relay: Relay::default(),
+            event: Mutex::default(),
             app,
             ctx,
             license_routes,
@@ -239,8 +279,21 @@ impl ManifestHandler for SessionProxy {
         } else {
             format!("{}{suffix}", request.route_id)
         };
-        let process =
-            |body| route.tokenize(body, &route_file, request.relay.then_some(&self.relay));
+        let process = |body: Vec<u8>| {
+            // Only a single media playlist has an unambiguous active timeline.
+            if route.kind == ManifestKind::Hls
+                && self.manifest_routes.len() == 1
+                && request.child.is_none()
+            {
+                if let Some(range) = event_range(&body) {
+                    let mut current = self.event.lock().unwrap_or_else(PoisonError::into_inner);
+                    if current.is_none_or(|old| !old.is_live_done && old.end <= range.end) {
+                        *current = Some(range);
+                    }
+                }
+            }
+            route.tokenize(body, &route_file, request.relay.then_some(&self.relay))
+        };
 
         let child_url = match request.child {
             Some(index) => {
@@ -689,6 +742,24 @@ pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_complete_event_playlists_have_a_known_origin() {
+        let header = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n";
+        let segments = "#EXTINF:1.25,Title\na.ts\n#EXTINF:2,\nb.ts\n";
+        let parse = |text: String| super::event_range(text.as_bytes());
+        let range = parse(format!("{header}{segments}")).unwrap();
+        assert_eq!(range.end, 3.25);
+        assert!(!range.is_live_done);
+        assert!(
+            parse(format!("{header}{segments}#EXT-X-ENDLIST"))
+                .unwrap()
+                .is_live_done
+        );
+        assert!(parse(format!("#EXTM3U\n{segments}")).is_none());
+        assert!(parse(format!("{header}{segments}#EXTINF:3,")).is_none());
+        assert!(parse(format!("{header}#EXTINF:NaN,\na.ts")).is_none());
+    }
+
     use super::*;
     use std::path::PathBuf;
     use vibecast_player_api::ManifestHandler;

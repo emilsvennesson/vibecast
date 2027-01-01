@@ -430,8 +430,20 @@ support and changes across periods.
   at the earliest available point after a pause expires. It checks bounds,
   non-seekable windows, replay after live end, receiver events and absolute
   conversions using a supplied Unix start time. Raw and media ranges coincide
-  for streams without offsets. Program metadata, absolute origins derived
-  from manifests, and live queue transitions need more work.
+  for streams without offsets.
+  The Chrome and Kodi variants use a 36-second local HLS EVENT playlist.
+  They check that the default start is in the latter part of the stream
+  (players choose their own live delay), explicit zero plays near the start,
+  and a paused player can resume and finish after ENDLIST. When the player
+  supplies no range, the proxy can infer one for a single HLS EVENT playlist
+  from complete segments. This excludes sliding windows and variant playlists.
+  Kodi position reports near EOF vary, so these checks require the final
+  segment request and FINISHED but do not assert frame-accurate playback.
+  Chrome can keep an infinite media duration after the playlist becomes
+  static. The player infers completion only for a fully buffered, ended event
+  stalled within 200 ms of its end for at least two seconds.
+  Program metadata, absolute origins derived from manifests, and live queue
+  transitions need more work.
   Google warns that the Live and Ad Breaks APIs are unsupported together.
   Evaluate that combination separately.
 

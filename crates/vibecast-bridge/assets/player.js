@@ -333,7 +333,9 @@
       } else if (live) {
         // An event playlist can become static before playback reaches its end.
         live.isLiveDone = true;
-        if (duration !== null && duration >= live.end) live.end = duration;
+        const end = app.player.seekRange().end;
+        if (Number.isFinite(end) && end >= live.start) live.end = end;
+        else if (duration !== null && duration >= live.start) live.end = duration;
       }
     }
     const key = [sessionId, playerState, idleReason || "none", roundedTime, roundedDuration,
@@ -361,6 +363,26 @@
 
   function sendCurrentState(force = false) {
     if (app.activeSessionId === null || !app.activeLoad?.ready) return;
+
+    // After ENDLIST, Chrome can retain an infinite MSE duration and stall
+    // a few frames from the end. Require a fully buffered tail and sustained
+    // starvation before treating that as EOF.
+    const load = app.activeLoad;
+    const buffered = videoEl.buffered;
+    const time = videoEl.currentTime;
+    if (load.live?.isLiveDone && !videoEl.paused && !videoEl.seeking &&
+        videoEl.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
+        videoEl.duration === Infinity && Math.abs(load.live.end - time) < 0.2 &&
+        buffered.length && buffered.start(buffered.length - 1) <= time &&
+        Math.abs(buffered.end(buffered.length - 1) - load.live.end) < 0.01) {
+      if (load.tail?.time !== time) load.tail = {time, since: performance.now()};
+      if (performance.now() - load.tail.since >= 2000) {
+        load.ready = false;
+        videoEl.pause();
+        sendStateReport(app.activeSessionId, "IDLE", "FINISHED", true);
+        return;
+      }
+    } else load.tail = null;
 
     if (videoEl.ended) {
       sendStateReport(app.activeSessionId, "IDLE", "FINISHED", force);

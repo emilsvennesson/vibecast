@@ -165,6 +165,17 @@ class Origin(BaseHTTPRequestHandler):
             self.server.captions.set()
             mime = "text/vtt"
             body = b"WEBVTT\n\n00:00:00.000 --> 00:00:50.000\nSender caption\n"
+        elif self.path == "/event.m3u8":
+            mime = "application/vnd.apple.mpegurl"
+            body = (self.server.event / "event.m3u8").read_bytes()
+            if not self.server.ended:
+                body = body.split(b"#EXT-X-ENDLIST")[0]
+        elif re.fullmatch(r"/event[0-9]+[.]ts", self.path):
+            mime = "video/mp2t"
+            body = (self.server.event / self.path[1:]).read_bytes()
+            if self.path == "/event17.ts":
+                self.server.final_segment.set()
+            self.server.reads.set()
         elif self.path == "/unresolved.mpd":
             self.send_error(404)
             return
@@ -526,6 +537,39 @@ def exercise_live(cast, origin, dynamic, cast_port):
     launch(cast, IDS["default"])
     media = dict(contentId="event", contentUrl=origin.root + origin.media, contentType=origin.mime,
                  streamType="LIVE", startAbsoluteTime=1700000000)
+
+    if origin.media == "/event.m3u8":
+        def status():
+            return media_request(cast, "GET_STATUS")["status"][0]
+
+        def playing(low, high):
+            current = status()
+            return (current["playerState"] == "PLAYING" and origin.reads.is_set()
+                    and low < current["currentTime"] < high)
+
+        media_request(cast, "LOAD", media=media)
+        wait_for("event live edge", lambda: playing(16, 36), 20)
+        origin.reads.clear()
+        media_request(cast, "LOAD", media=media, currentTime=0)
+        wait_for("event DVR start", lambda: playing(0.1, 8), 20)
+        media_request(cast, "SEEK", currentTime=12)
+        wait_for("event seek", lambda: playing(12.5, 16))
+        assert status()["liveSeekableRange"]["isLiveDone"] is False
+        media_request(cast, "PAUSE")
+        wait_for("event pause", lambda: status()["playerState"] == "PAUSED")
+        origin.ended = True
+        wait_for("event completion", lambda: status().get("liveSeekableRange", {}).get("isLiveDone"))
+        final = status()
+        assert final["liveSeekableRange"]["end"] == 36
+        if dynamic:
+            assert final["customData"].count("LIVE_ENDED") == 1
+        assert final["playerState"] == "PAUSED"
+        media_request(cast, "SEEK", currentTime=24, resumeState="PLAYBACK_START")
+        wait_for("replay after event", lambda: playing(24.4, 30))
+        wait_for("final segment", origin.final_segment.is_set)
+        wait_for("replay completion", lambda: status().get("idleReason") == "FINISHED", 18)
+        print("PASS HLS live edge, explicit zero, DVR seek, paused event completion and replay")
+        return
 
     def at(position, start, done=False):
         def matches():
@@ -1755,7 +1799,18 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if cors or (kodi and name in ("controls","tracks")):
+        if name == "live" and (chrome or kodi):
+            origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"
+            origin.ended = False
+            origin.final_segment = threading.Event()
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
+                "-t", "36", "-c:v", "libx264", "-preset", "veryfast", "-g", "48",
+                "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event",
+                str(origin.event / "event.m3u8"),
+            ], check=True)
+        elif cors or (kodi and name in ("controls","tracks")):
             origin.direct, origin.relay = threading.Event(), threading.Event()
             origin.video, origin.audio = threading.Event(), threading.Event()
             origin.audio_reads = set()

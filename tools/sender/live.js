@@ -3,7 +3,7 @@ const player = context.getPlayerManager();
 const changes = [];
 player.addEventListener(cast.framework.events.EventType.ALL, event => {
   if (event instanceof cast.framework.events.LiveStatusEvent) {
-    if (event.liveSeekableRange.end !== 150) throw Error();
+    if (!(event.liveSeekableRange instanceof cast.framework.messages.LiveSeekableRange)) throw Error();
     changes.push(event.type);
   }
 });
