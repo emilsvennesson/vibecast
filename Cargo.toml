@@ -106,9 +106,12 @@ uniffi = "0.32"
 # Android tracing sink (vibecast-ffi, target_os = "android" only)
 tracing-logcat = "0.1"
 
+tempfile = "3"
+qrcode = { version = "0.14", default-features = false }
+rcgen = "0.14"
+
 # Dev / test
 proptest = "1"
-rcgen = "0.14"
 tower = "0.5"
 
 # Keep dev/test builds lean on disk: full debuginfo dominates `target/` size.

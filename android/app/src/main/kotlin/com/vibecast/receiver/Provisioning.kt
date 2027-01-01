@@ -2,19 +2,10 @@ package com.vibecast.receiver
 
 import android.content.Context
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.SocketException
 
-/**
- * Certificate provisioning.
- *
- * The harvested device-auth manifest (`certs.json`) is **never** bundled in the
- * APK — it is provisioned out-of-band into the app's private files dir. During
- * development, push it in with:
- *
- * ```sh
- * adb exec-out run-as com.vibecast.receiver \
- *     tee files/certs.json < ~/.vibecast/certs.json > /dev/null
- * ```
- */
 object Provisioning {
     private const val CERTS_FILE = "certs.json"
 
@@ -23,4 +14,23 @@ object Provisioning {
         val file = File(context.filesDir, CERTS_FILE)
         return if (file.exists() && file.length() > 0) file.absolutePath else null
     }
+
+    /**
+     * This device's site-local IPv4 address, reported to senders as the eureka
+     * `ip_address`. Returns `null` (letting the Rust core fall back to its
+     * routed-interface heuristic) if none can be resolved.
+     */
+    fun localIpAddress(): String? =
+        try {
+            NetworkInterface
+                .getNetworkInterfaces()
+                .asSequence()
+                .filter { it.isUp && !it.isLoopback }
+                .flatMap { it.inetAddresses.asSequence() }
+                .filterIsInstance<Inet4Address>()
+                .firstOrNull { it.isSiteLocalAddress }
+                ?.hostAddress
+        } catch (_: SocketException) {
+            null
+        }
 }

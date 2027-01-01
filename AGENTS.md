@@ -186,7 +186,9 @@ cargo ndk -t arm64-v8a -t x86_64 -P 24 build --release -p vibecast-ffi   # .so p
 cd android && ./gradlew :app:assembleDebug lintDebug ktlintCheck detekt   # app + lint gate
 ```
 
-See `android/README.md` for cert provisioning and on-device validation over adb.
+See `README.md` for browser provisioning and `docs/android.md` for Android builds.
+The CLI and Android share the temporary certificate listener in `vibecast-platform::setup`.
+Keep it separate from the player bridge and never log setup codes or file contents.
 
 ## CI/CD
 

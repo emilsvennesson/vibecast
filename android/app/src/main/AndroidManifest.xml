@@ -12,12 +12,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Always-on: start the receiver service at boot and after app updates. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!--
-      When targeting API 37+ (Android 17), add and request at runtime:
-      <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
-      Not required at targetSdk 34.
-    -->
-
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
     <!-- Run on Android TV and on phones/emulators (leanback + touch optional). -->
     <uses-feature
@@ -51,6 +46,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity android:name=".SetupActivity" android:exported="false" />
 
         <service
             android:name=".CastReceiverService"

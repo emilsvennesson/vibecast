@@ -35,6 +35,13 @@ impl CertResolver {
         }))
     }
 
+    /// Check the TLS key pair before accepting a new certificate manifest.
+    pub fn validate_key_pair(bundle: &CertificateBundle) -> Result<(), SecurityError> {
+        certified_key(bundle)?
+            .keys_match()
+            .map_err(|e| SecurityError::Tls(e.to_string()))
+    }
+
     /// Atomically replace the served certificate (used on rotation).
     pub fn update(&self, bundle: &CertificateBundle) -> Result<(), SecurityError> {
         self.current.store(Arc::new(certified_key(bundle)?));

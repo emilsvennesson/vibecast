@@ -12,4 +12,14 @@
         <item quantity="other">Cast receiver is running · %1$d players</item>
     </plurals>
     <string name="notification_error">Cast receiver error; retrying</string>
+    <string name="setup_title">Certificate setup</string>
+    <string name="setup_needed">Install certs.json from your phone or computer to start casting.</string>
+    <string name="setup_help">Scan the QR code or open this address on a computer on the same network.</string>
+    <string name="setup_code">Setup code   %1$s</string>
+    <string name="setup_verify">Before uploading, check that the SHA-256 fingerprint in your browser matches this one.</string>
+    <string name="setup_timeout">Keep this screen open. The code expires in 5 minutes. Installing certificates restarts vibecast.</string>
+    <string name="setup_closed">Setup closed. Open Certificate setup to try again.</string>
+    <string name="setup_error">Could not open setup. Check your TV’s network connection and try again.</string>
+    <string name="setup_done">Certificates installed</string>
+    <string name="setup_permission">Allow local network access in Settings → Apps → vibecast → Permissions, then reopen vibecast.</string>
 </resources>

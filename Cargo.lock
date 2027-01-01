@@ -2125,6 +2125,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3543,6 +3549,7 @@ dependencies = [
 name = "vibecast-ffi"
 version = "0.2.2"
 dependencies = [
+ "qrcode",
  "serde_json",
  "thiserror",
  "tokio",
@@ -3558,15 +3565,21 @@ name = "vibecast-platform"
 version = "0.2.2"
 dependencies = [
  "async-trait",
+ "axum",
+ "axum-server",
  "cast-discovery",
  "cast-messages",
  "cast-receiver",
  "cast-security",
  "cast-transport",
+ "hex",
+ "rcgen",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",

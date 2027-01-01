@@ -43,3 +43,9 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+axum.workspace = true
+axum-server.workspace = true
+tempfile.workspace = true
+sha2.workspace = true
+hex.workspace = true
+rcgen.workspace = true

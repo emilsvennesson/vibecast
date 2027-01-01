@@ -10,7 +10,7 @@ back to the sender through vibecast.
 You need Kodi 21.3 or later and a vibecast receiver running on the same
 device or another machine on your network. Follow the setup guide for
 [Linux or macOS](../../README.md#linux-and-macos) or
-[Android TV](../../android/README.md).
+[Android TV](../../README.md#android-tv).
 
 1. From the repository root, package the add-on.
 

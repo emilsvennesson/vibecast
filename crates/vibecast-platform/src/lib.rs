@@ -19,6 +19,7 @@
 
 mod config;
 mod manager;
+pub mod setup;
 
 use std::collections::BTreeMap;
 use std::io::Write;

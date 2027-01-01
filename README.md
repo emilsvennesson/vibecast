@@ -53,7 +53,16 @@ brew install emilsvennesson/vibecast/vibecast
 vibecast
 ```
 
-With Docker, use host networking for mDNS discovery and mount the directory
+If you start `vibecast` in a terminal without certificates, it shows a
+setup link and an eight-digit code. Open the link on the same computer,
+enter the code and select `certs.json`. The receiver starts automatically.
+To replace certificates, stop the receiver and run `vibecast --setup`.
+
+To run from source, use `cargo run -p vibecast-cli --release`.
+
+### Docker
+
+Use host networking for mDNS discovery and mount the directory
 containing `certs.json`.
 
 ```sh
@@ -62,13 +71,23 @@ docker run --rm --network host \
   ghcr.io/emilsvennesson/vibecast:latest --data-dir /data
 ```
 
-To run from source, use `cargo run -p vibecast-cli --release`.
-
 ### Android TV
 
-[Install the APK and provision certificates](android/README.md#install-and-provision-certificates).
-The receiver runs as a foreground service alongside Android TV's built-in
-Cast receiver. It still needs a connected player for playback.
+1. Install the APK from [Releases](https://github.com/emilsvennesson/vibecast/releases/latest)
+   on Android TV 8.0 or later (ARM64 or x86_64).
+2. Open vibecast, allow local network access if prompted and select
+   **Certificate setup**. Leave this screen open.
+3. On the same network, scan the QR code with your phone or open the
+   displayed HTTPS address on a computer. The TV uses a temporary
+   self-signed certificate. Check its SHA-256 fingerprint against the TV
+   before proceeding. If your phone cannot show it, use a desktop browser.
+4. Enter the code shown on the TV if it was not filled in, choose
+   `certs.json` and select **Install certificates**.
+
+The receiver starts automatically and runs alongside Android TV's built-in
+Cast receiver. To play video on the TV itself, install the
+[Kodi add-on](kodi/service.vibecast/README.md) on the TV and keep its default
+connection settings.
 
 ## Connect a player
 
@@ -104,8 +123,12 @@ Command-line flags override the config file: `--data-dir`, `--certs`,
 ## Certificates
 
 Cast senders verify the receiver's identity using a certificate chain rooted
-in Google's Cast CA and a signed authentication response. Save your device
-credentials in `~/.vibecast/certs.json`, or specify another path with `--certs`.
+in Google's Cast CA and a signed authentication response. On Linux and macOS
+you can skip browser setup by placing the file at `~/.vibecast/certs.json`
+or passing its path with `--certs`.
+
+<details>
+<summary>certs.json format</summary>
 
 ```jsonc
 {
@@ -123,13 +146,18 @@ credentials in `~/.vibecast/certs.json`, or specify another path with `--certs`.
 }
 ```
 
+</details>
+
 Each peer certificate is only valid for a limited time. You can list several
 entries under `certs`, and vibecast uses whichever one is currently valid,
 switching automatically when it expires. When no entry is valid, senders will
 reject the device.
 
-On Android, copy the same file into the app's private storage with adb. See
-[`android/README.md`](android/README.md#install-and-provision-certificates).
+Browser setup accepts one file up to 2 MB. It closes after five minutes,
+five incorrect codes, or a successful upload. Leaving the TV setup screen
+or pressing Ctrl+C in the terminal also closes it. A rejected file leaves
+your existing certificates in place. Do not share `certs.json`. It contains
+private keys.
 
 ## Cast receiver API
 

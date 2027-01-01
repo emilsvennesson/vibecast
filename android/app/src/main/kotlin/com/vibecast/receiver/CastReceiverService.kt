@@ -24,9 +24,6 @@ import uniffi.vibecast_ffi.ReceiverHandle
 import uniffi.vibecast_ffi.ReceiverObserver
 import uniffi.vibecast_ffi.ServerConfig
 import uniffi.vibecast_ffi.TxtEntry
-import java.net.Inet4Address
-import java.net.NetworkInterface
-import java.net.SocketException
 import java.util.concurrent.Executors
 
 /**
@@ -34,7 +31,7 @@ import java.util.concurrent.Executors
  *
  * Always-on by design: the service is started at boot, after app updates
  * ([BootReceiver]), and whenever the app is opened, and it restarts itself
- * with backoff if startup fails (e.g. certificates are not provisioned yet).
+ * with backoff if startup fails (e.g. the player port is busy).
  * "Off" is force-stopping the app or uninstalling it.
  *
  * It owns the blocking [ReceiverHandle] lifecycle (driven off the main thread),
@@ -58,10 +55,7 @@ class CastReceiverService :
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var nsdManager: NsdManager
 
-    // Written on the worker thread (startReceiver) and read on the main thread
-    // (onDestroy); @Volatile gives the cross-thread visibility that would
-    // otherwise be missing, so onDestroy never misses a started handle.
-    @Volatile
+    // Owned by the serial worker, including teardown and certificate changes.
     private var handle: ReceiverHandle? = null
 
     @Volatile
@@ -117,7 +111,14 @@ class CastReceiverService :
         // live notification to "starting"); a fresh process defaults to that.
         startForegroundNotification(notificationText(ReceiverState.current))
         acquireWifiLock()
-        worker.execute { startReceiver() }
+        worker.execute {
+            if (intent?.action == RELOAD_CERTS) {
+                cancelRetry()
+                connectionHint = ""
+                stopReceiver()
+            }
+            startReceiver()
+        }
         return START_STICKY
     }
 
@@ -128,15 +129,11 @@ class CastReceiverService :
         }
         val certs = Provisioning.certsPath(this)
         if (certs == null) {
-            scheduleRetry(
-                CERT_RETRY_MS,
-                ReceiverLifecycle.ERROR,
-                "certs.json not provisioned; push it via adb (see README)",
-            )
+            stopSelf()
             return
         }
         val settings = Settings(this)
-        val lanIp = localIpAddress()
+        val lanIp = Provisioning.localIpAddress()
         val config =
             ServerConfig(
                 dataDir = filesDir.absolutePath,
@@ -355,28 +352,6 @@ class CastReceiverService :
         }
     }
 
-    // --- Networking ---
-
-    /**
-     * This device's site-local IPv4 address, reported to senders as the eureka
-     * `ip_address`. Returns `null` (letting the Rust core fall back to its
-     * routed-interface heuristic) if none can be resolved.
-     */
-    private fun localIpAddress(): String? =
-        try {
-            NetworkInterface
-                .getNetworkInterfaces()
-                .asSequence()
-                .filter { it.isUp && !it.isLoopback }
-                .flatMap { it.inetAddresses.asSequence() }
-                .filterIsInstance<Inet4Address>()
-                .firstOrNull { it.isSiteLocalAddress }
-                ?.hostAddress
-        } catch (error: SocketException) {
-            Log.w(TAG, "failed to resolve local IP; using core heuristic", error)
-            null
-        }
-
     // --- Wi-Fi lock ---
 
     @Suppress("DEPRECATION") // WIFI_MODE_FULL_HIGH_PERF is the documented choice for LAN servers.
@@ -434,6 +409,19 @@ class CastReceiverService :
             0
         }
 
+    private fun stopReceiver() {
+        val stopping = handle ?: return
+        handle = null
+        try {
+            stopping.stop()
+        } catch (error: Exception) {
+            Log.e(TAG, "receiver stop failed", error)
+        } finally {
+            stopping.setLogSink(null)
+            stopping.close()
+        }
+    }
+
     override fun onDestroy() {
         // Stop the worker and any late main-handler posts from touching a
         // torn-down service (new handles, notification updates, retries).
@@ -443,18 +431,10 @@ class CastReceiverService :
         ReceiverState.update(
             ReceiverStatus(ReceiverLifecycle.STOPPED, players = emptyList()),
         )
-        val stopping = handle
-        handle = null
         val lock = wifiLock
         wifiLock = null
         worker.execute {
-            try {
-                stopping?.stop()
-            } catch (error: Exception) {
-                Log.e(TAG, "receiver stop failed", error)
-            }
-            stopping?.setLogSink(null)
-            stopping?.close()
+            stopReceiver()
             // Release the Wi-Fi lock only after shutdown completes, so the radio
             // stays up for the receiver's cooperative teardown (clean TCP close,
             // app on_stop / DRM-release traffic). The stop task is the last word
@@ -477,14 +457,19 @@ class CastReceiverService :
         private const val NOTIFICATION_ID = 1
         private const val SERVICE_TYPE = "_googlecast._tcp"
 
-        // Waiting for certificates pushed via adb: poll slowly.
-        private const val CERT_RETRY_MS = 30_000L
+        private const val RELOAD_CERTS = "com.vibecast.receiver.RELOAD_CERTS"
 
         // Other start failures (e.g. port in use): 5s, 10s, 20s, 40s, then 60s.
         private const val RETRY_BASE_MS = 5_000L
         private const val RETRY_MAX_MS = 60_000L
 
+        fun reloadCertificates(context: Context) {
+            context.startForegroundService(Intent(context, CastReceiverService::class.java).setAction(RELOAD_CERTS))
+        }
+
         fun start(context: Context) {
+            // First use is a setup prompt, not a repeatedly failing service.
+            if (Provisioning.certsPath(context) == null) return
             context.startForegroundService(Intent(context, CastReceiverService::class.java))
         }
     }

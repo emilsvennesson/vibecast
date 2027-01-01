@@ -1,20 +1,30 @@
 package com.vibecast.receiver
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 
-/**
- * Receiver dashboard: where players connect, and the [ReceiverLog] tail. No
- * controls — the receiver is always-on: opening the app ensures it is
- * running, "off" is force-stopping the app or uninstalling it.
- */
 class MainActivity : AppCompatActivity() {
     private lateinit var connectionView: TextView
     private lateinit var logScroll: ScrollView
     private lateinit var logView: TextView
+
+    private val requestLan =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) CastReceiverService.start(this)
+            renderConnection()
+        }
+
+    private fun needsLanAccess(): Boolean =
+        Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -23,8 +33,19 @@ class MainActivity : AppCompatActivity() {
         logScroll = findViewById(R.id.log_scroll)
         logView = findViewById(R.id.log)
 
-        // Always-on: ensure the receiver service is running.
-        CastReceiverService.start(this)
+        findViewById<View>(R.id.setup).setOnClickListener {
+            if (Build.VERSION.SDK_INT >= 37 && needsLanAccess()) {
+                requestLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            } else {
+                startActivity(Intent(this, SetupActivity::class.java))
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= 37 && needsLanAccess()) {
+            if (savedInstanceState == null) requestLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else {
+            CastReceiverService.start(this)
+        }
     }
 
     override fun onStart() {
@@ -42,11 +63,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderConnection() {
+        if (needsLanAccess()) {
+            connectionView.setText(R.string.setup_permission)
+            return
+        }
         connectionView.text =
             ReceiverState.current.connectionHint
                 .takeIf { it.isNotEmpty() }
                 ?.let { getString(R.string.connection_format, it) }
-                .orEmpty()
+                ?: getString(
+                    if (Provisioning.certsPath(this) == null) R.string.setup_needed else R.string.notification_starting,
+                )
     }
 
     private fun renderLog() {
@@ -54,7 +81,7 @@ class MainActivity : AppCompatActivity() {
         val follow = !logScroll.canScrollVertically(1)
         logView.text = ReceiverLog.snapshot()
         if (follow) {
-            logScroll.post { logScroll.fullScroll(View.FOCUS_DOWN) }
+            logScroll.post { logScroll.scrollTo(0, logView.height) }
         }
     }
 }
