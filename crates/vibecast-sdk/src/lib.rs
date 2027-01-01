@@ -224,6 +224,14 @@ pub trait AppSession: Send + Sync {
         request: &LoadRequest,
     ) -> Result<PlaybackMedia, MediaResolveError>;
 
+    /// Associate creative information with generated VAST clip IDs.
+    async fn vast_creatives(&self, _ctx: &AppContext, _data: Value) {}
+
+    /// Return the tracking URLs the host should send for this event.
+    async fn vast_tracking(&self, _ctx: &AppContext, urls: Vec<String>) -> Vec<String> {
+        urls
+    }
+
     /// Resolve the client-stitched clips for one break, in playback order.
     /// These playback URLs are private to the receiver and player.
     async fn resolve_break_clips(

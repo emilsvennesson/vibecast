@@ -222,6 +222,8 @@ struct MediaResolved {
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
     ResolveBreak(stitched::Resolution),
+    Tracking(Vec<String>),
+    Creatives(Value),
     Prepare(u64, Box<LoadRequest>),
     CancelPreload(u64),
     NextPage(QueueBoundary),
@@ -297,6 +299,13 @@ async fn run_app_session(
                         });
                         let _ = channel.reply(&sender, ns::MEDIA, &error).await;
                     }
+                }
+            }
+            AppJob::Creatives(data) => app.vast_creatives(&ctx, data).await,
+            AppJob::Tracking(urls) => {
+                let urls = app.vast_tracking(&ctx, urls).await;
+                if !urls.is_empty() {
+                    tokio::spawn(vast::send(urls));
                 }
             }
             AppJob::ResolveBreak(mut resolution) => {
@@ -926,7 +935,10 @@ impl DeviceHub {
             }
             Command::Play(r) => self.play(id, r).await,
             Command::Pause(r) => self.pause(id, r).await,
-            Command::SkipAd(r) => self.next_clip(id, r).await,
+            Command::SkipAd(r) => {
+                session.track_skip();
+                self.next_clip(id, r).await
+            }
             Command::Seek(r, time, resume) => {
                 let autoplay =
                     resume.unwrap_or(session.coordinator.player_state != PlayerState::Paused);

@@ -68,20 +68,43 @@ class Origin(BaseHTTPRequestHandler):
             self.server.waiting_page.set()
             time.sleep(0.5)
             body = b"[110,130]"
+        elif self.path.startswith("/track/"):
+            self.server.beacons.append(self.path)
+            body = b"{}"
         elif self.path == "/schedule.xml":
             mime = "application/xml"
             body = f"""<v:VMAP xmlns:v="http://www.iab.net/videosuite/vmap">
               <v:AdBreak timeOffset="start" breakId="intro" breakType="linear">
                 <v:AdSource><v:AdTagURI><![CDATA[{root}/wrapper.xml]]></v:AdTagURI></v:AdSource>
+              </v:AdBreak>
+              <v:AdBreak timeOffset="00:00:08" breakId="middle" breakType="linear">
+                <v:AdSource><v:VASTAdData><VAST><Ad><InLine><Creatives><Creative><Linear>
+                  <Duration>00:00:02</Duration><MediaFiles>
+                    <MediaFile type="audio/wav">{root}/short-ad.wav</MediaFile>
+                  </MediaFiles>
+                  <TrackingEvents>
+                    <Tracking event="firstQuartile">{root}/track/25</Tracking>
+                    <Tracking event="midpoint">{root}/track/50</Tracking>
+                    <Tracking event="thirdQuartile">{root}/track/75</Tracking>
+                    <Tracking event="complete">{root}/track/end</Tracking>
+                    <Tracking event="skip">{root}/track/unexpected</Tracking>
+                  </TrackingEvents>
+                </Linear></Creative></Creatives></InLine></Ad></VAST></v:VASTAdData></v:AdSource>
               </v:AdBreak></v:VMAP>""".encode()
         elif self.path == "/wrapper.xml":
             mime = "application/xml"
-            body = f"""<VAST><Ad><Wrapper><VASTAdTagURI>{root}/spot.xml</VASTAdTagURI>
+            body = f"""<VAST><Ad><Wrapper><Impression>{root}/track/wrapper</Impression><VASTAdTagURI>{root}/spot.xml</VASTAdTagURI>
                      </Wrapper></Ad></VAST>""".encode()
         elif self.path == "/spot.xml":
             mime = "application/xml"
             body = f"""<VAST version="3.0"><Ad><InLine><AdTitle>Sample</AdTitle>
-              <Creatives><Creative><Linear skipoffset="0%">
+              <Impression>{root}/track/inline</Impression>
+              <Creatives><Creative id="creative1" adId="campaign1"><Linear skipoffset="0%">
+                <TrackingEvents>
+                  <Tracking event="start">{root}/track/start</Tracking>
+                  <Tracking event="skip">{root}/track/skip</Tracking>
+                  <Tracking event="complete">{root}/track/complete</Tracking>
+                </TrackingEvents>
                 <Duration>00:01:00</Duration><MediaFiles>
                   <MediaFile type="audio/wav"><![CDATA[{root}/second.wav]]></MediaFile>
                 </MediaFiles>
@@ -492,10 +515,22 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
         assert clip["title"] == "Sample" and clip["duration"] == 60 and clip["whenSkippable"] == 0
         assert "/wrapper.xml" not in json.dumps(entry) and "/second.wav" not in json.dumps(entry)
         if dynamic:
-            assert entry["customData"]["title"] == "Sample"
+            assert entry["customData"] == {"title": "Sample", "creative": "creative1", "ad": "campaign1"}
+        assert "/track/" not in json.dumps(entry)
         media_request(peer, "SKIP_AD")
         wait_for("programme after VAST", lambda: playing(None))
         assert status(peer)["mediaSessionId"] == entry["mediaSessionId"]
+        expected = ["inline", "start", "skip"] + ([] if dynamic else ["wrapper"])
+        if player:
+            media_request(cast, "SEEK", currentTime=15)
+            wait_for("inline VAST", lambda: playing("GENERATED:1"))
+            assert status(peer)["breakStatus"]["breakId"] == "middle"
+            wait_for("programme after mid-roll", lambda: playing(None) and
+                     15.3 < status(peer)["currentTime"] < 20)
+            expected.extend(["25", "50", "75", "end"])
+        urls = sorted("/track/" + key + ("?ok" if dynamic else "") for key in expected)
+        wait_for("VAST tracking", lambda: len(origin.beacons) >= len(urls))
+        assert sorted(origin.beacons) == urls, origin.beacons
         media_request(cast, "STOP")
     print("PASS VMAP, VAST wrapper, generated clip, skip and resume", player or "simulated")
 
@@ -1579,6 +1614,7 @@ def run(
         )
         if name in ("load","cloud","ads","vast","stitched"):
             origin.page = "/" + name
+        origin.beacons = []
         origin.meter = {}
         origin.gaps = {} if name in ("gap", "gapless") else None
         origin.seconds = 7 if name == "gapless" else 2

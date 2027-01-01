@@ -385,9 +385,19 @@ bitrate. The sender sees generated IDs, titles, durations and skip thresholds.
 The generated media URL stays private. The two-sender `test vast` fixture
 has passed on Chrome and Kodi with both receiver paths.
 
+The host collects impressions and linear start, quartile, skip and completion
+tracking URLs from inline ads and wrappers. Each URL fires at most once per
+registration per playback. Player progress drives these events. Tracking is
+best effort and runs outside the hub. Downloaded receivers can inspect
+creative IDs with `getCreativeInfoByClipId` and rewrite or suppress requests
+with an asynchronous `setVastTrackingInterceptor`. The fixture checks local
+HTTP requests for a skipped pre-roll and, on real players, a naturally
+completed mid-roll. It also checks that tracking URLs stay out of status.
+
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
-- Implement tracking, creative information and detailed error events.
+- Implement detailed error events, VAST error reporting, tracking macros,
+  offset-based progress events and pause/resume tracking.
 - Handle mixed wrapper pods, fallback creatives, recurring VMAP breaks,
   percentages with initially unknown duration and codec-aware selection.
 

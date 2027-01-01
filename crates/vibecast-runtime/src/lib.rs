@@ -455,6 +455,20 @@ impl AppSession for Session {
             .ok_or_else(network::invalid)
     }
 
+    async fn vast_creatives(&self, ctx: &AppContext, data: Value) {
+        let _ = self
+            .dispatch(ctx, json!({"type":"vastCreatives","data":data}))
+            .await;
+    }
+
+    async fn vast_tracking(&self, ctx: &AppContext, urls: Vec<String>) -> Vec<String> {
+        self.dispatch(ctx, json!({"type":"vastTracking","urls":urls}))
+            .await
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
     async fn resolve_break_clips(
         &self,
         ctx: &AppContext,

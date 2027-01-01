@@ -2,6 +2,26 @@
 // unmodified status so repeated sender polls never replay a transition.
 globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
   class VastAdsRequest {}
+  class CreativeInformation {}
+  const creatives = new Map();
+  let trackingInterceptor;
+  function setCreatives(data) {
+    for (const [id, info] of Object.entries(data))
+      creatives.set(id,Object.assign(new CreativeInformation(),info));
+  }
+  async function tracking(urls) {
+    if (!trackingInterceptor) return urls;
+    const out = [];
+    for (const url of urls) {
+      try {
+        const result = await trackingInterceptor(url);
+        if (typeof result === "string" && result) out.push(result);
+      } catch {
+        // An unsuccessful callback suppresses only its own beacon.
+      }
+    }
+    return out;
+  }
   class Break {
     constructor(id, breakClipIds, position) {
       Object.assign(this,{id,breakClipIds,position,isWatched:false});
@@ -28,6 +48,7 @@ globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
   function reset() {
     active = pending = prepared = undefined;
     resolved.clear();
+    creatives.clear();
     if (playWatched) syncReplay();
   }
   async function prepare(br, clips) {
@@ -67,6 +88,11 @@ globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
     prepared = {br,clips:await prepare(br,clips)};
   }
   class BreakManager {
+    getCreativeInfoByClipId(id) { return creatives.get(id) ?? null; }
+    setVastTrackingInterceptor(callback) {
+      if (callback != null && typeof callback !== "function") throw TypeError("expected tracking interceptor");
+      trackingInterceptor = callback;
+    }
     getPlayWatchedBreak() { return playWatched; }
     setPlayWatchedBreak(value) {
       playWatched = Boolean(value);
@@ -190,5 +216,5 @@ globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
       await fire("BREAK_CLIP_STARTED",active);
     }
   }
-  return {BreakManager,BreakSeekData,BreakClipLoadInterceptorContext,resolve,reset,manager,status,request,select,messages:{Break,BreakClip,BreakStatus,VastAdsRequest}};
+  return {CreativeInformation,setCreatives,tracking,BreakManager,BreakSeekData,BreakClipLoadInterceptorContext,resolve,reset,manager,status,request,select,messages:{Break,BreakClip,BreakStatus,VastAdsRequest}};
 };

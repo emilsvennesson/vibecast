@@ -24,7 +24,7 @@ pub(super) struct Resolution {
     generation: i64,
     request: i64,
     groups: Vec<(Value, Vec<Value>)>,
-    generated: Vec<(String, String, Vec<Value>)>,
+    generated: Vec<(String, String, Vec<vast::Ad>)>,
     ids: HashSet<String>,
 }
 
@@ -67,12 +67,12 @@ impl Resolution {
                         let name = format!("GENERATED:{next}");
                         next += 1;
                         if self.ids.insert(name.clone()) {
-                            item["id"] = name.into();
+                            item.clip["id"] = name.into();
                             break;
                         }
                     }
                 }
-                clips.extend(generated.iter().cloned());
+                clips.extend(generated.iter().map(|ad| ad.clip.clone()));
                 self.generated.push((id.into(), key.into(), generated));
             }
         }
@@ -81,6 +81,8 @@ impl Resolution {
 
 pub(super) struct Stitched {
     private: HashMap<String, Value>,
+    tracking: HashMap<String, vast::Tracking>,
+    active_tracking: Option<vast::Tracking>,
     selected: Vec<usize>,
     omitted: Vec<String>,
     main: PlaybackMediaPayload,
@@ -115,6 +117,8 @@ impl Session {
         payload.preload_id = None;
         self.stitched = Some(Stitched {
             private,
+            tracking: HashMap::new(),
+            active_tracking: None,
             main: payload.clone(),
             selected: vec![],
             omitted: vec![],
@@ -122,6 +126,19 @@ impl Session {
             post: false,
             elapsed: 0.,
         });
+    }
+
+    pub(super) fn track_skip(&mut self) {
+        if let Some(t) = self
+            .stitched
+            .as_mut()
+            .and_then(|s| s.active_tracking.as_mut())
+        {
+            let urls = t.take("skip");
+            if !urls.is_empty() {
+                let _ = self.jobs.try_send(AppJob::Tracking(urls));
+            }
+        }
     }
 
     pub(super) fn start_break(
@@ -201,6 +218,7 @@ impl Session {
         let stitched = self.stitched.as_mut()?;
         if !resolution.generated.is_empty() {
             let ads = &mut self.coordinator.current_media.as_mut()?.ads;
+            let mut creatives = serde_json::Map::new();
             for (id, key, generated) in resolution.generated {
                 let Some(keys) = ads
                     .breaks
@@ -213,15 +231,24 @@ impl Session {
                 let Some(index) = keys.iter().position(|k| *k == key) else {
                     continue;
                 };
-                keys.splice(index..=index, generated.iter().map(|c| c["id"].clone()));
-                for mut clip in generated {
+                keys.splice(
+                    index..=index,
+                    generated.iter().map(|ad| ad.clip["id"].clone()),
+                );
+                for ad in generated {
+                    let mut clip = ad.clip;
                     let name = clip["id"].as_str()?.to_owned();
+                    creatives.insert(name.clone(), ad.creative);
+                    stitched.tracking.insert(name.clone(), ad.tracking);
                     // Queue snapshots and status carry only a public identifier.
                     stitched.private.insert(name.clone(), clip.clone());
                     clip["contentId"] = name.into();
                     ads.break_clips.push(clip);
                 }
             }
+            let _ = self
+                .jobs
+                .try_send(AppJob::Creatives(Value::Object(creatives)));
             self.coordinator.sync_queue_metadata();
         }
         for (br, clips) in resolution.groups {
@@ -359,6 +386,7 @@ impl DeviceHub {
         }
         c.generation += 1;
         let generation = c.generation;
+        stitched.active_tracking = None;
         let clip = stitched.clips.pop_front();
         let mut payload = if let Some(mut clip) = clip {
             if let Some(prev) = previous.filter(|p| p.break_id == clip.status.break_id) {
@@ -382,6 +410,7 @@ impl DeviceHub {
                     .and_then(|br| br["position"].as_f64())
                     .unwrap_or(stitched.main.start_time)
             };
+            stitched.active_tracking = stitched.tracking.get(&clip.status.break_clip_id).cloned();
             c.client_break = Some(clip.status);
             self.attach_proxies(id, &route, generation, clip.media).1
         } else if stitched.post {
@@ -455,7 +484,7 @@ impl DeviceHub {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
-        let Some(stitched) = session.stitched.as_ref() else {
+        let Some(stitched) = session.stitched.as_mut() else {
             return;
         };
         let c = &mut session.coordinator;
@@ -468,6 +497,15 @@ impl DeviceHub {
         } else {
             current_time
         };
+        let finished = idle_reason == Some(IdleReason::Finished);
+        if player_state == PlayerState::Playing || finished {
+            if let Some(t) = &mut stitched.active_tracking {
+                let urls = t.progress(elapsed, finished);
+                if !urls.is_empty() {
+                    let _ = session.jobs.try_send(AppJob::Tracking(urls));
+                }
+            }
+        }
         ad.current_break_clip_time = elapsed;
         ad.current_break_time = stitched.elapsed + elapsed;
         if player_state == PlayerState::Idle {

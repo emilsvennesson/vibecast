@@ -655,7 +655,7 @@
                           CLEARKEY: "org.w3.clearkey"},
       NetworkRequestInfo, NetworkResponseInfo,
       CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: queue.QueueBase, QueueManager: queue.QueueManager,
-      LoggerLevel: names, events, breaks:{BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData,
+      LoggerLevel: names, events, breaks:{CreativeInformation:ads.CreativeInformation,BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData,
         BreakClipLoadInterceptorContext:ads.BreakClipLoadInterceptorContext},
       system: {
         Event:SystemEvent, SenderConnectedEvent, SenderDisconnectedEvent, Message,
@@ -741,6 +741,10 @@
       await emit(new events.RequestEvent("REQUEST_LOAD", event.data, event.senderId));
       result = await prepareLoad(event.data, interceptors.get("LOAD"));
       if (result.data?.media) publicId = event.contentId;
+    } else if (event.type === "vastCreatives") {
+      ads.setCreatives(event.data);
+    } else if (event.type === "vastTracking") {
+      result = await ads.tracking(event.urls);
     } else if (event.type === "resolveBreak") {
       result = await ads.resolve(event.br,event.clips);
     } else if (event.type === "queueItems") {

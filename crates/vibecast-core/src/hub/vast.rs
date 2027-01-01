@@ -149,7 +149,108 @@ fn number(n: Node<'_, '_>, key: &str) -> u32 {
         .unwrap_or_default()
 }
 
-fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities) -> Option<Value> {
+pub(super) struct Ad {
+    pub clip: Value,
+    pub creative: Value,
+    pub tracking: Tracking,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Tracking {
+    events: Vec<(String, String)>,
+    duration: f64,
+    started: bool,
+}
+
+impl Tracking {
+    fn collect(&mut self, ad: Node<'_, '_>, linear: Option<Node<'_, '_>>) {
+        let impressions = ad
+            .children()
+            .filter(|n| n.tag_name().name() == "Impression");
+        let tracking = linear
+            .and_then(|n| child(n, "TrackingEvents"))
+            .into_iter()
+            .flat_map(|t| t.children())
+            .filter(|n| n.tag_name().name() == "Tracking");
+        for node in impressions.chain(tracking) {
+            if self.events.len() >= 32 {
+                break;
+            }
+            let Some(url) = node.text().map(str::trim).filter(|s| valid_url(s)) else {
+                continue;
+            };
+            let event = if node.tag_name().name() == "Impression" {
+                "start"
+            } else {
+                let Some(event) = node.attribute("event") else {
+                    continue;
+                };
+                event
+            };
+            if matches!(
+                event,
+                "start" | "firstQuartile" | "midpoint" | "thirdQuartile" | "complete" | "skip"
+            ) {
+                self.events.push((event.into(), url.into()));
+            }
+        }
+    }
+
+    pub(super) fn take(&mut self, event: &str) -> Vec<String> {
+        let mut urls = vec![];
+        self.events.retain_mut(|(name, url)| {
+            if name != event {
+                return true;
+            }
+            urls.push(std::mem::take(url));
+            false
+        });
+        urls
+    }
+
+    pub(super) fn progress(&mut self, elapsed: f64, finished: bool) -> Vec<String> {
+        if finished && !self.started {
+            return vec![];
+        }
+        self.started = true;
+        let mut urls = self.take("start");
+        for (i, key) in ["firstQuartile", "midpoint", "thirdQuartile"]
+            .iter()
+            .enumerate()
+        {
+            if finished || elapsed >= self.duration * (i + 1) as f64 / 4. {
+                urls.extend(self.take(key));
+            }
+        }
+        if finished {
+            urls.extend(self.take("complete"));
+        }
+        urls
+    }
+}
+
+pub(super) async fn send(urls: Vec<String>) {
+    use futures_util::{stream, StreamExt};
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .build()
+    else {
+        return;
+    };
+    stream::iter(urls)
+        .for_each_concurrent(4, |url| {
+            let client = &client;
+            async move {
+                if valid_url(&url) {
+                    let _ = client.get(url).send().await;
+                }
+            }
+        })
+        .await;
+}
+
+fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> Option<Ad> {
     let creatives = child(ad, "Creatives")?;
     let linear = creatives
         .children()
@@ -199,11 +300,40 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities) -> Option<Value> {
     {
         clip["clickThroughUrl"] = link.into();
     }
-    Some(clip)
+    let creative = linear.parent()?;
+    let mut info = json!({});
+    if let Some(id) = creative.attribute("id") {
+        info["creativeId"] = id.into();
+    }
+    if let Some(id) = creative
+        .attribute("adId")
+        .or_else(|| creative.attribute("AdID"))
+    {
+        info["creativeAdId"] = id.into();
+    }
+    let ids: Vec<_> = creative
+        .children()
+        .filter(|n| n.tag_name().name() == "UniversalAdId")
+        .filter_map(|n| {
+            Some(json!({"idRegistry":n.attribute("idRegistry"),"value":n.text()?.trim()}))
+        })
+        .collect();
+    if !ids.is_empty() {
+        info["universalAdIds"] = ids.into();
+    }
+    let mut tracking = wrappers.clone();
+    tracking.duration = duration;
+    tracking.collect(ad, Some(linear));
+    Some(Ad {
+        clip,
+        creative: info,
+        tracking,
+    })
 }
 
 // Limit the entire chain, including nested wrappers and redirects.
-pub(super) async fn resolve(mut request: Value, caps: &PlayerCapabilities) -> Vec<Value> {
+pub(super) async fn resolve(mut request: Value, caps: &PlayerCapabilities) -> Vec<Ad> {
+    let mut wrappers = Tracking::default();
     for _ in 0..=5 {
         let Some(xml) = response(&request).await else {
             break;
@@ -222,19 +352,22 @@ pub(super) async fn resolve(mut request: Value, caps: &PlayerCapabilities) -> Ve
         let mut clips = vec![];
         let mut wrapper = None;
         for ad in ads {
-            if let Some(clip) = child(ad, "InLine").and_then(|n| linear(n, caps)) {
+            if let Some(clip) = child(ad, "InLine").and_then(|n| linear(n, caps, &wrappers)) {
                 clips.push(clip);
                 if ad.attribute("sequence").is_none() {
                     break;
                 }
-            } else if let Some(url) = child(ad, "Wrapper").and_then(|w| text(w, "VASTAdTagURI")) {
-                wrapper.get_or_insert(url);
+            } else if wrapper.is_none() {
+                wrapper = child(ad, "Wrapper").and_then(|w| Some((w, text(w, "VASTAdTagURI")?)));
             }
         }
         if !clips.is_empty() {
             return clips;
         }
-        let Some(url) = wrapper else { break };
+        let Some((w, url)) = wrapper else { break };
+        let linear =
+            child(w, "Creatives").and_then(|c| c.children().find_map(|n| child(n, "Linear")));
+        wrappers.collect(w, linear);
         request = json!({"adTagUrl":url});
     }
     vec![]
@@ -272,14 +405,42 @@ mod tests {
         let mut caps = PlayerCapabilities::default();
         let clips = resolve(request.clone(), &caps).await;
         assert_eq!(clips.len(), 1);
-        assert_eq!(clips[0]["contentId"], "https://example.org/hd");
-        assert_eq!(clips[0]["clickThroughUrl"], "https://example.org/click");
-        assert_eq!(clips[0]["whenSkippable"], 2.625);
+        assert_eq!(clips[0].clip["contentId"], "https://example.org/hd");
+        assert_eq!(
+            clips[0].clip["clickThroughUrl"],
+            "https://example.org/click"
+        );
+        assert_eq!(clips[0].clip["whenSkippable"], 2.625);
         caps.max_resolution = vibecast_sdk::Resolution::new(3840, 2160);
         assert_eq!(
-            resolve(request.clone(), &caps).await[0]["contentId"],
+            resolve(request.clone(), &caps).await[0].clip["contentId"],
             "https://example.org/uhd"
         );
+    }
+
+    #[test]
+    fn tracking_follows_playback_once_even_with_sparse_reports() {
+        let mut t = Tracking {
+            duration: 12.,
+            events: [
+                "start",
+                "firstQuartile",
+                "midpoint",
+                "thirdQuartile",
+                "complete",
+            ]
+            .into_iter()
+            .map(|name| (name.to_owned(), name.to_owned()))
+            .collect(),
+            ..Default::default()
+        };
+        assert!(t.progress(0., true).is_empty());
+        assert_eq!(t.progress(0., false), ["start"]);
+        assert!(t.progress(2., false).is_empty());
+        assert_eq!(t.progress(8., false), ["firstQuartile", "midpoint"]);
+        assert!(t.progress(8., false).is_empty());
+        assert_eq!(t.progress(9., true), ["thirdQuartile", "complete"]);
+        assert!(t.progress(12., true).is_empty());
     }
 
     #[tokio::test]
