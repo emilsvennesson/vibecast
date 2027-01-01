@@ -618,14 +618,22 @@ def exercise_load(cast, origin, cast_port):
         mc = cast.media_controller
         wait_for(
             "intercepted " + item,
-            lambda: mc.status.title == "Received " + item
+            lambda: mc.status.title == "Playing " + item
             and mc.status.player_state == "PLAYING",
             20,
         )
         with connect("127.0.0.1", cast_port) as peer:
             peer.media_controller.block_until_active(timeout=5)
             status = media_request(peer, "GET_STATUS")
-            assert status["status"][0]["media"]["contentId"] == item
+            current = status["status"][0]
+            assert current["media"]["contentId"] == item
+            assert current["media"]["metadata"]["studio"] == "Updated"
+            if item == "second":
+                assert current["items"][0]["media"]["metadata"] == current["media"]["metadata"]
+                queued = media_request(
+                    peer, "QUEUE_GET_ITEMS", "QUEUE_ITEMS", itemIds=[current["currentItemId"]]
+                )
+                assert queued["items"][0]["media"]["metadata"] == current["media"]["metadata"]
             assert "fixture-secret" not in json.dumps(status)
             assert origin.root + origin.media not in json.dumps(status)
     mc.stop()

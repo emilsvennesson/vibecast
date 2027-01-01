@@ -2,7 +2,8 @@
 use async_trait::async_trait;
 use cast_media::{Command, MediaSession as Coordinator};
 use cast_messages::{
-    IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, MediaMetadata, PlayerState, Volume,
+    IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, MediaInfo, MediaMetadata,
+    PlayerState, Volume,
 };
 use cast_receiver::{
     namespace as ns, Application, Channel, DeviceIdentity, Event, Handler, Sender, SessionError,
@@ -70,6 +71,11 @@ impl PlaybackController for HubPlaybackController {
             .await;
     }
 
+    async fn set_media_information(&self, info: MediaInfo, broadcast: bool) {
+        self.send(AppPlaybackCommand::Information(Box::new(info), broadcast))
+            .await;
+    }
+
     async fn play(&self) {
         self.send(AppPlaybackCommand::Play).await;
     }
@@ -117,6 +123,7 @@ struct AppPlaybackEvent {
 enum AppPlaybackCommand {
     Load(PlaybackMedia),
     Metadata(String, MediaMetadata),
+    Information(Box<MediaInfo>, bool),
     Play,
     Pause,
     Seek(f64),
@@ -791,41 +798,57 @@ impl DeviceHub {
                 session.coordinator.begin_app_load();
                 self.start_resolved_media(&session_id, 0, media).await;
             }
-            AppPlaybackCommand::Metadata(content_id, update) => {
+            AppPlaybackCommand::Metadata(..) | AppPlaybackCommand::Information(..) => {
                 let coordinator = &mut session.coordinator;
                 let Some(info) = coordinator.current_media.as_mut() else {
                     return;
                 };
-                if coordinator.player_state == PlayerState::Idle || info.content_id != content_id {
+                if coordinator.player_state == PlayerState::Idle {
                     return;
                 }
-                let current = info.metadata.get_or_insert_with(Default::default);
-                let mut changed = false;
-                for (field, value) in [
-                    (&mut current.title, update.title),
-                    (&mut current.subtitle, update.subtitle),
-                ] {
-                    if value.is_some() && *field != value {
-                        *field = value;
-                        changed = true;
+                let previous = info.metadata.clone();
+                let broadcast = match command {
+                    AppPlaybackCommand::Metadata(id, update) if id == info.content_id => {
+                        let current = info.metadata.get_or_insert_with(Default::default);
+                        current.title = update.title.or(current.title.take());
+                        current.subtitle = update.subtitle.or(current.subtitle.take());
+                        if !update.images.is_empty() {
+                            current.images = update.images;
+                        }
+                        if previous == info.metadata {
+                            return;
+                        }
+                        true
                     }
-                }
-                if !update.images.is_empty() && current.images != update.images {
-                    current.images = update.images;
-                    changed = true;
-                }
-                if !changed {
-                    return;
-                }
-                let command = PlayerCommand::Metadata {
-                    session_id: session_id.clone(),
-                    title: current.title.clone(),
-                    subtitle: current.subtitle.clone(),
-                    images: current.images.clone(),
+                    AppPlaybackCommand::Information(update, broadcast)
+                        if update.content_id == info.content_id =>
+                    {
+                        info.metadata = update.metadata;
+                        info.duration = update.duration.or(info.duration);
+                        info.start_absolute_time =
+                            update.start_absolute_time.or(info.start_absolute_time);
+                        info.custom_data = update.custom_data;
+                        info.entity = update.entity.or(info.entity.take());
+                        broadcast
+                    }
+                    _ => return,
                 };
-                let status = coordinator.status_response(0);
-                self.player.send(command).await;
-                self.broadcast(&session_id, ns::MEDIA, &status).await;
+                if previous != info.metadata {
+                    let current = info.metadata.clone().unwrap_or_default();
+                    self.player
+                        .send(PlayerCommand::Metadata {
+                            session_id: session_id.clone(),
+                            title: current.title,
+                            subtitle: current.subtitle,
+                            images: current.images,
+                        })
+                        .await;
+                    coordinator.sync_queue_metadata();
+                }
+                if broadcast {
+                    let status = coordinator.status_response(0);
+                    self.broadcast(&session_id, ns::MEDIA, &status).await;
+                }
             }
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
@@ -895,6 +918,7 @@ impl DeviceHub {
                 coordinator.resolved();
                 session.playing = true;
                 coordinator.current_media = Some(info.clone());
+                coordinator.sync_queue_metadata();
                 coordinator.current_time = media.start_time;
                 let loading = coordinator.loading_response(request_id, &info);
                 coordinator.player_state = PlayerState::Buffering;

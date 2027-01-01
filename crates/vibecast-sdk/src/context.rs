@@ -45,6 +45,12 @@ pub trait PlaybackController: Send + Sync {
     async fn load(&self, media: PlaybackMedia);
     /// Enrich the active item without restarting playback. Missing fields are preserved.
     async fn update_metadata(&self, _content_id: String, _metadata: crate::MediaMetadata) {}
+    /// Update the public media descriptor without changing the playback source.
+    async fn set_media_information(&self, info: crate::MediaInfo, _broadcast: bool) {
+        if let Some(metadata) = info.metadata {
+            self.update_metadata(info.content_id, metadata).await;
+        }
+    }
     /// Resume playback.
     async fn play(&self);
     /// Pause playback.

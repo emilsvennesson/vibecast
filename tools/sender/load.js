@@ -24,4 +24,12 @@ player.setMediaPlaybackInfoHandler(async (request, config) => {
   return config;
 });
 player.setMediaUrlResolver(request => request.customData.url);
+player.addEventListener("PLAYING", () => {
+  const info = player.getMediaInformation();
+  if (!info || info.contentUrl || info.metadata.title !== "Received " + info.contentId) return;
+  player.setMediaInformation({
+    ...info,
+    metadata: {...info.metadata, title:"Playing " + info.contentId, studio:"Updated"},
+  }, true);
+});
 context.start({playbackConfig:{shakaConfig:{fixture:{used:false}}}});

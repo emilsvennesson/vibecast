@@ -215,7 +215,7 @@ pub struct MediaImage {
 }
 
 /// Metadata for a media item.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaMetadata {
     /// Metadata schema selector (0 = generic, 1 = movie, ...).
@@ -247,6 +247,9 @@ pub struct MediaMetadata {
     /// Associated images.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<MediaImage>,
+    /// Additional public metadata fields, e.g. movie studio and broadcast dates.
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, Value>,
 }
 
 /// Cast media track. The same IDs identify tracks in LOAD, EDIT_TRACKS_INFO and status.

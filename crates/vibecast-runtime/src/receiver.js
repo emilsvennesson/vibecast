@@ -38,7 +38,7 @@
   const emit = async type => {
     for (const listener of listeners.get(type) || []) await listener({...state, type});
   };
-  let config = {}, defaults = {}, playbackInfoHandler, urlResolver;
+  let config = {}, defaults = {}, playbackInfoHandler, urlResolver, publicId;
   // Copy nested Shaka settings per load, retaining functions and native objects.
   function copySettings(value) {
     if (Array.isArray(value)) return value.map(copySettings);
@@ -75,6 +75,12 @@
     removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
     setMessageInterceptor(type, fn) { interceptors.set(type, fn); },
     getMediaInformation: () => media,
+    setMediaInformation(info, broadcast = true) {
+      if (!info || typeof info !== "object") throw TypeError("expected media information");
+      media = info;
+      if (publicId) enqueue({type:"information", broadcast,
+        data:{...info, contentId:publicId, contentUrl:undefined}});
+    },
     getQueueManager: () => null,
     getBreakManager: () => ({}),
     getCurrentTimeSec: () => state.currentTime ?? 0,
@@ -85,6 +91,7 @@
       if (!prepared.data?.media) throw Error("load cancelled");
       if (!prepared.data.media.contentId)
         prepared.data.media.contentId = "receiver-load-" + nextLoad++;
+      publicId = prepared.data.media.contentId;
       enqueue({type: "load", data: prepared});
     },
     play: () => enqueue({type: "play"}),
@@ -391,6 +398,7 @@
       __xhrEvent(input);
     } else if (event.type === "LOAD") {
       result = await prepareLoad(event.data, interceptors.get("LOAD"));
+      if (result.data?.media) publicId = event.contentId;
     } else if (event.type === "message") {
       await messages.get(event.namespace)(event);
     } else if (event.type === "SENDER_CONNECTED" || event.type === "SENDER_DISCONNECTED") {
@@ -404,7 +412,7 @@
       const previous = state.playerState;
       state = event.data;
       reportMedia(previous);
-      if (state.playerState === "IDLE") media = null;
+      if (state.playerState === "IDLE") media = publicId = null;
       if (previous !== state.playerState) await emit(state.playerState);
       await emit("TIME_UPDATE");
       await emit("MEDIA_STATUS");

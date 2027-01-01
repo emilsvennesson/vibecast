@@ -263,6 +263,22 @@ async fn apply(
                 }
             }
             Some("load") => player.load(media(ctx, data.clone(), None, origin)?).await,
+            Some("information") => {
+                if let Ok(mut info) =
+                    serde_json::from_value::<vibecast_sdk::MediaInfo>(data.clone())
+                {
+                    if let Some(metadata) = &mut info.metadata {
+                        metadata.title = display_text(metadata.title.as_deref());
+                        metadata.subtitle = display_text(metadata.subtitle.as_deref());
+                        metadata
+                            .images
+                            .retain(|image| worker::media_url(&image.url).is_some());
+                    }
+                    player
+                        .set_media_information(info, action["broadcast"] == true)
+                        .await;
+                }
+            }
             Some("metadata") => {
                 if let Some(id) = action["contentId"].as_str() {
                     let metadata = MediaMetadata {
@@ -366,7 +382,10 @@ impl AppSession for Session {
             }
         }
         let result = self
-            .dispatch(ctx, json!({"type":"LOAD","data":data}))
+            .dispatch(
+                ctx,
+                json!({"type":"LOAD","data":data,"contentId":r.media.content_id}),
+            )
             .await?;
         media(ctx, result, Some(r), &self.0.origin)
     }

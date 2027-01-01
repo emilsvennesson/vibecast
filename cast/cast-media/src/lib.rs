@@ -274,6 +274,20 @@ impl MediaSession {
             .then(|| json!({"repeatMode":self.queue.repeat, "sequenceNumber":self.queue.sequence}))
     }
 
+    /// Keep paged and inline queue metadata consistent with the active media.
+    pub fn sync_queue_metadata(&mut self) {
+        if let Some(item) = self
+            .queue
+            .items
+            .iter_mut()
+            .find(|i| i.item_id == self.queue.current)
+        {
+            if let Some(info) = &self.current_media {
+                item.media.metadata.clone_from(&info.metadata);
+            }
+        }
+    }
+
     pub fn initial_tracks(&self) -> Option<Vec<i64>> {
         self.queue.active()?.active_track_ids.clone()
     }
