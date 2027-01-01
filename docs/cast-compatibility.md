@@ -277,13 +277,22 @@ verifies early segment access and a single top-level manifest fetch for both
 DASH to DASH and DASH to HLS transitions. Protected streams and players
 without this capability still use ordinary player loads.
 
+The browser schedules clear, progressive audio on a single Web Audio
+clock for eligible autoplay queues. It decodes the current file and one
+successor, then adopts the scheduled source on matching preload ID.
+Seeking or changing speed reschedules the boundary. An edit cancels the
+old successor. The player falls back to streaming when the file size is
+unknown or above 32 MiB, duration exceeds ten minutes, audio has more
+than two channels, or separate tracks are supplied. Duration and channel
+count may only be known after decoding.
+
 The [audio transition probe](../tools/sender/README.md#measure-browser-audio-transitions)
-measured 768 silent frames (16 ms) between PCM WAVs and 1,024 frames
-(21.33 ms) between WAV and FLAC in an initial headless Chrome run at
-48 kHz. Both the direct and downloaded test receivers produced these
-values. A further direct run measured 16 ms and 10.67 ms respectively,
-with all 96,000 signal frames present in each preceding clip. Timing varies
-between runs.
+initially measured 16 ms of silence between PCM WAVs and 21.33 ms
+between WAV and FLAC in headless Chrome. With scheduled playback both
+receiver paths passed both transitions with zero silent frames and
+336,000 signal frames per seven-second track at 48 kHz. Two-second
+tracks also played continuously in Chrome. This measures the stream
+feeding the media element, before device output.
 
 Kodi uses its native music playlist for unclipped buffered audio when the
 playlist is empty. The receiver supplies one upcoming item, then promotes

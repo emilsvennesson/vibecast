@@ -227,6 +227,7 @@
         capabilities: {
           platform: "browser",
           preload: true,
+          gaplessAudio: Boolean(window.AudioContext),
           playbackRateRange: [50, 200],
           trackControl: true,
           drm: [{ system: "com.widevine.alpha" }, { system: "org.w3.clearkey" }],
@@ -305,12 +306,14 @@
   function sendStateReport(sessionId, playerState, idleReason = null, force = false, loadId = app.activeLoad?.media.loadId) {
     if (!canSend()) return;
 
-    const currentTime = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
-    const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : null;
+    const currentTime = audioQueue?.current ? audioPosition() :
+      (Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0);
+    const duration = audioQueue?.current?.buffer.duration ??
+      (Number.isFinite(videoEl.duration) ? videoEl.duration : null);
     const roundedTime = Math.round(currentTime * 10) / 10;
     const roundedDuration = duration === null ? "none" : String(Math.round(duration * 10) / 10);
     const ranges = videoEl.buffered;
-    let bufferedUntil;
+    let bufferedUntil = audioQueue?.current?.buffer.duration;
     for (let i = 0; i < ranges.length; i++) {
       if (ranges.start(i) <= currentTime && currentTime <= ranges.end(i)) {
         bufferedUntil = ranges.end(i);
@@ -981,6 +984,135 @@
   // Player lifecycle
   // ---------------------------------------------------------------------------
 
+  // Decode at most the active item and one successor. Both run on a single
+  // audio clock so Cast round trips are outside the sample boundary.
+  let audioQueue;
+  async function decodeClip(context, stream, signal) {
+    const response = await fetch(stream.url, {signal}).catch(error => {
+      if (!stream.relayUrl || signal.aborted) throw error;
+      return fetch(stream.relayUrl, {signal});
+    });
+    const length = Number(response.headers.get("Content-Length"));
+    if (!response.ok || !(length > 0 && length <= 32 * 1024 * 1024)) {
+      await response.body?.cancel();
+      throw Error("Use streaming playback");
+    }
+    const bytes = await response.arrayBuffer();
+    if (bytes.byteLength !== length || signal.aborted) throw Error("Incomplete audio");
+    const buffer = await context.decodeAudioData(bytes);
+    if (buffer.duration > 600 || buffer.numberOfChannels > 2) throw Error("Use streaming playback");
+    return buffer;
+  }
+
+  function cancelClip() {
+    const next = audioQueue?.next;
+    if (!next) return;
+    audioQueue.next = null;
+    next.abort.abort();
+    next.source?.stop();
+  }
+
+  function closeAudio() {
+    if (!audioQueue) return;
+    cancelClip();
+    const queue = audioQueue;
+    audioQueue = null;
+    queue.abort.abort();
+    queue.current?.source?.stop();
+    void queue.context.close();
+    if (videoEl.srcObject === queue.output.stream) videoEl.srcObject = null;
+  }
+
+  function audioPosition() {
+    const {context, current} = audioQueue;
+    return Math.max(0, Math.min(current.buffer.duration,
+      current.offset + (context.currentTime - current.start) * current.rate));
+  }
+
+  function scheduleClip(queue, clip, start, offset, rate) {
+    const source = queue.context.createBufferSource();
+    source.buffer = clip.buffer;
+    source.playbackRate.value = rate;
+    source.connect(queue.output);
+    Object.assign(clip, {source, start, offset, rate});
+    source.onended = () => {
+      if (audioQueue !== queue || clip.source !== source) return;
+      if (queue.current !== clip) {
+        clip.expired = true;
+        return;
+      }
+      clip.finished = true;
+      app.activeLoad.ready = false;
+      sendStateReport(app.activeSessionId, "IDLE", "FINISHED", true);
+      // Allow the media element to drain its last output block.
+      setTimeout(() => {
+        if (audioQueue === queue && queue.current === clip) closeAudio();
+      }, queue.next?.source ? 5000 : 200);
+    };
+    source.start(start, offset);
+  }
+
+  function scheduleSuccessor(queue) {
+    const {current, next, context} = queue;
+    if (!next?.buffer || current.finished) return;
+    next.source?.stop();
+    const end = current.start + (current.buffer.duration - current.offset) / current.rate;
+    next.source = null;
+    if (end > context.currentTime) scheduleClip(queue, next, end, 0, current.rate);
+  }
+
+  function repositionAudio(offset, rate) {
+    const {context, current} = audioQueue;
+    current.source.stop();
+    scheduleClip(audioQueue, current, context.currentTime, offset, rate);
+    scheduleSuccessor(audioQueue);
+  }
+
+  async function loadAudio(command, player) {
+    const {media} = command;
+    const queue = audioQueue;
+    if (queue?.current?.finished && queue.next?.source && !queue.next.expired &&
+        queue.next.id === media.preloadId && media.startTime === 0) {
+      queue.current = queue.next;
+      queue.next = null;
+      command.ready = true;
+      sendCurrentState(true);
+      return true;
+    }
+    closeAudio();
+    if (!media.gapless || !media.autoplay || !window.AudioContext || media.duration > 600 ||
+        media.tracks?.length) return false;
+    let context, output;
+    try {
+      context = new AudioContext();
+      output = context.createMediaStreamDestination();
+    } catch {
+      void context?.close();
+      return false;
+    }
+    const active = {context, output, abort:new AbortController()};
+    audioQueue = active;
+    try {
+      const buffer = await decodeClip(context, media.streams[0], active.abort.signal);
+      if (audioQueue !== active) return true;
+      await player.unload();
+      if (audioQueue !== active) return true;
+      videoEl.srcObject = active.output.stream;
+      await videoEl.play();
+      if (audioQueue !== active) return true;
+      if (context.state !== "running") throw Error("Audio clock suspended");
+      active.current = {buffer};
+      scheduleClip(active, active.current, context.currentTime + 0.05, media.startTime, 1);
+      command.ready = true;
+      sendCurrentState(true);
+      return true;
+    } catch {
+      if (audioQueue !== active) return true;
+      closeAudio();
+      return false;
+    }
+  }
+
   // A speculative manager belongs to this Shaka instance and one proxy URL.
   let pendingPreload;
   function cancelPreload() {
@@ -992,11 +1124,25 @@
   function prepareNext(command) {
     if (command.sessionId !== app.activeSessionId) return;
     if (!command.media) {
+      if (audioQueue?.next?.id === command.preloadId) cancelClip();
       if (pendingPreload?.id === command.preloadId) cancelPreload();
       return;
     }
     cancelPreload();
     const stream = command.media.streams[0];
+    if (command.media.gapless) {
+      const queue = audioQueue;
+      if (!queue?.current || command.media.tracks?.length || command.media.duration > 600) return;
+      cancelClip();
+      const next = {id:command.preloadId, abort:new AbortController()};
+      queue.next = next;
+      void decodeClip(queue.context, stream, next.abort.signal).then(buffer => {
+        if (queue.next !== next) return;
+        next.buffer = buffer;
+        scheduleSuccessor(queue);
+      }).catch(() => { if (queue.next === next) queue.next = null; });
+      return;
+    }
     if (!app.player?.preload || !stream || stream.drm || app.player.drmInfo()) return;
     const start = command.media.startTime;
     const manager = app.player.preload(stream.url, start, stream.contentType).catch(() => null);
@@ -1004,6 +1150,7 @@
   }
 
   async function stopPlayback(sessionId, idleReason) {
+    closeAudio();
     cancelPreload();
     const loadId = app.activeLoad?.media.loadId;
     app.activeLoad = null;
@@ -1122,6 +1269,7 @@
     try {
       const player = await ensurePlayer();
       if (app.activeLoad !== command) return;
+      if (await loadAudio(command, player) || app.activeLoad !== command) return;
       sendStateReport(command.sessionId, "BUFFERING", null, true);
       // A null start lets Shaka choose the live edge instead of the DVR window start.
       const startTime = media.streamType === "LIVE" && !media.startTime ? null :
@@ -1274,7 +1422,8 @@
       case "rate":
         if (command.sessionId !== app.activeSessionId || !app.activeLoad) return;
         app.activeLoad.media.playbackRate = command.playbackRate;
-        if (app.activeLoad.ready) app.player.trickPlay(command.playbackRate, false);
+        if (audioQueue?.current) repositionAudio(audioPosition(), command.playbackRate);
+        else if (app.activeLoad.ready) app.player.trickPlay(command.playbackRate, false);
         break;
       case "tracks": {
         const load = app.activeLoad;
@@ -1308,7 +1457,8 @@
         pushLog("ws-recv", "<< seek position=" + command.position, command);
         if (command.sessionId !== app.activeSessionId) return;
         if (Number.isFinite(command.position)) {
-          videoEl.currentTime = command.position;
+          if (audioQueue?.current) repositionAudio(command.position, audioQueue.current.rate);
+          else videoEl.currentTime = command.position;
         }
         sendCurrentState(true);
         break;
@@ -1376,6 +1526,7 @@
     });
 
     socket.addEventListener("close", () => {
+      cancelClip();
       cancelPreload();
       if (app.ws === socket) app.ws = null;
       setConnected(false);
@@ -1394,8 +1545,14 @@
   // ---------------------------------------------------------------------------
 
   function bindVideoEvents() {
-    videoEl.addEventListener("playing", () => sendCurrentState(true));
-    videoEl.addEventListener("pause", () => sendCurrentState(true));
+    videoEl.addEventListener("playing", () => {
+      if (audioQueue?.current) void audioQueue.context.resume();
+      sendCurrentState(true);
+    });
+    videoEl.addEventListener("pause", () => {
+      if (audioQueue?.current) void audioQueue.context.suspend();
+      sendCurrentState(true);
+    });
     videoEl.addEventListener("waiting", () => sendCurrentState(true));
     videoEl.addEventListener("seeking", () => sendCurrentState(true));
     videoEl.addEventListener("seeked", () => sendCurrentState(true));

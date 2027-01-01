@@ -319,10 +319,17 @@ Add `--dynamic` to run a downloaded receiver. Requires ffmpeg. The test
 generates three two-second 48 kHz stereo tones, alternating the active
 channel so a Web Audio worklet can measure silence between tracks. The
 first transition keeps PCM, the second switches to FLAC. The worklet
-observes the media element before hardware output and leaves the output
-silent. No microphone or system capture is used. A successful run means
-both transitions were measured. Check the printed frame counts for gaps
-or missing samples.
+observes the scheduled stream feeding the media element or the element
+itself for regular file playback. Chrome runs muted. No microphone or
+system capture is used. The probe checks the frame count of all three
+tracks and reports silence between them.
+
+Use `uv run --locked sender.py test gapless --chrome "$CHROME"` for the
+strict seven-second check. Each track must deliver all 336,000 frames
+and both transitions must have zero silent frames. Run `test queue`
+with `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app` to check
+pause, seek and replacement of a prepared song. The replacement has a
+different duration so a stale track with updated metadata fails the test.
 
 ### Measure queue preloading on an idle device
 

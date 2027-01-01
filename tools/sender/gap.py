@@ -46,7 +46,14 @@ def pages(bridge, seconds):
       await context.audioWorklet.addModule('/meter.js');
       const meter = new AudioWorkletNode(context, 'meter');
       meter.port.onmessage = ({data}) => fetch('/measured/' + data.join('/'));
-      context.createMediaElementSource(document.querySelector('video')).connect(meter);
+      const video = document.querySelector('video');
+      let source, element;
+      video.addEventListener("loadedmetadata", () => {
+        source?.disconnect();
+        source = video.srcObject ? context.createMediaStreamSource(video.srcObject) :
+          (element ??= context.createMediaElementSource(video));
+        source.connect(meter);
+      });
       meter.connect(context.destination);
       await context.resume();
       await import('/player.js');
@@ -107,8 +114,9 @@ def exercise(cast, origin, request):
         origin.gaps = measure(origin.recording.read_bytes(), origin.seconds * 48000)
     else:
         wait_for(
-            "decoded left, right and left channels", lambda: len(origin.gaps) == 2, 25
+            "decoded left, right and left channels", lambda: len(origin.gaps) == 3, 32
         )
+        assert origin.gaps[2][1] == origin.seconds * 48000, origin.gaps
     for i, label in enumerate(("PCM to PCM", "PCM to FLAC")):
         frames, samples = origin.gaps[i]
         expected = origin.seconds * 48000

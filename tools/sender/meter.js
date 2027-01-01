@@ -5,6 +5,10 @@ class Meter extends AudioWorkletProcessor {
   last = null;
 
   process([channels]) {
+    if (this.item === 2 && this.count && currentFrame - this.last > sampleRate / 5) {
+      this.port.postMessage([2, 0, this.count]);
+      return false;
+    }
     if (channels.length !== 2) return true;
     for (let i = 0; i < channels[0].length; ++i) {
       const frame = currentFrame + i;

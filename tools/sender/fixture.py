@@ -48,7 +48,7 @@ class Origin(BaseHTTPRequestHandler):
         status = 200
         if self.path in self.server.meter:
             mime, body = self.server.meter[self.path]
-        elif self.server.meter and re.fullmatch(r"/measured/[01]/[0-9]+/[0-9]+", self.path):
+        elif self.server.meter and re.fullmatch(r"/measured/[012]/[0-9]+/[0-9]+", self.path):
             index, frames, count = map(int, self.path.split("/")[2:])
             self.server.gaps[index] = (frames, count)
             body = b"{}"
@@ -182,10 +182,10 @@ class Origin(BaseHTTPRequestHandler):
                 body = bytes([raw[0] ^ 255]) + raw[1:]
             else:
                 body = (self.server.dash / filename).read_bytes()
-        elif self.path == "/audio.wav":
+        elif self.path in ("/audio.wav", "/second.wav", "/third.wav"):
             self.server.reads.set()
             mime = "audio/wav"
-            body = self.audio
+            body = silence(24) if self.path == "/third.wav" else self.audio
         else:
             self.send_error(404)
             return
@@ -573,6 +573,35 @@ def exercise_queue(cast, origin, player, cast_port):
 
     def ids():
         return media_request(cast, "QUEUE_GET_ITEM_IDS", "QUEUE_ITEM_IDS")["itemIds"]
+
+    if not origin.dash and player:
+        second = item("Old successor", preloadTime=65)
+        second["media"]["contentUrl"] = origin.root + "/second.wav"
+        media_request(cast, "QUEUE_LOAD", items=[item("First song"), second])
+        playing("First song")
+        first_id, next_id = ids()
+
+        def ready():
+            return media_request(cast, "GET_STATUS")["status"][0].get("preloadedItemId")
+
+        wait_for("prepared song", lambda: ready() == next_id)
+        mc.pause()
+        wait_for("paused queue", lambda: mc.status.player_state == "PAUSED")
+        media_request(cast, "SEEK", currentTime=56, resumeState="PLAYBACK_PAUSE")
+        wait_for("paused seek", lambda: mc.status.current_time >= 55)
+        replacement = item("Replacement", preloadTime=65)
+        replacement["media"]["contentUrl"] = origin.root + "/third.wav"
+        media_request(cast, "QUEUE_UPDATE", items=[{"itemId": next_id, **replacement}])
+        assert ids() == [first_id, next_id]
+        mc.play()
+        playing("First song")
+        wait_for("replacement prepared", lambda: ready() == next_id)
+        playing("Replacement")
+        # Distinguish the decoded replacement from the original 60-second song.
+        wait_for("replacement duration", lambda: mc.status.duration == 24)
+        wait_for("new song clock", lambda: 0 < mc.status.current_time < 10)
+        mc.stop()
+        wait_for("audio queue stop", lambda: mc.status.player_state == "IDLE")
 
     if origin.dash and player == "Shaka":
         upcoming = item("Prepared DASH", preloadTime=30)
