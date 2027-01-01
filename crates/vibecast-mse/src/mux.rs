@@ -117,7 +117,7 @@ impl State {
         if !(1..=2).contains(&moof.traf.len()) {
             return None;
         }
-        let mut ready = Vec::new();
+        let mut inputs = Vec::new();
         let mut extents = Vec::new();
         let mut total = self.used;
         for mut traf in moof.traf {
@@ -126,7 +126,7 @@ impl State {
                 let init = t.init.as_ref()?;
                 (init.defaults.track_id == h.track_id).then_some((kind.clone(), init))
             })?;
-            if ready.iter().any(|(k, _)| k == &kind) || !traf.saio.is_empty() {
+            if inputs.iter().any(|(k, _, _)| k == &kind) || !traf.saio.is_empty() {
                 return None;
             }
             let mut data = Vec::new();
@@ -161,7 +161,14 @@ impl State {
             };
             let f = init.fragment(&single, |_| {})?;
             let bytes = encode_fragment(single, &data)?;
-            let prepared = self.tracks[&kind].prepare(f, bytes, window)?;
+            inputs.push((kind, f, bytes));
+        }
+        let mut timeline = self.timelines.get("mux").copied().unwrap_or_default();
+        let restart = timeline.begin(inputs.iter().map(|(k, f, _)| (&self.tracks[k], f)))?;
+        let mut ready = Vec::new();
+        for (kind, f, bytes) in inputs {
+            let prepared =
+                self.tracks[&kind].prepare(f, bytes, window, timeline.offset, restart)?;
             total += prepared.size();
             if total + pending > LIMIT {
                 return None;
@@ -172,9 +179,19 @@ impl State {
         if extents.windows(2).any(|p| p[0].1 > p[1].0) {
             return None;
         }
-        for (kind, prepared) in ready {
-            self.tracks.get_mut(&kind)?.commit(prepared);
+        if restart {
+            for track in self.tracks.values_mut() {
+                track.last_decode = None;
+                track.decode_bias = 0;
+                track.need_sync = true;
+            }
         }
+        for (kind, prepared) in ready {
+            self.tracks
+                .get_mut(&kind)?
+                .commit(prepared, &mut timeline, restart);
+        }
+        self.timelines.insert("mux".into(), timeline);
         self.used = total;
         Some(())
     }

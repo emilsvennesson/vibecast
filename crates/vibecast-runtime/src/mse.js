@@ -1,9 +1,10 @@
 // Object URL revocation does not detach an already attached source.
 globalThis.__installMediaSource = (canDisplayType, position, load, durationChanged) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
+  const timing = __mediaTiming;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
   const removeTrack = __removeTrack, removeMedia = __removeMedia, mediaRanges = __mediaRanges;
-  for (const key of ["__removeTrack","__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
+  for (const key of ["__mediaTiming","__removeTrack","__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
   const fire = (target,type) => target.dispatchEvent({type,target});
   const invalidState = () => new DOMException("Invalid media state","InvalidStateError");
   const ranges = (data=[]) => ({
@@ -71,8 +72,26 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       if (![...this.source.sourceBuffers].includes(this)) throw invalidState();
       return this[snapshot];
     }
-    mode = "segments";
-    timestampOffset = 0;
+    #mode = "segments";
+    #offset = 0;
+    get mode() { return this.#mode; }
+    set mode(value) {
+      const mode = `${value}`;
+      if (mode !== "segments" && mode !== "sequence") return;
+      this.#check();
+      this.#reopen();
+      if (timing(this.source.id,this.kind,mode === "sequence",null) == null) throw invalidState();
+      this.#mode = mode;
+    }
+    get timestampOffset() { return this.#offset; }
+    set timestampOffset(value) {
+      const offset = +value;
+      if (!Number.isFinite(offset)) throw TypeError();
+      this.#check();
+      this.#reopen();
+      if (timing(this.source.id,this.kind,null,offset) == null) throw invalidState();
+      this.#offset = offset;
+    }
     #start = 0;
     #end = Infinity;
     get appendWindowStart() { return this.#start; }
@@ -128,8 +147,6 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
     appendBuffer(data) {
       this.#check();
-      if (this.mode !== "segments" || this.timestampOffset !== 0)
-        throw new DOMException("Unsupported media configuration","NotSupportedError");
       if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw TypeError();
       const source = this.source;
       const incoming = pending + data.byteLength;
@@ -145,6 +162,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       pending += bytes.byteLength;
       this.#update(()=>{
         const duration = append(source.id,this.kind,encoded,this.#start,this.#end);
+        if (this.#mode === "sequence") this.#offset = timing(source.id,this.kind,null,null);
         const active = source.activeSourceBuffers;
         if (duration != null && !Number.isNaN(duration) && ![...active].includes(this)) {
           if (Number.isNaN(source.duration)) setDuration(source,duration);
@@ -159,12 +177,15 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         return duration != null;
       });
     }
+    #reopen() {
+      if (this.source.readyState === "ended") {
+        this.source.readyState = "open";
+        queue(this.source,"sourceopen");
+      }
+    }
     #update(action) {
       const source = this.source, generation = this.#generation;
-      if (source.readyState === "ended") {
-        source.readyState = "open";
-        Promise.resolve().then(()=>fire(source,"sourceopen"));
-      }
+      this.#reopen();
       this.updating = true;
       Promise.resolve().then(() => {
         if (generation !== this.#generation) return;

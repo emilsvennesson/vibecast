@@ -3,11 +3,13 @@
 
 mod dash;
 mod mux;
+mod timing;
 mod trim;
 use bytes::{Bytes, BytesMut};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use timing::Timeline;
 /// A retained interval in presentation seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimeRange {
@@ -23,6 +25,7 @@ pub struct Presentation(Mutex<State>);
 
 #[derive(Default)]
 struct State {
+    timelines: BTreeMap<String, Timeline>,
     availability_start: Option<time::OffsetDateTime>,
     tracks: BTreeMap<String, Track>,
     mux: Option<BytesMut>,
@@ -32,6 +35,8 @@ struct State {
 
 #[derive(Clone, Default)]
 struct Track {
+    decode_bias: i64,
+    last_decode: Option<(u64, u32)>,
     pending: BytesMut,
     scanned: usize,
     init: Option<Init>,
@@ -56,6 +61,9 @@ struct Init {
 
 #[derive(Clone)]
 struct Fragment {
+    decode: u64,
+    first_pts: u64,
+    last_decode: (u64, u32),
     last_pts: u64,
     starts_with_sync: bool,
     start: u64,
@@ -149,6 +157,9 @@ impl Init {
             return None;
         }
         let mut dts = traf.tfdt.as_ref()?.base_media_decode_time;
+        let decode = dts;
+        let mut first_pts = 0;
+        let mut last_decode = (0, 0);
         let mut start = u64::MAX;
         let mut last_pts = 0u64;
         let mut end = 0u64;
@@ -172,8 +183,8 @@ impl Init {
                     return None;
                 }
                 let pts = dts
-                    .checked_add_signed(sample.cts.unwrap_or(0))?
-                    .checked_add(self.delay)?;
+                    .checked_add(self.delay)?
+                    .checked_add_signed(sample.cts.unwrap_or(0))?;
                 let timestamp = pts.saturating_sub(self.media_time);
                 let flags = sample
                     .flags
@@ -181,8 +192,10 @@ impl Init {
                     .unwrap_or(self.defaults.default_sample_flags);
                 let sync = flags & 0x10000 == 0 && (flags >> 24) & 3 != 1;
                 if index == 0 {
+                    first_pts = timestamp;
                     starts_with_sync = sync;
                 }
+                last_decode = (dts, duration);
                 visit(trim::Sample {
                     index,
                     dts,
@@ -206,6 +219,9 @@ impl Init {
             }
         }
         (end > start).then_some(Fragment {
+            first_pts,
+            decode,
+            last_decode,
             last_pts,
             start,
             end,
@@ -223,6 +239,7 @@ impl Track {
         kind: &str,
         data: &[u8],
         window: TimeRange,
+        timeline: &mut Timeline,
         used: &mut usize,
     ) -> Option<()> {
         self.pending.extend_from_slice(data);
@@ -268,12 +285,15 @@ impl Track {
                     let bytes = self.pending.split_to(self.scanned).freeze();
                     self.scanned = 0;
                     *used -= bytes.len();
-                    let prepared = self.prepare(f, bytes, window)?;
+                    let mut next = *timeline;
+                    let restart = next.begin(std::iter::once((&*self, &f)))?;
+                    let prepared = self.prepare(f, bytes, window, next.offset, restart)?;
                     if prepared.size() > LIMIT - *used {
                         return None;
                     }
                     *used += prepared.size();
-                    self.commit(prepared);
+                    self.commit(prepared, &mut next, restart);
+                    *timeline = next;
                 }
                 _ => return None,
             }
@@ -294,11 +314,17 @@ impl Track {
         Some(i)
     }
 
-    fn commit(&mut self, prepared: trim::Prepared) {
+    fn commit(&mut self, prepared: trim::Prepared, timeline: &mut Timeline, restart: bool) {
+        if restart {
+            self.last_decode = None;
+        }
+        self.decode_bias = prepared.bias;
         self.need_sync = prepared.need_sync;
         let Some((index, f, bytes)) = prepared.segment else {
             return;
         };
+        self.last_decode = Some(f.last_decode);
+        timeline.advance(&f, self.init.as_ref().unwrap().scale);
         if self.target == 0 {
             self.target = (f.end - f.start).div_ceil(u64::from(self.init.as_ref().unwrap().scale));
         }
@@ -306,6 +332,8 @@ impl Track {
     }
 
     fn abort(&mut self) -> usize {
+        self.last_decode = None;
+        self.decode_bias = 0;
         self.need_sync = true;
         self.scanned = 0;
         self.fragment = None;
@@ -318,10 +346,17 @@ impl Track {
         };
         let scale = f64::from(init.scale);
         let mut ranges: Vec<TimeRange> = Vec::new();
+        // Coalesce sub-frame gaps between groups (e.g. audio ends
+        // slightly before video). Preserve holes of a full frame or more.
+        let mut previous_end = 0;
+        let mut duration = 0;
         for (f, _) in &self.segments {
             let start = f.start as f64 / scale;
             let end = f.end as f64 / scale;
-            if let Some(last) = ranges.last_mut().filter(|r| r.end == start) {
+            let contiguous = f.start.saturating_sub(previous_end) < duration;
+            previous_end = f.end;
+            duration = u64::from(f.last_decode.1);
+            if let Some(last) = ranges.last_mut().filter(|_| contiguous) {
                 last.end = end;
             } else {
                 ranges.push(TimeRange { start, end });
@@ -511,10 +546,17 @@ impl Presentation {
             return None;
         }
         state.used += data.len();
-        let State { tracks, used, .. } = &mut *state;
+        let State {
+            tracks,
+            used,
+            timelines,
+            ..
+        } = &mut *state;
+        let timeline = timelines.entry(kind.into()).or_default();
         let track = tracks.entry(kind.into()).or_default();
-        if track.append(kind, data, window, used).is_none() {
+        if track.append(kind, data, window, timeline, used).is_none() {
             *used -= track.abort();
+            timeline.reset();
             return None;
         }
         Some(())
@@ -539,6 +581,7 @@ impl Presentation {
     /// Discard one buffer, including initialization and any incomplete box.
     pub fn remove_track(&self, kind: &str) {
         if let Ok(mut state) = self.0.lock() {
+            state.timelines.remove(kind);
             if kind == "mux" && state.mux.is_some() {
                 *state = State::default();
             } else if let Some(track) = state.tracks.remove(kind) {
@@ -551,8 +594,13 @@ impl Presentation {
 
     pub fn abort(&self, kind: &str) {
         if let Ok(mut state) = self.0.lock() {
+            if let Some(t) = state.timelines.get_mut(kind) {
+                t.reset();
+            }
             if kind == "mux" {
                 for track in state.tracks.values_mut() {
+                    track.last_decode = None;
+                    track.decode_bias = 0;
                     track.need_sync = true;
                 }
                 if let Some(bytes) = state.mux.as_mut() {
@@ -870,6 +918,46 @@ mod tests {
         assert!(source.remove("audio", 0., f64::INFINITY));
         assert!(source.ranges("").is_empty());
         assert_eq!(source.0.lock().unwrap().used, 5 * fragment(0).len());
+    }
+
+    #[test]
+    fn sequence_retimes_repeated_fragments_and_respects_explicit_group_starts() {
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("video".into(), video);
+        assert!(source.set_sequence("video", true));
+        let input = fragment(6144);
+        source.append("video", &input[..input.len() - 1]).unwrap();
+        assert!(!source.set_timestamp_offset("video", 10.));
+        assert!(!source.set_sequence("video", false));
+        source.append("video", &input[input.len() - 1..]).unwrap();
+        assert_eq!(source.timestamp_offset("video"), -6.);
+        source.append("video", &input).unwrap();
+        assert_eq!(source.timestamp_offset("video"), -3.);
+        assert_eq!(source.ranges("video"), [0., 6.]);
+        assert!(source.set_timestamp_offset("video", 12.));
+        source.append("video", &input).unwrap();
+        assert_eq!(source.timestamp_offset("video"), 6.);
+        source.abort("video");
+        source.append("video", &input).unwrap();
+        assert_eq!(source.ranges("video"), [0., 6., 12., 18.]);
+        for tick in [0, 3072, 12288, 15360] {
+            let bytes = source.read(&format!("video-{tick}.m4s")).unwrap().0;
+            assert!(bytes.ends_with(b"abcdef"));
+            let moof = Moof::decode(&mut &bytes[..]).unwrap();
+            assert_eq!(
+                moof.traf[0].tfdt.as_ref().unwrap().base_media_decode_time,
+                tick
+            );
+        }
     }
 
     #[test]

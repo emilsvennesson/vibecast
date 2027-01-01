@@ -541,6 +541,15 @@ and every track covers its end. Sample timestamps are unchanged. The MSE
 duration and the final buffered intersection still use the longest track end. Apps that supply a manifest URL continue to
 use their original format, including HLS.
 
+The [timing engine](../crates/vibecast-mse/src/timing.rs) tracks each
+SourceBuffer's `timestampOffset` and coded frame group. In `sequence` mode
+it aligns a new group at the previous group's end or an explicit start.
+Both tracks of a multiplexed buffer share one offset. The receiver rewrites
+decode timestamps and, when needed to keep decode times nonnegative, signed
+composition offsets. Output is rounded to each track's timescale. Reported
+ranges coalesce gaps shorter than the previous frame. Overlapping appends
+and arbitrary cuts through reordered frames remain unsupported.
+
 [Append windows](https://www.w3.org/TR/media-source-2/#sourcebuffer-coded-frame-processing)
 filter incoming frames on both buffer types. The receiver drops frames
 crossing either boundary and waits for a sync sample after a drop.
@@ -550,15 +559,16 @@ group metadata at the cut.
 
 `test mse-mux` sends both tracks in one fragmented MP4. Chrome and desktop
 Kodi play a 12-second input clipped at 11.5 seconds. The simulated player
-checks the 0.5–5.51 second window on separate and multiplexed tracks.
-The retained video starts at the 2-second keyframe and audio at 0.512
-seconds. FFmpeg may skip one AAC frame at decode because the original
+checks the 0.5–5.51 second window after shifting separate and multiplexed
+tracks back two seconds. The retained video starts at the 2-second keyframe
+and audio at approximately 0.517 seconds. FFmpeg may skip one AAC frame at decode because the original
 initialization segment still signals encoder delay.
 
 `test mse` generates 12 seconds of video and a test tone, splits the first box
 header across appends and checks both track durations after encoder
-delay. The sender withholds the second half until a player reports PLAYING. The
-decoder check counts 288 video frames and at least 562 audio frames.
+delay. Once playback starts, the sender replays the first six seconds of
+video at the six-second mark using sequence mode while audio continues.
+The decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
 limits are 16 MiB per append, 64 MiB shared across attached presentations and 4,096
 fragments per track. When an append needs more space, the runtime evicts
@@ -643,7 +653,7 @@ Android TV.
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on reordered frames, timestamp offsets, sequence mode,
+  work on reordered frames, overlapping appends,
   playing through unfilled gaps, representation changes, WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.

@@ -109,6 +109,11 @@ def exercise(cast, origin, player, recover):
 
     def feed(start, stop, last=False):
         request = {"duration": 40 if origin.rolling else None, "last": last, "tracks": [t[start:stop] for t in tracks]}
+        # Replay the first three video fragments in sequence mode at 6s.
+        # Audio continues on its original timeline.
+        if not origin.rolling and not origin.muxed and last:
+            request["tracks"][0] = tracks[0][1:4]
+            request["sequence"] = True
         request["clipEnd"] = clip_end
         request["roundtrip"] = bool(player and not origin.rolling and not origin.muxed and start == 0)
         channel = send(cast, "urn:x-cast:test.fragments", request)
@@ -265,11 +270,11 @@ def exercise(cast, origin, player, recover):
             assert after == {"video": before["video"] - 36, "audio": before["audio"] - 23}, after
         finally:
             cast.unregister_handler(channel)
-        window = send(cast, "urn:x-cast:test.fragments", {"clip": [t[1:5] for t in tracks]})
+        window = send(cast, "urn:x-cast:test.fragments", {"clip": [t[2:6] for t in tracks]})
         try:
             wait_for("clipped frames", lambda: bool(window.received))
             assert "clipped" in window.received, window.received
-            starts = {"video": 2, "audio": 24*1024/48000}
+            starts = {"video": 2, "audio": 118*1024/48000 - 2}
             clipped = inspect_mpd(origin, 5.5, True, starts=starts)
             count_frames(origin, clipped, starts)
         finally:

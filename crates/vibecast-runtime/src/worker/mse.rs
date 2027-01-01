@@ -109,6 +109,23 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     )?;
     let owner = host.clone();
     ctx.globals().set(
+        "__mediaTiming",
+        Function::new(
+            ctx.clone(),
+            move |id: String, kind: String, sequence: Option<bool>, offset: Option<f64>| {
+                let sources = owner.presentations.borrow();
+                let source = sources.get(&id)?;
+                if let Some(sequence) = sequence {
+                    source.set_sequence(&kind, sequence).then_some(())?;
+                } else if let Some(offset) = offset {
+                    source.set_timestamp_offset(&kind, offset).then_some(())?;
+                }
+                Some(source.timestamp_offset(&kind))
+            },
+        )?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
         "__appendMedia",
         Function::new(
             ctx.clone(),

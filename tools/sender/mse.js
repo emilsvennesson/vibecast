@@ -51,6 +51,8 @@ context.addCustomMessageListener(namespace,async event=>{
       step = "append window";
       for (const [i,buffer] of buffers.entries()) {
         await update(buffer,()=>buffer.remove(0,Infinity));
+        buffer.mode = "segments";
+        buffer.timestampOffset = -2;
         buffer.appendWindowStart = 0.5;
         buffer.appendWindowEnd = 5.51;
         for (const name of event.data.clip[i]) {
@@ -79,7 +81,9 @@ context.addCustomMessageListener(namespace,async event=>{
         if (v.buffered.end(0) !== 2.5 || v.buffered.start(1) !== 4)
           throw Error("video must resume at next keyframe");
         if (a) await update(a,()=>a.remove(2.5,3));
-        if (a && (a.buffered.end(0) !== 118*1024/48000 || a.buffered.start(1) !== 141*1024/48000))
+        const tick = time => (Math.ceil((time - a.timestampOffset)*48000/1024)*1024 +
+          a.timestampOffset*48000)/48000;
+        if (a && (a.buffered.end(0) !== tick(2.5) || a.buffered.start(1) !== tick(3)))
           throw Error("audio frame boundary");
       } else await removeMiddle();
       if (ended !== reopened || source.readyState !== "open") throw Error("sourceopen");
@@ -141,6 +145,10 @@ context.addCustomMessageListener(namespace,async event=>{
       if (aborted.join() !== "abort,end") throw Error("abort events");
     }
     for (const [i,buffer] of buffers.entries()) {
+      if (event.data.sequence && i === 0) {
+        buffer.mode = "sequence";
+        buffer.timestampOffset = buffer.buffered.end(0);
+      }
       if (event.data.clipEnd) buffer.appendWindowEnd = event.data.clipEnd;
       for (const name of event.data.tracks[i]) {
         step = name;
@@ -190,6 +198,7 @@ context.addCustomMessageListener(namespace,async event=>{
       await removeMiddle();
       await append(buffers[0],await (await fetch("/"+event.data.tracks[0][2])).arrayBuffer());
     }
+    if (event.data.sequence && buffers[0].timestampOffset !== 6) throw Error("sequence offset");
     if (video.buffered.length !== 1) throw Error("unfilled gap");
     step = "play";
     if (event.data.last) source.endOfStream();

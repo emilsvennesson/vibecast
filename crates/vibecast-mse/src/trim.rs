@@ -17,6 +17,7 @@ pub(super) struct Sample {
 pub(super) struct Prepared {
     pub segment: Option<(usize, Fragment, Bytes)>,
     pub need_sync: bool,
+    pub bias: i64,
 }
 
 impl Prepared {
@@ -26,31 +27,45 @@ impl Prepared {
 }
 
 impl Track {
-    pub(super) fn prepare(&self, f: Fragment, bytes: Bytes, window: TimeRange) -> Option<Prepared> {
+    pub(super) fn prepare(
+        &self,
+        f: Fragment,
+        bytes: Bytes,
+        window: TimeRange,
+        offset: f64,
+        restart: bool,
+    ) -> Option<Prepared> {
         let init = self.init.as_ref()?;
         let scale = f64::from(init.scale);
-        let mut need_sync = self.need_sync || self.segments.is_empty();
+        let shift = (offset * scale).round() as i64;
+        let mut need_sync = restart || self.need_sync || self.segments.is_empty();
+        let mut bias = if restart { 0 } else { self.decode_bias };
         let dropped = Prepared {
+            bias,
             segment: None,
             need_sync: true,
         };
-        if f.end as f64 / scale <= window.start || f.start as f64 / scale >= window.end {
+        if f.end as f64 / scale + offset <= window.start
+            || f.start as f64 / scale + offset >= window.end
+        {
             return Some(dropped);
         }
-        let (f, bytes) = if f.start as f64 / scale >= window.start
-            && f.end as f64 / scale < window.end
+        let (f, bytes) = if shift == 0
+            && bias == 0
+            && f.start as f64 / scale + offset >= window.start
+            && f.end as f64 / scale + offset < window.end
             && (!need_sync || f.starts_with_sync)
         {
             need_sync = false;
             (f, bytes)
         } else {
-            let (moof, payload) = parse(&bytes)?;
+            let (mut moof, payload) = parse(&bytes)?;
             let mut first = None;
             let mut stop = None;
             // MSE compares the sum of the two times in seconds. Rounding
             // the window to a track tick first changes boundary decisions.
             init.fragment(&moof, |sample| {
-                let pts = sample.timestamp as f64 / scale;
+                let pts = sample.timestamp as f64 / scale + offset;
                 if pts < window.start || pts + f64::from(sample.duration) / scale > window.end {
                     need_sync = true;
                     if first.is_some() && stop.is_none() {
@@ -64,18 +79,53 @@ impl Track {
             let Some(first) = first else {
                 return Some(dropped);
             };
+            // tfdt is unsigned. When reordered video starts decoding before
+            // zero, move the decode clock forward for the entire group and
+            // subtract the same ticks from each signed composition offset.
+            let decode = i128::from(first.dts) + i128::from(shift);
+            if decode < 0 {
+                bias = bias.max(i64::try_from(-decode).ok()?);
+            }
+            if bias != 0 {
+                for run in &mut moof.traf[0].trun {
+                    let mut entries = Vec::with_capacity(run.samples.len());
+                    for mut entry in run.samples.iter() {
+                        entry.cts = Some(entry.cts.unwrap_or(0).checked_sub(bias)?);
+                        entries.push(entry);
+                    }
+                    run.samples = TrunSamples::Explicit(entries);
+                }
+            }
+            let dts = u64::try_from(decode + i128::from(bias)).ok()?;
             if first.index == 0 && stop.is_none() {
-                (f, bytes)
+                if shift == 0 && bias == 0 {
+                    (f, bytes)
+                } else {
+                    let tfdt = moof.traf[0].tfdt.as_mut()?;
+                    tfdt.base_media_decode_time = dts;
+                    (
+                        init.fragment(&moof, |_| {})?,
+                        encode_fragment(moof, payload)?,
+                    )
+                }
             } else {
                 let end = stop.map_or(payload.len(), |s| s.offset);
                 let count = stop.map_or(usize::MAX, |s| s.index - first.index);
-                piece(init, &moof, &payload[first.offset..end], Some(first), count)?
+                let shifted = Sample { dts, ..first };
+                piece(
+                    init,
+                    &moof,
+                    &payload[first.offset..end],
+                    Some(shifted),
+                    count,
+                )?
             }
         };
         let index = self.insertion(&f)?;
         Some(Prepared {
             segment: Some((index, f, bytes)),
             need_sync,
+            bias,
         })
     }
 
