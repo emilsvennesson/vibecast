@@ -31,10 +31,11 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test custom` | Unregistered ID (`FACECAFE`) starting playback via a custom message alone |
 | `test reference --reference DIR` | Unmodified Google sample served by the local fixture |
 
-With `test queue --chrome "$CHROME" --cors`, the origin serves a separate
-DASH manifest and segment paths for the next item. The test requires a media
-segment request during playback of the first item, advancing playback after
-handoff, and exactly one fetch of the second manifest. Requires ffmpeg.
+With `test queue --chrome "$CHROME" --cors`, the origin serves separate
+manifest and segment paths for a DASH to DASH to HLS queue. For each
+transition, the test requires a segment request during playback of the prior
+item, advancing playback after handoff, and exactly one fetch of the next
+top-level manifest. Requires ffmpeg.
 
 Local `--dynamic` runs omit every bundled provider. The single-item cases attempt to replace the
 playing app with a broken script, then verify the original transport survives.

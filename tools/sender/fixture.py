@@ -130,6 +130,12 @@ class Origin(BaseHTTPRequestHandler):
             self.server.manifest_hook.set()
             mime = "application/dash+xml"
             body = b"fixture-prefix" + (self.server.dash / "media.mpd").read_bytes()
+        elif self.server.dash and re.fullmatch(r"/(master|media_\d+)\.m3u8", self.path):
+            mime = "application/vnd.apple.mpegurl"
+            if self.path == "/master.m3u8":
+                self.server.hls_manifests += 1
+            body = (self.server.dash / self.path[1:]).read_bytes()
+            body = body.replace(b"chunk-", b"hls-chunk-").replace(b"init-", b"hls-init-")
         elif self.server.dash and re.fullmatch(
             r"/[a-zA-Z0-9._-]+\.(mpd|m4s)", self.path
         ):
@@ -160,10 +166,12 @@ class Origin(BaseHTTPRequestHandler):
                 self.server.next_manifests += 1
                 body = (self.server.dash / "media.mpd").read_bytes()
                 body = body.replace(b'="chunk-', b'="next-chunk-').replace(b'="init-', b'="next-init-')
-            elif filename.startswith("next-"):
-                if filename.startswith("next-chunk-"):
-                    self.server.next_segment.set()
-                body = (self.server.dash / filename.removeprefix("next-")).read_bytes()
+            elif filename.startswith(("next-", "hls-")):
+                prefix, filename = filename.split("-", 1)
+                if filename.startswith("chunk-"):
+                    event = self.server.hls_segment if prefix == "hls" else self.server.next_segment
+                    event.set()
+                body = (self.server.dash / filename).read_bytes()
             elif filename.startswith("hook-"):
                 if self.headers.get("X-Segment") != "transform":
                     self.send_error(403)
@@ -567,7 +575,11 @@ def exercise_queue(cast, origin, player, cast_port):
     if origin.dash and player == "Shaka":
         upcoming = item("Prepared DASH", preloadTime=30)
         upcoming["media"]["contentUrl"] = origin.root + "/next.mpd"
-        media_request(cast, "QUEUE_LOAD", items=[item("Initial DASH", playbackDuration=30), upcoming])
+        hls = item("Prepared HLS", preloadTime=65)
+        hls["media"].update(contentUrl=origin.root + "/master.m3u8", contentType="application/vnd.apple.mpegurl")
+        media_request(cast, "QUEUE_LOAD", items=[
+            item("Initial DASH", playbackDuration=30), upcoming, hls
+        ])
         playing("Initial DASH")
         wait_for("next DASH media before handoff", origin.next_segment.is_set, 12)
         assert mc.status.title == "Initial DASH" and mc.status.player_state == "PLAYING"
@@ -575,6 +587,12 @@ def exercise_queue(cast, origin, player, cast_port):
         playing("Prepared DASH")
         wait_for("playback after handoff", lambda: mc.status.current_time > 1)
         assert origin.next_manifests == 1, origin.next_manifests
+        wait_for("HLS media before handoff", origin.hls_segment.is_set, 12)
+        assert mc.status.title == "Prepared DASH" and mc.status.player_state == "PLAYING"
+        mc.queue_next()
+        playing("Prepared HLS")
+        wait_for("HLS playback after handoff", lambda: mc.status.current_time > 1)
+        assert origin.hls_manifests == 1, origin.hls_manifests
 
     media_request(
         cast,
@@ -1195,6 +1213,8 @@ def run(
         origin.manifest_hook = threading.Event()
         origin.segment_hook = threading.Event()
         origin.captions = threading.Event()
+        origin.hls_manifests = 0
+        origin.hls_segment = threading.Event()
         origin.next_manifests = 0
         origin.next_segment = threading.Event()
         origin.dash = None
@@ -1248,6 +1268,7 @@ def run(
                     "aac",
                     "-f",
                     "dash",
+                    *(["-hls_playlist", "1"] if name == "queue" and chrome else []),
                     "-seg_duration",
                     "4",
                     str(origin.dash / "media.mpd"),

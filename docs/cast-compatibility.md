@@ -272,17 +272,18 @@ respect the clip end. A negative hint disables preparation.
 The browser advertises preload support. For clear adaptive streams, it uses
 [Shaka's preload manager](https://github.com/shaka-project/shaka-player/blob/v4.16.3/docs/tutorials/preload.md)
 on the current player. The upcoming stream has separate proxy routes, which
-survive promotion and expire on cancellation or teardown. The Chrome DASH
-fixture verifies early segment access and a single manifest fetch across the
-transition. Protected streams and players without this capability still use
-ordinary player loads. HLS handoff needs independent verification.
+survive promotion and expire on cancellation or teardown. The Chrome queue fixture
+verifies early segment access and a single top-level manifest fetch for both
+DASH to DASH and DASH to HLS transitions. Protected streams and players
+without this capability still use ordinary player loads.
 
 The [audio transition probe](../tools/sender/README.md#measure-browser-audio-transitions)
 measured 768 silent frames (16 ms) between PCM WAVs and 1,024 frames
 (21.33 ms) between WAV and FLAC in an initial headless Chrome run at
 48 kHz. Both the direct and downloaded test receivers produced these
-values. These are sample observations, not timing guarantees. Progressive
-files still load separately. Kodi output timing and seamless transitions
+values. A further direct run measured 16 ms and 10.67 ms respectively,
+with all 96,000 signal frames present in each preceding clip. Timing varies
+between runs. Progressive files still load separately. Kodi output timing and seamless transitions
 remain open.
 
 ### Ad breaks
