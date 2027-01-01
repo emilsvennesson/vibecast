@@ -29,8 +29,8 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test cloud` | Receiver starts from a collection ID. Two senders exercise async paging, replacement during a slow fetch, queue manager edits, range queries, custom shuffle order, automatic continuation, preload activation and failure recovery. |
 | `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
 | `test live` | Simulate a live edge, explicit zero start, expired pause, DVR bounds, live completion, a non-seekable window and preloaded queue jumps. Add `--dynamic` for receiver clock conversions and live events. With `--chrome "$chrome"` or `--kodi /Applications/Kodi.app`, ffmpeg generates local HLS streams. The sender pauses until its current segment expires and checks that playback resumes in the new window. It also exercises an EVENT playlist directly and through a two-resolution master. The sender pauses through ENDLIST, replays the tail and waits for FINISHED. |
-| `test mse-window` | Generate 24 seconds at 24 Mb/s with FFmpeg to exercise eviction. The simulated player checks that retired URLs return 404 and retained segments remain byte-identical. With `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app`, check the player clock, elapsed time and natural completion. |
-| `test mse` | Generate separate H.264 and AAC fragments with FFmpeg. A downloaded receiver appends six seconds per track, starts playback, then appends six more seconds and ends the stream. The simulated player uses ffprobe to count decoded frames. Use `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app` to verify playback past the append boundary and natural completion. Run separately from `--all` because it requires FFmpeg. |
+| `test mse-window` and `test mse-window-dash` | Generate 40 seconds at 24 Mb/s with FFmpeg to force three evictions. The simulated player checks the Cast range, that retired URLs return 404 and retained segments remain byte-identical. With `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app`, check the player clock, a backward seek in the final window, elapsed time and natural completion. |
+| `test mse` and `test mse-dash` | Generate separate H.264 and AAC fragments with FFmpeg. A downloaded receiver appends six seconds per track, starts playback, then appends six more seconds and ends the stream. The simulated player uses ffprobe to count decoded frames. Use `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app` to verify playback past the append boundary and natural completion. Run separately from `--all` because it requires FFmpeg. |
 | `test blob` | A downloaded receiver fetches a WAV, reads a range from its Blob URL and revokes it on load. The sender seeks and checks that a second load fails. The simulated player checks HEAD, ranges and cleanup after STOP. Use `--chrome "$chrome"` or `--kodi /Applications/Kodi.app` for real playback. |
 | `test tracks` | A downloaded receiver selects audio and adds WebVTT at playback time. A second sender hides it. Use `--cors --chrome "$chrome"` or `--kodi /Applications/Kodi.app` for dual-audio DASH. |
 | `test controls` | External WebVTT subtitles, track edits, playback rate, absolute and relative seeks, expanded and unexpanded embedded ad clocks, skip thresholds and error replies |
@@ -38,6 +38,22 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test viaplay --dynamic` | Same traffic against a synthetic module with an asynchronous catalog lookup |
 | `test custom` | Unregistered ID (`FACECAFE`) starting playback via a custom message alone |
 | `test reference --reference DIR` | Unmodified Google sample served by the local fixture |
+
+The MSE scenarios use HLS by default. The `-dash` variants use the same
+source generator, receiver JavaScript and playback assertions. The simulated
+client parses the MPD and checks fragment numbering, timescales, presentation
+origin, final duration and the transition from dynamic to static. It feeds
+the MPD's URLs to ffprobe one track at a time, so ffprobe can run without its
+optional DASH demuxer. To compare the real players from `tools/sender`, build
+the fixture first and run each scenario separately.
+
+```sh
+cargo build --locked -p vibecast-platform --example sender_fixture
+for scenario in mse mse-dash mse-window mse-window-dash; do
+  uv run --locked sender.py test "$scenario" --chrome "$CHROME"
+  uv run --locked sender.py test "$scenario" --kodi /Applications/Kodi.app
+done
+```
 
 With `test queue --chrome "$CHROME" --cors`, the origin serves separate
 manifest and segment paths for a DASH to DASH to HLS queue. For each
@@ -264,7 +280,7 @@ registered player provides the clock and playback state. Media element loads
 get an opaque Cast ID to keep signed URLs out of that field. Codec probes use
 `canPlayType` or the Cast API. The experimental MediaSource path accepts
 separate clear H.264 and AAC-LC fragmented MP4 buffers and publishes a
-growing HLS presentation. See [runtime limits](../../docs/cast-compatibility.md)
+growing HLS or DASH presentation. See [runtime limits](../../docs/cast-compatibility.md)
 before using it with longer material.
 
 Inline scripts, same-origin modules, dynamically appended same-origin scripts

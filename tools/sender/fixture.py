@@ -391,6 +391,10 @@ def respond(ws, origin):
                     "type": "state", "sessionId": cmd["sessionId"], "loadId": media["loadId"],
                     "playerState": state, "currentTime": 0, "duration": 60,
                 }))
+        elif action == "window" and origin.page == "/mse":
+            assert cmd["loadId"] == media["loadId"]
+            origin.window_start = cmd["windowStart"]
+            continue
         elif action == "tracks":
             for track in cmd.get("addedTracks", []):
                 assert not track["trackContentId"].startswith(root)
@@ -1881,6 +1885,9 @@ def run(
     with ExitStack() as stack:
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Origin))
         origin.reference = Path(reference).resolve() if name == "reference" else None
+        origin.mse_dash = name in ("mse-dash", "mse-window-dash")
+        if origin.mse_dash:
+            name = name.removesuffix("-dash")
         origin.live_receiver = live_receiver
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
@@ -2021,6 +2028,8 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
     )
     if dynamic:
         command.append(str(origin.server_port) if origin else "--live")
+        if origin and origin.mse_dash:
+            command.append("--dash")
     receiver = stack.enter_context(process(*command))
     bridge = port(receiver, "player")
     if android:

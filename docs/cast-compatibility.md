@@ -507,31 +507,61 @@ accepts separate clear AVC and AAC-LC fMP4 tracks on one attached element.
 The [fragment parser](../crates/vibecast-runtime/src/mse.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
 timing, defaults and single-entry edit lists. A partial box stays pending
-across appends. Complete fragments become load-local HLS resources
-without transcoding. [hls_m3u8](https://docs.rs/hls_m3u8/0.8.0/hls_m3u8/) writes
-the master and sliding media playlists. The player reads the same opaque bridge URLs used by
-other generated media. `endOfStream()` finishes both playlists.
+across appends. Both output formats use the same opaque bridge URLs for
+initialization files and complete fragments. Neither path transcodes media.
 
-`test mse` generates 12 seconds of video and a test tone, splits the first box
-header across appends and checks both playlist durations after encoder
-delay. It withholds the second half until a player reports PLAYING. The
+- By default [hls_m3u8](https://docs.rs/hls_m3u8/0.8.0/hls_m3u8/) writes
+  the HLS master and sliding playlists. `endOfStream()` adds ENDLIST.
+- Set `mse_dash = true` under `[cast]` to synthesize a DASH MPD instead.
+  The [DASH writer](../crates/vibecast-runtime/src/mse/dash.rs) uses
+  [quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) and publishes a
+  single period with one representation per track. Each SegmentTimeline
+  uses the track's timescale, with absolute timestamps and monotonically
+  increasing segment numbers. The period keeps a whole-second availability
+  origin across updates so converting between track clocks does not introduce
+  fractional ticks. At end of stream the MPD becomes static with the full
+  presentation duration. The setting does not affect direct manifest loads.
+
+`test mse` and `test mse-dash` generate 12 seconds of video and a test tone, split the first box
+header across appends and check both track durations after encoder
+delay. The sender withholds the second half until a player reports PLAYING. The
 decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
 limits are 16 MiB per append, 64 MiB retained per presentation and 4,096
 fragments per track. When an append needs more space, the runtime evicts
-complete fragments behind playback. It keeps one target duration behind
-the reported position and at least three target durations in each playlist.
+complete fragments behind playback. Both tracks use the longest target
+duration as the safety margin behind the reported position, keeping at
+least three target durations in each playlist.
 Sequence numbers advance without reusing segment URLs. An append that
 cannot fit raises `QuotaExceededError` without discarding the old window.
 These limits cover media payloads. Allocator capacity, in-flight responses
 and JavaScript copies can require additional memory.
 
-`test mse-window` crosses the byte limit with a 24-second, 24 Mb/s fixture.
-Chrome reports the absolute playback time. Desktop Kodi can rebase its clock
-to the start of the retained window. Its Cast position can therefore move
-backward and repeated eviction can stall on a window-relative clock.
-The harness checks the reported duration against the remaining window and
-verifies elapsed playback and natural completion in either case.
+The media provider reports the intersection of retained audio and video
+ranges. Cast status and seek bounds refresh even when the player is paused.
+Eviction triggers a load-scoped `window` message through the bridge
+with `windowStart` in presentation seconds. Players using absolute time
+can ignore it. The Kodi add-on keeps the old offset while buffered segments
+still use it, then chooses the closest match to the previous position from
+the last eight origins. It can also reconcile a clock change that preceded
+the notification by one report. This is a heuristic. A large local rewind during a
+pending clock change could look like a change of origin.
+
+`test mse-window` and `test mse-window-dash` generate 40 seconds at 24 Mb/s
+and force three evictions.
+The simulated player checks the Cast range after each one, retirement of old
+URLs and byte identity of retained segments. For real players the sender
+requires playback to reach 36 seconds, a seek back to 30 seconds, replay
+past 37 seconds and natural completion after at least 42 seconds elapsed.
+Chrome also reports decoded video frames and audio bytes.
+
+In desktop tests, Shaka in Chrome completed both workloads in both formats.
+Kodi 22 with InputStream Adaptive 22.3.25 completed the short workloads.
+Rolling DASH completed repeated runs after the timing changes. Rolling
+HLS remained intermittent, including a stall near 39.7 seconds without
+a natural completion event. These checks cover separate clear AVC and
+AAC tracks on macOS. They do not measure gapless audio at the output or
+establish compatibility on Android TV.
 
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.

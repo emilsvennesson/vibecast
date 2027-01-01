@@ -42,11 +42,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let receiver = if let Some(port) = std::env::args().nth(1) {
         // No bundled providers: a successful launch must come from this catalog.
         let mut registry = vibecast_core::AppRegistry::new(vec![])?;
-        let resolver = if port == "--live" {
+        let mut resolver = if port == "--live" {
             config.web_resolver()
         } else {
             vibecast_runtime::Resolver::loopback(port.parse()?)
         };
+        resolver.profile.mse_dash = std::env::args().nth(2).as_deref() == Some("--dash");
         registry.set_resolver(Arc::new(resolver), true);
         vibecast_platform::run_with_registry(config, inputs, observer, registry).await?
     } else {

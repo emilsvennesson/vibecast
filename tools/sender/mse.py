@@ -4,14 +4,18 @@ import json
 import subprocess
 import tempfile
 import time
+from xml.etree import ElementTree
+from urllib.parse import urljoin
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
+from fixture import media_request
 from sender import IDS, launch, send, wait_for
 
 
 def generate(stack, origin, rolling):
     origin.rolling = rolling
+    origin.window_start = 0
     # Constant bitrate exercises real decoder input and crosses 64 MiB after 22 s.
     rate = ["-b:v", "24M", "-maxrate", "24M", "-bufsize", "24M",
             "-x264-params", "nal-hrd=cbr"] if rolling else []
@@ -19,7 +23,7 @@ def generate(stack, origin, rolling):
     subprocess.run([
         "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=523:sample_rate=48000",
-        "-t", "24" if rolling else "12", "-c:v", "libx264", "-profile:v", "baseline",
+        "-t", "40" if rolling else "12", "-c:v", "libx264", "-profile:v", "baseline",
         "-level", "4.1" if rolling else "3.0", *rate,
         "-g", "48", "-sc_threshold", "0", "-c:a", "aac", "-f", "dash", "-seg_duration", "2",
         str(root / "media.mpd"),
@@ -27,8 +31,47 @@ def generate(stack, origin, rolling):
     origin.fragments = {p.name: p.read_bytes() for p in root.glob("*.m4s")}
 
 
+def inspect_mpd(origin, end, closed):
+    with urlopen(origin.playlist, timeout=5) as reply:
+        assert reply.headers.get_content_type() == "application/dash+xml"
+        root = ElementTree.fromstring(reply.read())
+    assert root.tag == "{urn:mpeg:dash:schema:mpd:2011}MPD"
+    if closed:
+        assert root.get("type") == "static"
+        assert root.get("availabilityStartTime") == origin.availability_start
+        assert root.find("{*}Period").get("duration") == root.get("mediaPresentationDuration")
+        assert abs(float(root.attrib["mediaPresentationDuration"][2:-1]) - end) < 0.01
+    else:
+        assert root.get("type") == "dynamic" and root.get("minimumUpdatePeriod")
+        assert root.get("availabilityStartTime") and root.get("publishTime")
+        origin.availability_start = root.attrib["availabilityStartTime"]
+        assert "." not in origin.availability_start
+    tracks = {}
+    for rep in root.findall(".//{*}Representation"):
+        kind = rep.attrib["id"]
+        template = rep.find("{*}SegmentTemplate")
+        scale = int(template.attrib["timescale"])
+        number = int(template.attrib["startNumber"])
+        segments = template.findall("{*}SegmentTimeline/{*}S")
+        position = int(segments[0].attrib["t"])
+        assert abs(position / scale - 2 * number) < 0.1
+        urls = [template.attrib["initialization"]]
+        for i, segment in enumerate(segments, number):
+            assert int(segment.attrib["t"]) == position
+            position += int(segment.attrib["d"])
+            urls.append(template.attrib["media"].replace("$Number$", str(i)))
+        assert abs(position / scale - end) < 0.1
+        tracks[kind] = number, urls
+    assert set(tracks) == {"audio", "video"}
+    return tracks
+
+
 def probe(origin, url):
     origin.playlist = url
+    if origin.mse_dash:
+        assert url.endswith("index.mpd")
+        inspect_mpd(origin, 6, False)
+        return
     with urlopen(url, timeout=5) as reply:
         assert b'audio.m3u8' in reply.read()
     with urlopen(url.replace("index.m3u8","video.m3u8"), timeout=5) as reply:
@@ -59,14 +102,27 @@ def exercise(cast, origin, player):
     wait_for("initial playback", lambda: mc.status.player_state == "PLAYING", 18)
     started = time.monotonic()
     if origin.rolling:
-        assert sum(map(len, origin.fragments.values())) > 64 * 1024 * 1024
+        assert sum(map(len, origin.fragments.values())) > 100 * 1024 * 1024
         for i in range(4, 11):
             assert feed(i, i + 1) == 0
-        if not player:
-            mc.seek(10)
-        wait_for("playback before eviction", lambda: mc.status.current_time >= 10, 20)
-        start = feed(11, 13, True)
-        assert 0 < start < mc.status.current_time, start
+        previous = 0
+        for index, position in enumerate((10, 18, 26)):
+            if not player:
+                mc.seek(position)
+            wait_for(f"presentation time {position}", lambda: mc.status.current_time >= position, 18)
+            first = 11 + index * 4
+            start = feed(first, first + 2, index == 2)
+            assert previous < start < mc.status.current_time, (previous, start, mc.status.current_time)
+            if not player:
+                wait_for("window update before next player report",
+                         lambda: abs(origin.window_start - start) < 0.1, 2)
+                window = media_request(cast, "GET_STATUS")["status"][0]["liveSeekableRange"]
+                assert abs(window["start"] - start) < 0.1, window
+                assert abs(window["end"] - (first + 1) * 2) < 0.1, window
+                assert window["isMovingWindow"] and window["isLiveDone"] == (index == 2)
+            if index < 2:
+                feed(first + 2, first + 4)
+            previous = start
         if not player:
             inspect_window(origin)
             mc.stop()
@@ -76,28 +132,36 @@ def exercise(cast, origin, player):
         feed(4, 7, True)
     if player:
         if origin.rolling:
-            # Some players rebase their clock to the first retained fragment.
-            # Require both a matching window length and a full playback run.
-            def tail():
-                status = mc.status
-                if status.current_time > 21:
-                    return "absolute"
-                if (status.duration and abs(status.duration + start - 24) < 0.1
-                        and status.current_time + start > 21 and time.monotonic() - started > 21):
-                    return "window-relative"
-                return None
-
-            wait_for("playback across eviction", tail, 24)
-            print(f"{player} clock {tail()}, retained from {start:.3f}s")
+            wait_for("tail of final window", lambda: mc.status.current_time >= 36, 20)
+            mc.seek(30)
+            wait_for("seek inside final window", lambda: 29 <= mc.status.current_time <= 32)
+            wait_for("replay through final window", lambda: mc.status.current_time > 37, 15)
         else:
             wait_for("playback across appended fragments", lambda: mc.status.current_time > 9, 20)
         if hasattr(origin, "playback_info"):
             decoded = origin.playback_info()
-            assert decoded["frames"] >= (480 if origin.rolling else 200) and decoded["audio"] > 0, decoded
+            assert decoded["frames"] >= (850 if origin.rolling else 200) and decoded["audio"] > 0, decoded
         wait_for("natural end", lambda: mc.status.player_state == "IDLE"
                  and mc.status.idle_reason == "FINISHED", 15)
         if origin.rolling:
-            assert time.monotonic() - started >= 22
+            assert time.monotonic() - started >= 42
+    elif origin.mse_dash:
+        # ffprobe builds without libxml2 lack the DASH demuxer. Feed each
+        # track using the initialization and media URLs from the MPD.
+        for kind, (sequence, urls) in inspect_mpd(origin, 12, True).items():
+            assert sequence == 0
+            data = bytearray()
+            for name in urls:
+                with urlopen(urljoin(origin.playlist, name), timeout=5) as response:
+                    data.extend(response.read())
+            decoded = subprocess.check_output([
+                "ffprobe", "-v", "error", "-count_frames", "-show_entries",
+                "stream=codec_type,nb_read_frames", "-of", "json", "pipe:0",
+            ], input=data, timeout=20)
+            stream, = json.loads(decoded)["streams"]
+            assert stream["codec_type"] == kind
+            assert int(stream["nb_read_frames"]) >= (288 if kind == "video" else 562)
+        mc.stop()
     else:
         for track in ("audio", "video"):
             with urlopen(origin.playlist.replace("index.m3u8", track + ".m3u8"), timeout=5) as reply:
@@ -117,14 +181,18 @@ def exercise(cast, origin, player):
 
 def inspect_window(origin):
     def read(name):
-        with urlopen(origin.playlist.replace("index.m3u8", name), timeout=5) as reply:
+        with urlopen(urljoin(origin.playlist, name), timeout=5) as reply:
             return reply.read()
 
+    mpd = inspect_mpd(origin, 40, True) if origin.mse_dash else None
     for i, track in enumerate(("video", "audio")):
-        lines = read(track + ".m3u8").decode().splitlines()
-        assert lines[-1] == "#EXT-X-ENDLIST"
-        sequence = next(int(line.split(":")[1]) for line in lines if line.startswith("#EXT-X-MEDIA-SEQUENCE:"))
-        assert 0 < sequence < 5
+        if mpd:
+            sequence, lines = mpd[track]
+        else:
+            lines = read(track + ".m3u8").decode().splitlines()
+            assert lines[-1] == "#EXT-X-ENDLIST"
+            sequence = next(int(line.split(":")[1]) for line in lines if line.startswith("#EXT-X-MEDIA-SEQUENCE:"))
+        assert 10 <= sequence <= 12, sequence
         assert f"{track}-{sequence}.m4s" in lines
         try:
             read(f"{track}-0.m4s")
@@ -132,5 +200,5 @@ def inspect_window(origin):
         except HTTPError as error:
             error.close()
             assert error.code == 404
-        assert read(f"{track}-5.m4s") == origin.fragments[f"chunk-stream{i}-00006.m4s"]
+        assert read(f"{track}-15.m4s") == origin.fragments[f"chunk-stream{i}-00016.m4s"]
         assert read(f"{track}.mp4") == origin.fragments[f"init-stream{i}.m4s"]
