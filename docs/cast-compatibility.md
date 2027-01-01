@@ -535,8 +535,15 @@ uses the track's timescale and absolute timestamps. DASH `$Time$` URLs keep
 retained fragments stable when other fragments are removed or reinserted. The period keeps a whole-second availability
 origin across updates so converting between track clocks does not introduce
 fractional ticks. At end of stream the MPD becomes static with the full
-presentation duration. Apps that supply a manifest URL continue to use
-their original format, including HLS.
+presentation duration. For the media element and multiplexed buffers,
+the last audio and video ranges extend to the longest track end before
+intersection. This changes the reported ranges only. The MPD keeps the
+original sample timestamps. Apps that supply a manifest URL continue to
+use their original format, including HLS.
+
+`test mse-mux` sends both tracks in one fragmented MP4, verifies both
+DASH outputs with ffprobe and checks a cut across both tracks. It also
+supports playback on Chrome and desktop Kodi.
 
 `test mse` generates 12 seconds of video and a test tone, splits the first box
 header across appends and checks both track durations after encoder

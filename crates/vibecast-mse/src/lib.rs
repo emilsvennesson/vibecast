@@ -321,10 +321,18 @@ impl Track {
 impl State {
     fn buffered(&self) -> Vec<TimeRange> {
         let mut tracks = self.tracks.values().map(Track::ranges);
-        let first = tracks.next().unwrap_or_default();
-        let Some(second) = tracks.next() else {
+        let mut first = tracks.next().unwrap_or_default();
+        let Some(mut second) = tracks.next() else {
             return first;
         };
+        // At end of stream MSE extends only the last range of each track
+        // to the highest end time before intersecting. Never bridge holes.
+        if self.ended {
+            if let (Some(a), Some(b)) = (first.last_mut(), second.last_mut()) {
+                a.end = a.end.max(b.end);
+                b.end = a.end;
+            }
+        }
         // One audio and one video track at most. Only their intersection plays.
         let mut common = Vec::new();
         let (mut i, mut j) = (0, 0);
@@ -524,21 +532,21 @@ impl Presentation {
         true
     }
 
-    pub fn end(&self) -> bool {
-        let Ok(mut state) = self.0.lock() else {
-            return false;
-        };
-        if state.mux.as_ref().is_some_and(|b| !b.is_empty())
-            || state.tracks.is_empty()
-            || state
+    /// Seal the presentation and return its longest track end, including
+    /// the zero duration of an empty media source.
+    pub fn end(&self) -> Option<f64> {
+        let mut state = self.0.lock().ok()?;
+        // Partial parser input is not an outstanding update. Leave it
+        // unpublished so a later append can reopen and finish the box.
+        state.ended = true;
+        Some(
+            state
                 .tracks
                 .values()
-                .any(|t| !t.pending.is_empty() || t.segments.is_empty())
-        {
-            return false;
-        }
-        state.ended = true;
-        true
+                .filter_map(Track::range)
+                .map(|r| r[1])
+                .fold(0., f64::max),
+        )
     }
 }
 
@@ -697,6 +705,12 @@ mod tests {
         assert!(video.ends_with(b"VVWW"));
         assert_eq!(source.ranges("mux"), [0.01, 2048. / 48000.]);
         assert_eq!(source.retained_bytes(), 8 + audio.len() + video.len());
+        assert_eq!(source.end(), Some(2528. / 48000.));
+        assert_eq!(source.ranges("mux"), [0.01, 2528. / 48000.]);
+        assert_eq!(source.ranges("audio"), [0., 2048. / 48000.]);
+        assert!(source.remove("mux", 0., f64::INFINITY));
+        assert!(source.ranges("mux").is_empty());
+        assert_eq!(source.end(), Some(0.));
         source.remove_track("mux");
         assert_eq!(source.retained_bytes(), 0);
     }
@@ -716,7 +730,9 @@ mod tests {
             assert!(source.ranges("audio").is_empty());
             assert!(source.read("audio-0.m4s").is_none());
         }
-        assert!(!source.end());
+        assert_eq!(source.end(), Some(0.));
+        assert!(source.read("audio-0.m4s").is_none());
+        source.make_room(1, 0.).unwrap();
         let next = fragment(3072);
         let tail = [&bytes[bytes.len() - 1..], &next].concat();
         source.append("audio", &tail).unwrap();
@@ -725,7 +741,7 @@ mod tests {
         assert_eq!(source.read("audio-2048.m4s").unwrap().0, next);
         assert!(source.read("../audio-2048.m4s").is_none());
         assert!(source.read("video-0.m4s").is_none());
-        assert!(source.end());
+        source.end().unwrap();
         assert!(source.append("audio", &next).is_none());
         assert!(source.read("audio.m3u8").is_none());
         assert!(source.read("index.m3u8").is_none());
@@ -764,7 +780,7 @@ mod tests {
         assert!(!origin.contains('.'));
         source.append("audio", &fragment(3072)).unwrap();
         assert_eq!(snapshot(), (kind, origin.clone()));
-        assert!(source.end());
+        source.end().unwrap();
         assert_eq!(snapshot(), ("static".into(), origin));
     }
 
@@ -781,7 +797,7 @@ mod tests {
                 source.append(kind, &fragment(n * 3072)).unwrap();
             }
         }
-        assert!(source.end());
+        source.end().unwrap();
         assert!(source.remove("video", 2., 4.));
         assert!(source.remove("audio", 6., 8.));
         assert_eq!(source.ranges(""), [0., 2., 4., 6., 8., 10.]);
@@ -923,7 +939,7 @@ mod tests {
             source.read("audio-18432.m4s").unwrap().0,
             fragment(6 * 3072)
         );
-        assert!(source.end());
+        source.end().unwrap();
         let range = source.buffered().unwrap()[0];
         assert_eq!((range.start, range.end), (12., 18.));
         assert_eq!(
@@ -944,7 +960,7 @@ mod tests {
             .tracks
             .insert("audio".into(), audio);
         source.append("audio", &fragment(30720)).unwrap();
-        assert!(source.end());
+        source.end().unwrap();
         assert!(source.reset());
         assert!(source.buffered().unwrap().is_empty());
         assert!(source.read("audio-30720.m4s").is_none());
@@ -956,7 +972,7 @@ mod tests {
         source.append("audio", &next).unwrap();
         assert_eq!(source.0.lock().unwrap().used, 4 + next.len());
         assert_eq!(source.read("audio-3072.m4s").unwrap().0, next);
-        assert!(source.end());
+        source.end().unwrap();
     }
 
     #[test]
@@ -977,6 +993,6 @@ mod tests {
         source.append("audio", &fragment(0)).unwrap();
         assert!(source.append("audio", &fragment(0)).is_none());
         assert!(source.read("audio-2048.m4s").is_none());
-        assert!(source.end());
+        source.end().unwrap();
     }
 }

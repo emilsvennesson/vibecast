@@ -47,12 +47,14 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       queue(el,"durationchange");
     }
   }
-  function updateRanges(source) {
+  function updateRanges(source, finalDuration) {
     const tracks = [...source.sourceBuffers];
     for (const b of tracks) b[snapshot] = ranges(mediaRanges(source.id,b.kind));
     source.element.buffered = tracks.every(b => b.buffered.length)
       ? ranges(mediaRanges(source.id,"")) : ranges();
-    if (source.element.buffered.length || !Number.isNaN(source.duration)) {
+    if (finalDuration != null) {
+      setDuration(source,finalDuration);
+    } else if (source.element.buffered.length || !Number.isNaN(source.duration)) {
       const duration = Number.isNaN(source.duration) ? Infinity : source.duration;
       setDuration(source,Math.max(duration,...tracks.map(t => t.buffered.length ? last(t.buffered) : 0)));
     }
@@ -214,11 +216,13 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       updateRanges(this);
     }
     endOfStream(error) {
-      if (error || this.readyState !== "open" || [...this.sourceBuffers].some(b=>b.updating) ||
-          !end(this.id,false)) throw invalidState();
+      if (error || this.readyState !== "open" || [...this.sourceBuffers].some(b=>b.updating))
+        throw invalidState();
+      const duration = end(this.id,false);
+      if (duration == null) throw invalidState();
       this.readyState = "ended";
-      setDuration(this,Math.max(...[...this.sourceBuffers].map(b => last(b.buffered))));
-      fire(this,"sourceended");
+      queue(this,"sourceended");
+      updateRanges(this,duration);
     }
   }
   const proto = HTMLMediaElement.prototype;

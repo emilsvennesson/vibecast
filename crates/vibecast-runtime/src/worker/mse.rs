@@ -133,9 +133,9 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         Function::new(ctx.clone(), move |id: String, detach: bool| {
             let mut sources = owner.presentations.borrow_mut();
             if detach {
-                sources.remove(&id).is_some()
+                sources.remove(&id).map(|_| 0.0)
             } else {
-                sources.get(&id).is_some_and(|source| source.end())
+                sources.get(&id)?.end()
             }
         })?,
     )?;
