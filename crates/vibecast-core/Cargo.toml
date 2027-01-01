@@ -26,6 +26,7 @@ http.workspace = true
 url.workspace = true
 uuid.workspace = true
 regex.workspace = true
+roxmltree.workspace = true
 futures-util.workspace = true
 
 [dev-dependencies]

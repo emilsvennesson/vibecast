@@ -68,10 +68,28 @@ class Origin(BaseHTTPRequestHandler):
             self.server.waiting_page.set()
             time.sleep(0.5)
             body = b"[110,130]"
+        elif self.path == "/schedule.xml":
+            mime = "application/xml"
+            body = f"""<v:VMAP xmlns:v="http://www.iab.net/videosuite/vmap">
+              <v:AdBreak timeOffset="start" breakId="intro" breakType="linear">
+                <v:AdSource><v:AdTagURI><![CDATA[{root}/wrapper.xml]]></v:AdTagURI></v:AdSource>
+              </v:AdBreak></v:VMAP>""".encode()
+        elif self.path == "/wrapper.xml":
+            mime = "application/xml"
+            body = f"""<VAST><Ad><Wrapper><VASTAdTagURI>{root}/spot.xml</VASTAdTagURI>
+                     </Wrapper></Ad></VAST>""".encode()
+        elif self.path == "/spot.xml":
+            mime = "application/xml"
+            body = f"""<VAST version="3.0"><Ad><InLine><AdTitle>Sample</AdTitle>
+              <Creatives><Creative><Linear skipoffset="0%">
+                <Duration>00:01:00</Duration><MediaFiles>
+                  <MediaFile type="audio/wav"><![CDATA[{root}/second.wav]]></MediaFile>
+                </MediaFiles>
+              </Linear></Creative></Creatives></InLine></Ad></VAST>""".encode()
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/stitched"):
+        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/stitched"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -445,6 +463,41 @@ def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
         return channel.replies[expect]
     finally:
         cast.unregister_handler(channel)
+
+
+def exercise_vast(cast, origin, player, cast_port, dynamic):
+    launch(cast, IDS["default"])
+    media = {"contentId": "main", "contentType": origin.mime, "contentUrl": origin.root + origin.media}
+    if not dynamic:
+        media["vmapAdsRequest"] = {"adTagUrl": origin.root + "/schedule.xml"}
+    media_request(cast, "LOAD", autoplay=True, media=media)
+
+    def status(sender):
+        return media_request(sender, "GET_STATUS")["status"][0]
+
+    def playing(clip):
+        current = status(cast)
+        ad = current.get("breakStatus", {})
+        clock = ad.get("currentBreakClipTime", current["currentTime"])
+        return (current["playerState"] == "PLAYING" and ad.get("breakClipId") == clip
+                and (not player or clock > 0.3))
+
+    wait_for("VMAP pre-roll", lambda: playing("GENERATED:0"))
+    with connect("127.0.0.1", cast_port) as peer:
+        peer.media_controller.block_until_active(timeout=5)
+        entry = status(peer)
+        assert entry["breakStatus"]["breakId"] == "intro"
+        assert entry["media"]["breaks"][0]["breakClipIds"] == ["GENERATED:0"]
+        clip = entry["media"]["breakClips"][-1]
+        assert clip["title"] == "Sample" and clip["duration"] == 60 and clip["whenSkippable"] == 0
+        assert "/wrapper.xml" not in json.dumps(entry) and "/second.wav" not in json.dumps(entry)
+        if dynamic:
+            assert entry["customData"]["title"] == "Sample"
+        media_request(peer, "SKIP_AD")
+        wait_for("programme after VAST", lambda: playing(None))
+        assert status(peer)["mediaSessionId"] == entry["mediaSessionId"]
+        media_request(cast, "STOP")
+    print("PASS VMAP, VAST wrapper, generated clip, skip and resume", player or "simulated")
 
 
 def exercise_stitched(cast, origin, player, cast_port, dynamic):
@@ -1324,6 +1377,8 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
+    if name == "vast":
+        return exercise_vast(cast, origin, player, cast_port, dynamic)
     if name == "stitched":
         return exercise_stitched(cast, origin, player, cast_port, dynamic)
     if name == "ads":
@@ -1522,7 +1577,7 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
         )
-        if name in ("load","cloud","ads","stitched"):
+        if name in ("load","cloud","ads","vast","stitched"):
             origin.page = "/" + name
         origin.meter = {}
         origin.gaps = {} if name in ("gap", "gapless") else None

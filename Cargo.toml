@@ -75,6 +75,7 @@ axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 
 # Player bridge: manifest normalization (mutable XML tree) + URL resolution
 xot = "0.31"
+roxmltree = "0.21"
 url = "2"
 
 # Object-safe async trait methods for the renderer/handler/app SDK traits

@@ -1,9 +1,9 @@
 // The Cast session and main proxy survive physical player loads for ad clips.
-use super::{AppJob, DeviceHub, Session};
+use super::{vast, AppJob, DeviceHub, Session};
 use cast_media::ClientBreak;
 use cast_messages::{IdleReason, PlayerState, StreamType};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use vibecast_player_api::{PlaybackMediaPayload, PlayerCommand, PlayerReport};
 use vibecast_sdk::{PlaybackMedia, PlaybackStream};
 
@@ -24,6 +24,8 @@ pub(super) struct Resolution {
     generation: i64,
     request: i64,
     groups: Vec<(Value, Vec<Value>)>,
+    generated: Vec<(String, String, Vec<Value>)>,
+    ids: HashSet<String>,
 }
 
 impl Resolution {
@@ -32,15 +34,53 @@ impl Resolution {
         app: &dyn vibecast_sdk::AppSession,
         ctx: &vibecast_sdk::AppContext,
     ) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        let mut next = 0;
+        let mut remaining = 64;
         for (br, clips) in &mut self.groups {
-            *clips = app
+            let intercepted = app
                 .resolve_break_clips(ctx, br.clone(), std::mem::take(clips))
                 .await;
+            for mut clip in intercepted {
+                let Some(request) = clip.get_mut("vastAdsRequest").map(Value::take) else {
+                    clips.push(clip);
+                    continue;
+                };
+                let (Some(id), Some(key)) = (br["id"].as_str(), clip["id"].as_str()) else {
+                    continue;
+                };
+                if remaining == 0 || tokio::time::Instant::now() >= deadline {
+                    continue;
+                }
+                let Ok(mut generated) = tokio::time::timeout_at(
+                    deadline,
+                    vast::resolve(request, &ctx.receiver.capabilities),
+                )
+                .await
+                else {
+                    continue;
+                };
+                generated.truncate(remaining);
+                remaining -= generated.len();
+                for item in &mut generated {
+                    loop {
+                        let name = format!("GENERATED:{next}");
+                        next += 1;
+                        if self.ids.insert(name.clone()) {
+                            item["id"] = name.into();
+                            break;
+                        }
+                    }
+                }
+                clips.extend(generated.iter().cloned());
+                self.generated.push((id.into(), key.into(), generated));
+            }
         }
     }
 }
 
 pub(super) struct Stitched {
+    private: HashMap<String, Value>,
     selected: Vec<usize>,
     omitted: Vec<String>,
     main: PlaybackMediaPayload,
@@ -50,16 +90,31 @@ pub(super) struct Stitched {
 }
 
 impl Session {
-    pub(super) fn prepare_stitched(&mut self, payload: &mut PlaybackMediaPayload) {
-        let Some(info) = &self.coordinator.current_media else {
+    pub(super) fn prepare_stitched(
+        &mut self,
+        payload: &mut PlaybackMediaPayload,
+        ads: &mut cast_messages::AdSchedule,
+    ) {
+        self.stitched = None;
+        if ads.breaks.is_empty() || ads.breaks.iter().any(|b| b["isEmbedded"] == true) {
             return;
-        };
-        if info.ads.breaks.is_empty() || info.ads.breaks.iter().any(|b| b["isEmbedded"] == true) {
-            return;
+        }
+        let mut private = HashMap::new();
+        for clip in &mut ads.break_clips {
+            if let Some(fields) = clip
+                .as_object_mut()
+                .filter(|o| o.contains_key("vastAdsRequest"))
+            {
+                if let Some(key) = fields.get("id").and_then(Value::as_str) {
+                    private.insert(key.to_owned(), Value::Object(fields.clone()));
+                }
+                fields.remove("vastAdsRequest");
+            }
         }
         payload.gapless = false;
         payload.preload_id = None;
         self.stitched = Some(Stitched {
+            private,
             main: payload.clone(),
             selected: vec![],
             omitted: vec![],
@@ -144,6 +199,31 @@ impl Session {
             return None;
         }
         let stitched = self.stitched.as_mut()?;
+        if !resolution.generated.is_empty() {
+            let ads = &mut self.coordinator.current_media.as_mut()?.ads;
+            for (id, key, generated) in resolution.generated {
+                let Some(keys) = ads
+                    .breaks
+                    .iter_mut()
+                    .find(|b| b["id"] == id)
+                    .and_then(|b| b["breakClipIds"].as_array_mut())
+                else {
+                    continue;
+                };
+                let Some(index) = keys.iter().position(|k| *k == key) else {
+                    continue;
+                };
+                keys.splice(index..=index, generated.iter().map(|c| c["id"].clone()));
+                for mut clip in generated {
+                    let name = clip["id"].as_str()?.to_owned();
+                    // Queue snapshots and status carry only a public identifier.
+                    stitched.private.insert(name.clone(), clip.clone());
+                    clip["contentId"] = name.into();
+                    ads.break_clips.push(clip);
+                }
+            }
+            self.coordinator.sync_queue_metadata();
+        }
         for (br, clips) in resolution.groups {
             let Some(id) = br["id"].as_str() else {
                 continue;
@@ -165,12 +245,7 @@ impl Session {
                 else {
                     continue;
                 };
-                if !url::Url::parse(url).is_ok_and(|u| {
-                    matches!(u.scheme(), "http" | "https")
-                        && u.has_host()
-                        && u.username().is_empty()
-                        && u.password().is_none()
-                }) {
+                if !vast::valid_url(url) {
                     continue;
                 }
                 let mut media = PlaybackMedia::new(
@@ -224,9 +299,10 @@ impl DeviceHub {
                     .filter_map(Value::as_str)
                     .filter(|id| seen.insert(*id))
                     .filter_map(|id| {
-                        ads.break_clips
-                            .iter()
-                            .find(|clip| clip["id"] == id)
+                        stitched
+                            .private
+                            .get(id)
+                            .or_else(|| ads.break_clips.iter().find(|clip| clip["id"] == id))
                             .cloned()
                     })
                     .collect();
@@ -240,6 +316,12 @@ impl DeviceHub {
             generation: c.generation,
             request,
             groups,
+            generated: vec![],
+            ids: ads
+                .break_clips
+                .iter()
+                .filter_map(|clip| clip["id"].as_str().map(str::to_owned))
+                .collect(),
         };
         if c.player_state == PlayerState::Playing && !stitched.post {
             self.player

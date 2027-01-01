@@ -375,10 +375,21 @@ When playback resumes, reports before the requested start position do not
 count as another crossing. The dynamic fixture verifies a watched pre-roll,
 a backward seek with replay enabled, then a forward seek with replay disabled.
 
+The host loads VMAP at media resolution, giving manually supplied breaks
+priority. It resolves VAST when entering a client-stitched break. Both take
+inline XML or HTTP(S) ad tags. Supported schedules include start, end,
+clock offsets and percentages with known duration. The resolver handles
+linear creatives, sequenced inline ads and a chain of up to five wrappers.
+It ranks media by resolution within the player's reported bounds, then by
+bitrate. The sender sees generated IDs, titles, durations and skip thresholds.
+The generated media URL stays private. The two-sender `test vast` fixture
+has passed on Chrome and Kodi with both receiver paths.
+
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
-- Resolve VAST/VMAP requests. Implement creative information, tracking
-  and detailed error events.
+- Implement tracking, creative information and detailed error events.
+- Handle mixed wrapper pods, fallback creatives, recurring VMAP breaks,
+  percentages with initially unknown duration and codec-aware selection.
 
 ### Tracks and live media
 

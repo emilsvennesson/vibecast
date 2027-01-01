@@ -1,5 +1,6 @@
 //! Adapt vibecast providers, player reports and proxy registration to Cast sessions.
 mod stitched;
+mod vast;
 use async_trait::async_trait;
 use cast_media::{Command, MediaSession as Coordinator, PreloadKey};
 use cast_messages::{
@@ -60,7 +61,8 @@ struct HubPlaybackController {
 
 #[async_trait]
 impl PlaybackController for HubPlaybackController {
-    async fn load(&self, media: PlaybackMedia) {
+    async fn load(&self, mut media: PlaybackMedia) {
+        vast::schedule(&mut media).await;
         let _ = self
             .tx
             .send(HubEvent::AppPlayback(AppPlaybackEvent {
@@ -1124,7 +1126,7 @@ impl DeviceHub {
             session.discard_preload();
         }
         session.resolving = Some(tokio::spawn(async move {
-            let result = match (envelope, prepared) {
+            let mut result = match (envelope, prepared) {
                 (None, Some(mut media)) if app.finish_preload(&ctx, preload_id, true).await => {
                     media.start_time = load.current_time;
                     Ok(*media)
@@ -1135,6 +1137,12 @@ impl DeviceHub {
                     app.resolve_media(&ctx, &load).await
                 }
             };
+            if let Ok(media) = &mut result {
+                if media.ads.is_none() && load.media.ads.vmap_ads_request.is_some() {
+                    media.ads = Some(load.media.ads.clone());
+                }
+                vast::schedule(media).await;
+            }
             let _ = self_tx
                 .send(HubEvent::MediaResolved(MediaResolved {
                     generation,
@@ -1411,9 +1419,11 @@ impl DeviceHub {
                 }
                 coordinator.resolved();
                 session.playing = true;
+                payload.start_time = cast_media::stream_time(&info.ads, media.start_time);
+                session.prepare_stitched(&mut payload, &mut info.ads);
+                let coordinator = &mut session.coordinator;
                 coordinator.current_media = Some(info.clone());
                 coordinator.sync_queue_metadata();
-                payload.start_time = coordinator.stream_time(media.start_time);
                 coordinator.current_time = payload.start_time;
                 let loading = coordinator.loading_response(request_id, &info);
                 coordinator.player_state = PlayerState::Buffering;
@@ -1426,7 +1436,6 @@ impl DeviceHub {
         self.broadcast(session_id, ns::MEDIA, &loading).await;
         self.broadcast(session_id, ns::MEDIA, &buffering).await;
         if let Some(session) = self.sessions.get_mut(session_id) {
-            session.prepare_stitched(&mut payload);
             if session.start_break(
                 payload.start_time,
                 stitched::Trigger::Load,

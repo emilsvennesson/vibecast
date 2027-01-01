@@ -1,6 +1,7 @@
 // The host owns the playback timeline. Derive receiver events from the
 // unmodified status so repeated sender polls never replay a transition.
 globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
+  class VastAdsRequest {}
   class Break {
     constructor(id, breakClipIds, position) {
       Object.assign(this,{id,breakClipIds,position,isWatched:false});
@@ -145,6 +146,12 @@ globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
     }
   }
   async function status(entry, requestId) {
+    const media = getMedia();
+    if (media && entry.media?.breaks && (media.vmapAdsRequest ||
+        entry.media.breakClips?.some(c=>typeof c?.id === "string" && c.id.startsWith("GENERATED:")))) {
+      media.breaks = entry.media.breaks;
+      media.breakClips = entry.media.breakClips;
+    }
     const next = entry.breakStatus;
     if (next && entry.playerState === "PLAYING") {
       const current = manager.getBreakById(next.breakId);
@@ -170,8 +177,8 @@ globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
       return;
     }
     const br = manager.getBreakById(next.breakId);
-    const clips = resolved.get(next.breakId);
-    const ids = clips?.map(c => c.id) ?? br?.breakClipIds ?? [];
+    const clips = resolved.get(next.breakId)?.filter(c => !c.vastAdsRequest);
+    const ids = clips?.some(c=>c.id === next.breakClipId) ? clips.map(c=>c.id) : br?.breakClipIds ?? [];
     active = {...next,index:ids.indexOf(next.breakClipId),total:ids.length,
       started:sameClip && previous.started,
       duration:clips?.find(c => c.id === next.breakClipId)?.duration ??
@@ -183,5 +190,5 @@ globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
       await fire("BREAK_CLIP_STARTED",active);
     }
   }
-  return {BreakManager,BreakSeekData,BreakClipLoadInterceptorContext,resolve,reset,manager,status,request,select,messages:{Break,BreakClip,BreakStatus}};
+  return {BreakManager,BreakSeekData,BreakClipLoadInterceptorContext,resolve,reset,manager,status,request,select,messages:{Break,BreakClip,BreakStatus,VastAdsRequest}};
 };
