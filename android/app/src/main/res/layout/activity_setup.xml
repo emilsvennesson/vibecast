@@ -20,6 +20,13 @@
             android:orientation="vertical">
             <TextView style="@style/Heading" android:text="@string/setup_title" />
             <TextView
+                android:id="@+id/invalid_certs"
+                style="@style/Caption"
+                android:layout_marginTop="10dp"
+                android:text="@string/invalid_certs"
+                android:textColor="#FFD18A"
+                android:visibility="gone" />
+            <TextView
                 android:id="@+id/help"
                 style="@style/Caption"
                 android:layout_marginTop="10dp"

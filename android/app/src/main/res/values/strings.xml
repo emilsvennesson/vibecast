@@ -5,10 +5,8 @@
     <string name="log_title">Receiver log</string>
     <string name="address_label">Web player</string>
     <string name="ready">Ready to cast</string>
-    <string name="waiting">Connect a player</string>
-    <string name="player_help">Open the web player or connect the Kodi add-on.</string>
     <string name="targets">Select in your app’s Cast menu</string>
-    <string name="invalid_certs">Cannot load certificates</string>
+    <string name="invalid_certs">Invalid certificates. Choose a different file.</string>
     <string name="permission_action">Allow network access</string>
     <string name="network">Connect to your network</string>
     <string name="notification_starting">Cast receiver is starting</string>
@@ -18,6 +16,7 @@
         <item quantity="other">Cast receiver is running · %1$d players</item>
     </plurals>
     <string name="notification_error">Cast receiver error; retrying</string>
+    <string name="certificate_setup">Certificate setup</string>
     <string name="setup_title">Install certificates</string>
     <string name="setup_help">Scan the QR code or open this link on your computer. Then choose certs.json.</string>
     <string name="setup_code">Setup code</string>

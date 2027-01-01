@@ -469,6 +469,8 @@ class CastReceiverService :
         private const val RETRY_MAX_MS = 60_000L
 
         fun reloadCertificates(context: Context) {
+            // Clear the previous failure before the dashboard resumes.
+            ReceiverState.update(ReceiverStatus(ReceiverLifecycle.STARTING))
             context.startForegroundService(Intent(context, CastReceiverService::class.java).setAction(RELOAD_CERTS))
         }
 

@@ -72,6 +72,6 @@
             style="@style/TvAction"
             android:layout_marginStart="14dp"
             android:visibility="gone"
-            android:text="@string/setup_title" />
+            android:text="@string/certificate_setup" />
     </LinearLayout>
 </FrameLayout>

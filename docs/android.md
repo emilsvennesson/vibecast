@@ -30,7 +30,8 @@ updates. Closing the dashboard leaves the receiver running. To stop it,
 choose **Settings → Apps → vibecast → Force stop**. Open the app to restart it.
 
 First launch opens certificate setup. If the receiver cannot load the file,
-choose **Install certificates** to try again.
+setup opens again so you can upload a different file. To replace a file that
+loads but fails when casting, select **Certificate setup**.
 
 ```sh
 # Open the dashboard

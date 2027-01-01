@@ -31,6 +31,7 @@ class SetupActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_setup)
+        findViewById<TextView>(R.id.invalid_certs).isVisible = intent.getBooleanExtra(INVALID_CERTS, false)
         retry = findViewById(R.id.retry)
         qr = findViewById(R.id.qr)
         startSetup()
@@ -121,5 +122,9 @@ class SetupActivity : AppCompatActivity() {
         val pixels = IntArray(size * size) { if (info.modules[it].toInt() == 1) Color.BLACK else Color.WHITE }
         val bitmap = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
         return bitmap.scale(size * 10, size * 10, filter = false)
+    }
+
+    companion object {
+        const val INVALID_CERTS = "invalid_certs"
     }
 }

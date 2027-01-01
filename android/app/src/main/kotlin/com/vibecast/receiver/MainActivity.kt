@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= 37 && needsLanAccess()) {
                 requestLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
             } else {
-                openSetup()
+                startActivity(Intent(this, SetupActivity::class.java))
             }
         }
         if (Build.VERSION.SDK_INT >= 37 && needsLanAccess()) {
@@ -44,15 +44,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun startReceiver() {
         if (Provisioning.certsPath(this) == null) {
-            openSetup()
-            finish()
+            requireSetup(invalid = false)
         } else {
             CastReceiverService.start(this)
         }
     }
 
-    private fun openSetup() {
-        startActivity(Intent(this, SetupActivity::class.java))
+    private fun requireSetup(invalid: Boolean) {
+        if (isFinishing) return
+        startActivity(Intent(this, SetupActivity::class.java).putExtra(SetupActivity.INVALID_CERTS, invalid))
+        finish()
     }
 
     override fun onStart() {
@@ -70,37 +71,31 @@ class MainActivity : AppCompatActivity() {
     private fun renderConnection() {
         val status = findViewById<TextView>(R.id.status)
         val connection = findViewById<TextView>(R.id.connection)
-        val setup = findViewById<TextView>(R.id.setup)
         val address = findViewById<TextView>(R.id.address)
         val state = ReceiverState.current
-        val running = !needsLanAccess() && state.lifecycle == ReceiverLifecycle.RUNNING
-        setup.isVisible = needsLanAccess() || state.lifecycle == ReceiverLifecycle.INVALID_CERTS
+        val permissionNeeded = needsLanAccess()
+        val running = !permissionNeeded && state.lifecycle == ReceiverLifecycle.RUNNING
+        val setup = findViewById<TextView>(R.id.setup)
+        setup.isVisible = permissionNeeded || running || state.lifecycle == ReceiverLifecycle.ERROR
+        setup.setText(if (permissionNeeded) R.string.permission_action else R.string.certificate_setup)
         findViewById<View>(R.id.targets).isVisible = running && state.players.isNotEmpty()
-        findViewById<View>(R.id.address_label).isVisible = running && state.connectionHint.isNotEmpty()
-        address.isVisible = running && state.connectionHint.isNotEmpty()
-        if (needsLanAccess()) {
-            setup.setText(R.string.permission_action)
+        val showAddress = running && state.connectionHint.isNotEmpty()
+        findViewById<View>(R.id.address_label).isVisible = showAddress
+        address.isVisible = showAddress
+        connection.isVisible = !running || state.players.isNotEmpty()
+        if (permissionNeeded) {
             status.setText(R.string.network)
             connection.setText(R.string.setup_permission)
             address.text = ""
             return
         }
-        setup.setText(R.string.setup_title)
         address.text = state.connectionHint
         when (state.lifecycle) {
             ReceiverLifecycle.RUNNING -> {
-                if (state.players.isEmpty()) {
-                    status.setText(R.string.waiting)
-                    connection.setText(R.string.player_help)
-                } else {
-                    status.setText(R.string.ready)
-                    connection.text = state.players.joinToString("  ·  ")
-                }
+                status.setText(R.string.ready)
+                connection.text = state.players.joinToString("  ·  ")
             }
-            ReceiverLifecycle.INVALID_CERTS -> {
-                status.setText(R.string.invalid_certs)
-                connection.text = ""
-            }
+            ReceiverLifecycle.INVALID_CERTS -> requireSetup(invalid = true)
             ReceiverLifecycle.ERROR -> {
                 status.setText(R.string.notification_error)
                 connection.text = state.detail

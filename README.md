@@ -82,6 +82,9 @@ docker run --rm --network host \
 4. Enter the code on the TV if prompted, choose `certs.json` and select
    **Install certificates**.
 
+To replace the file later, select **Certificate setup** on the receiver screen.
+Press Back to cancel without changing the installed certificates.
+
 The receiver starts automatically and runs alongside Android TV's built-in
 Cast receiver. To play video on the TV itself, install the
 [Kodi add-on](kodi/service.vibecast/README.md) on the TV and keep its default
