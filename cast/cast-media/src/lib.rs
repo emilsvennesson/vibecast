@@ -51,6 +51,8 @@ fn invalid_load_field(data: &Value) -> (String, &'static str) {
     (field, kind)
 }
 
+type QueueObserver = Box<dyn Fn(i64, &[QueueItem]) + Send + Sync>;
+
 /// Serialized playback state for one app session.
 pub struct MediaSession {
     pub media_session_id: i64,
@@ -60,6 +62,7 @@ pub struct MediaSession {
     pub current_media: Option<MediaInfo>,
     pub volume: Volume,
     queue: Queue,
+    queue_observer: Option<QueueObserver>,
     /// Allow a receiver-managed queue to supply stable item IDs.
     pub receiver_queue: bool,
     /// Keep long playlists pageable unless the app requests a full list.
@@ -85,6 +88,7 @@ impl MediaSession {
             current_media: None,
             volume,
             queue: Queue::default(),
+            queue_observer: None,
             receiver_queue: false,
             limit_queue_status: true,
             generation: 0,
@@ -95,6 +99,17 @@ impl MediaSession {
             playback_rate_range: None,
             track_control: false,
             active_track_ids: Vec::new(),
+        }
+    }
+
+    /// Deliver full structural changes to the host before sending a size-limited status.
+    pub fn observe_queue(&mut self, observer: impl Fn(i64, &[QueueItem]) + Send + Sync + 'static) {
+        self.queue_observer = Some(Box::new(observer));
+    }
+
+    fn publish_queue(&self) {
+        if let Some(observer) = &self.queue_observer {
+            observer(self.media_session_id, &self.queue.items);
         }
     }
 
@@ -416,6 +431,7 @@ impl MediaSession {
         self.playback_rate = rate;
         self.queue = queue;
         self.media_session_id += 1;
+        self.publish_queue();
         Some(Action::Load(Box::new(load)))
     }
 
@@ -532,6 +548,7 @@ impl MediaSession {
                             .await;
                         return None;
                     };
+                    self.publish_queue();
                     for mut event in events {
                         event["mediaSessionId"] = json!(self.media_session_id);
                         let _ = channel.broadcast(MEDIA, &event).await;
@@ -634,6 +651,7 @@ impl MediaSession {
             _ => None,
         };
         if let Some(mut change) = change {
+            self.publish_queue();
             change["mediaSessionId"] = json!(self.media_session_id);
             let _ = channel.broadcast(MEDIA, &change).await;
         }

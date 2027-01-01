@@ -856,6 +856,21 @@ def exercise_cloud(cast, cast_port, origin):
             assert other["customData"]["order"] == expected
             assert other["customData"]["loads"] == 6
             assert other["queueData"]["sequenceNumber"] == reply["queueData"]["sequenceNumber"]
+
+        media_request(cast, "LOAD", queueData={"id": "long"})
+        wait_for("large playlist", lambda: cast.media_controller.status.title == "Episode 216")
+        order = list(range(200, 228))
+        data = media_request(peer, "GET_STATUS")["status"][0]
+        assert "items" not in data and data["customData"]["order"] == order
+        limited = edit("limit")
+        assert len(limited["items"]) == 1 and limited["customData"]["index"] == 16
+        media_request(peer, "QUEUE_REMOVE", itemIds=[201])
+        order.remove(201)
+        after = media_request(cast, "GET_STATUS", options=3)["status"][0]
+        assert "items" not in after and after["customData"]["order"] == order
+        assert after["customData"]["index"] == 15
+        media_request(peer, "QUEUE_NEXT")
+        wait_for("large queue advance", lambda: cast.media_controller.status.title == "Episode 217")
     cast.media_controller.stop()
     wait_for("stop", lambda: cast.media_controller.status.player_state == "IDLE")
     print("PASS receiver queue, asynchronous pages, stable IDs and two senders")

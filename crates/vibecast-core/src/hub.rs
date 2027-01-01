@@ -171,6 +171,7 @@ struct MediaResolved {
 enum AppJob {
     MediaRequest(Sender, String, Value, Option<u64>),
     MediaResponse(Option<Sender>, Value),
+    QueueItems(i64, Vec<cast_messages::QueueItem>),
     /// A sender connected to the app transport.
     SenderConnected {
         ctx: AppContext,
@@ -239,6 +240,7 @@ async fn run_app_session(
                     }
                 }
             }
+            AppJob::QueueItems(id, items) => app.on_queue_items(&ctx, id, &items).await,
             AppJob::MediaResponse(target, data) => {
                 if let Ok(Some(message)) = app.intercept_media(&ctx, None, data).await {
                     if let Some(sender) = target {
@@ -554,6 +556,16 @@ impl Handler for DeviceHub {
 
         let mut coordinator = Coordinator::new(volume);
         coordinator.receiver_queue = app.manages_queue();
+        if app.intercepts_media() {
+            let jobs = jobs_tx.downgrade();
+            coordinator.observe_queue(move |id, items| {
+                if let Some(jobs) = jobs.upgrade() {
+                    if let Ok(permit) = jobs.try_reserve() {
+                        permit.send(AppJob::QueueItems(id, items.to_vec()));
+                    }
+                }
+            });
+        }
         coordinator.playback_rate_range = self.capabilities.playback_rate_range;
         coordinator.track_control = self.capabilities.track_control;
         let session = Session {

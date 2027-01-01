@@ -420,6 +420,28 @@ impl AppSession for Session {
             .ok_or_else(network::invalid)
     }
 
+    async fn on_queue_items(
+        &self,
+        ctx: &AppContext,
+        session_id: i64,
+        items: &[vibecast_sdk::QueueItem],
+    ) {
+        // Keep individual jobs below the JS input budget even for large metadata.
+        let mut start = 0;
+        while start < items.len() {
+            let mut end = (start + 16).min(items.len());
+            loop {
+                let event = json!({"type":"queueItems","id":session_id,"start":start,"last":end==items.len(),"items":&items[start..end]});
+                match self.0.call(ctx, event).await {
+                    Ok(_) => break,
+                    Err(worker::Error::Limit) if end - start > 1 => end = start + (end - start) / 2,
+                    Err(_) => return,
+                }
+            }
+            start = end;
+        }
+    }
+
     fn manages_queue(&self) -> bool {
         self.0.manages_queue
     }

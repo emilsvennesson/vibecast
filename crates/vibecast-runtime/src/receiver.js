@@ -692,6 +692,8 @@
       await emit(new events.RequestEvent("REQUEST_LOAD", event.data, event.senderId));
       result = await prepareLoad(event.data, interceptors.get("LOAD"));
       if (result.data?.media) publicId = event.contentId;
+    } else if (event.type === "queueItems") {
+      queue.snapshot(event);
     } else if (event.type === "network") {
       result = await network(event, bytes);
     } else if (event.type === "media") {

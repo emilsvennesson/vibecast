@@ -99,8 +99,8 @@ pub use types::{
 
 // Re-export the Cast protocol types apps need so they depend on this crate only.
 pub use cast_messages::{
-    IdleReason, LoadRequest, MediaImage, MediaInfo, MediaMetadata, PlayerState, StreamType, Track,
-    TrackType,
+    IdleReason, LoadRequest, MediaImage, MediaInfo, MediaMetadata, PlayerState, QueueItem,
+    StreamType, Track, TrackType,
 };
 
 // Re-export the HTTP header types used in the license proxy API so app crates
@@ -234,6 +234,15 @@ pub trait AppSession: Send + Sync {
         _envelope: Value,
     ) -> Result<PlaybackMedia, MediaResolveError> {
         self.resolve_media(ctx, request).await
+    }
+
+    /// Full ordered playlist for the receiver, independent of sender status limits.
+    async fn on_queue_items(
+        &self,
+        _ctx: &AppContext,
+        _session_id: i64,
+        _items: &[cast_messages::QueueItem],
+    ) {
     }
 
     /// A receiver queue initializes LOAD before the host selects and resolves an item.

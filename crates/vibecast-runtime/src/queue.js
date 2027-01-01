@@ -49,10 +49,26 @@ globalThis.__queue = (() => {
     if (!Array.isArray(data.items) || !data.items.length) throw Error("empty receiver queue");
     return {...request, queueData:data};
   }
+  // Commit a complete playlist atomically. Sender summaries can omit all items
+  // or include just the current item, even when the queue has many more.
+  let incoming = [], snapshotId;
+  function snapshot({id,start,last,items:page}) {
+    if (!start) incoming = [];
+    if (start !== incoming.length) throw Error("incomplete queue snapshot");
+    incoming.push(...page.map(item => Object.assign(new QueueItem(),item)));
+    if (last) {
+      items = incoming;
+      incoming = [];
+      snapshotId = id;
+    }
+  }
   async function status(entry) {
     const changed = entry.mediaSessionId !== sessionId;
     if (changed || (entry.playerState === "IDLE" && !entry.extendedStatus)) {
-      items = [];
+      if (!changed || snapshotId !== entry.mediaSessionId) {
+        items = [];
+        snapshotId = undefined;
+      }
       current = container = sequence = undefined;
       sessionId = entry.mediaSessionId;
       if (changed && !limit) edit("LIMIT",{enabled:false});
@@ -63,7 +79,14 @@ globalThis.__queue = (() => {
       container = data.containerMetadata;
     }
     if (entry.items?.every(item => item.media)) {
-      items = entry.items.map(item => Object.assign(new QueueItem(),item));
+      if (snapshotId !== sessionId || entry.items.length === items.length) {
+        items = entry.items.map(item => Object.assign(new QueueItem(),item));
+      } else {
+        for (const item of entry.items) {
+          const index = items.findIndex(old => old.itemId === item.itemId);
+          if (index >= 0) items[index] = Object.assign(new QueueItem(),item);
+        }
+      }
     }
     while (pending.length && (pending[0].mediaSessionId !== sessionId ||
            pending[0].sequenceNumber <= sequence || entry.playerState === "IDLE")) {
@@ -126,7 +149,7 @@ globalThis.__queue = (() => {
       sequenceNumber:sequence, items:page, currentItemIndex:index,
       insertBefore:previous ? first : undefined};
   }
-  return {QueueBase, QueueData, QueueItem, QueueManager, manager, initialize, status, request,
+  return {QueueBase, QueueData, QueueItem, QueueManager, manager, initialize, snapshot, status, request,
     bind(send) { enqueue = send; },
     change(event) { if (provider) pending.push(event); },
     enabled: () => !!provider, start(value) { provider = value; }};

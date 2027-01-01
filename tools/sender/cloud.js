@@ -16,6 +16,11 @@ async function page(ids) {
 }
 class Collection extends f.QueueBase {
   async initialize(request) {
+    if (request.queueData?.id === "long") {
+      const items = await page(Array.from({length: 28}, (_, i) => 200 + i));
+      for (const item of items) item.customData = {padding:"x".repeat(3000)};
+      return new f.messages.QueueData("long", "Long", "", "REPEAT_OFF", items, 16);
+    }
     if (request.queueData?.id !== "collection") return null;
     const queue = new f.messages.QueueData("collection", "Episodes", "Test",
       f.messages.RepeatMode.REPEAT_OFF, await page([30, 50]), 1, 0);
@@ -50,6 +55,7 @@ player.setMessageInterceptor("LOAD", request => {
 });
 player.setMessageInterceptor("GET_STATUS", async request => {
   switch (request.customData?.edit) {
+    case "limit": manager.setQueueStatusLimit(true); break;
     case "insert":
       manager.setQueueStatusLimit(false);
       manager.insertItems(await page([40]),50);
