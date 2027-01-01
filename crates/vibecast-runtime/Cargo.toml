@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 uuid.workspace = true
+bytes.workspace = true
+mp4-atom.workspace = true
 vibecast-core = { path = "../vibecast-core" }
 cast-receiver = { path = "../../cast/cast-receiver" }
 vibecast-sdk = { path = "../vibecast-sdk" }

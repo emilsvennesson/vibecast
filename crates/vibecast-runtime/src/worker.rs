@@ -340,6 +340,7 @@ async fn prepare(
                 capabilities,
                 cookies,
                 xhr: Default::default(),
+                presentation: Default::default(),
                 client,
                 handle,
                 cancelled,
@@ -440,8 +441,20 @@ async fn prepare(
                         .enumerate()
                     {
                         if action["type"] == "load" {
-                            if let Some(encoded) = take.call::<_, Option<String>>((i,))? {
-                                loads.insert(i, decode(encoded)?);
+                            if let Some(id) = action["presentation"].as_str() {
+                                let active = host.presentation.borrow();
+                                let (_, source) = active
+                                    .as_ref()
+                                    .filter(|(key, _)| key == id)
+                                    .ok_or(Error::Invalid)?;
+                                loads.insert(
+                                    i,
+                                    vibecast_sdk::StreamSource::Files(vibecast_sdk::MediaFiles(
+                                        source.clone(),
+                                    )),
+                                );
+                            } else if let Some(encoded) = take.call::<_, Option<String>>((i,))? {
+                                loads.insert(i, super::inline_source(decode(encoded)?));
                             }
                         }
                     }
@@ -489,6 +502,7 @@ struct Host {
     capabilities: String,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
+    presentation: std::cell::RefCell<Option<(String, Arc<super::mse::Presentation>)>>,
     client: Client,
     handle: tokio::runtime::Handle,
     cancelled: Arc<AtomicBool>,
@@ -596,6 +610,7 @@ fn navigate(
             capabilities: host.capabilities.clone(),
             cookies: host.cookies.clone(),
             xhr: Default::default(),
+            presentation: Default::default(),
             client: host.client.clone(),
             handle: host.handle.clone(),
             cancelled: host.cancelled.clone(),
@@ -744,6 +759,52 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         let location = rquickjs::Object::new(ctx.clone())?;
         location.set("href", host.page.as_str())?;
         ctx.globals().set("location", location)?;
+        let owner = host.clone();
+        ctx.globals().set(
+            "__openMedia",
+            Function::new(ctx.clone(), move || {
+                let id = uuid::Uuid::new_v4().to_string();
+                owner
+                    .presentation
+                    .replace(Some((id.clone(), Arc::default())));
+                id
+            })?,
+        )?;
+        let owner = host.clone();
+        ctx.globals().set(
+            "__appendMedia",
+            Function::new(
+                ctx.clone(),
+                move |id: String, kind: String, data: Option<String>| {
+                    let active = owner.presentation.borrow();
+                    let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
+                    let Some(data) = data else {
+                        source.abort(&kind);
+                        return Some(Vec::new());
+                    };
+                    if data.len() > (16 * 1024 * 1024usize).div_ceil(3) * 4 || owner.expired() {
+                        return None;
+                    }
+                    source.append(&kind, &STANDARD.decode(data).ok()?)
+                },
+            )?,
+        )?;
+        let owner = host.clone();
+        ctx.globals().set(
+            "__endMedia",
+            Function::new(ctx.clone(), move |id: String, detach: bool| {
+                let mut active = owner.presentation.borrow_mut();
+                let Some((_, source)) = active.as_ref().filter(|(key, _)| key == &id) else {
+                    return false;
+                };
+                if detach {
+                    active.take();
+                    true
+                } else {
+                    source.end()
+                }
+            })?,
+        )?;
         ctx.globals().set(
             "__uuid",
             Function::new(ctx.clone(), || uuid::Uuid::new_v4().to_string())?,
@@ -811,6 +872,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("tracks.js"))?;
         ctx.eval::<(), _>(include_str!("breaks.js"))?;
         ctx.eval::<(), _>(include_str!("queue.js"))?;
+        ctx.eval::<(), _>(include_str!("mse.js"))?;
         ctx.eval::<(), _>(include_str!("receiver.js"))?;
         let selector = Selector::parse("script").map_err(|_| Error::Invalid)?;
         for (i, tag) in document.select(&selector).enumerate() {

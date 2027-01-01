@@ -42,6 +42,10 @@ pub(crate) enum ManifestSource {
     Upstream(String),
     /// Serve these app-generated manifest bytes verbatim (already absolute).
     Inline(Vec<u8>),
+    Files {
+        prefix: String,
+        files: vibecast_sdk::MediaFiles,
+    },
     Media {
         key: String,
         body: bytes::Bytes,
@@ -341,6 +345,14 @@ impl ManifestHandler for SessionProxy {
         headers: HeaderMap,
     ) -> ProxyResult<Option<vibecast_player_api::proxy::MediaResponse>> {
         for route in self.manifest_routes.values() {
+            if let ManifestSource::Files { prefix, files } = &route.source {
+                if let Some(name) = resource.strip_prefix(prefix) {
+                    let Some((bytes, mime)) = files.0.read(name) else {
+                        return Ok(None);
+                    };
+                    return crate::relay::inline(&bytes, mime, method, headers).map(Some);
+                }
+            }
             if let ManifestSource::Media { key, body } = &route.source {
                 if key == resource {
                     return crate::relay::inline(body, &route.content_type, method, headers)
@@ -429,7 +441,7 @@ impl ManifestHandler for SessionProxy {
                     headers: HeaderMap::new(),
                 });
             }
-            (None, ManifestSource::Media { .. }) => {
+            (None, ManifestSource::Media { .. } | ManifestSource::Files { .. }) => {
                 return Ok(error_manifest(404, "not a manifest"))
             }
             (None, ManifestSource::Upstream(url)) => url,
@@ -708,7 +720,7 @@ pub(crate) fn manifest_kind_for(stream: &PlaybackStream) -> Option<ManifestKind>
             let kind = infer_manifest_kind(Some(&stream.content_type), url);
             (kind != ManifestKind::Unknown).then_some(kind)
         }
-        StreamSource::InlineMedia(_) => None,
+        StreamSource::InlineMedia(_) | StreamSource::Files(_) => None,
         StreamSource::InlineManifest(_) => {
             Some(infer_manifest_kind(Some(&stream.content_type), ""))
         }
@@ -729,6 +741,10 @@ pub(crate) fn collect_routes(
             let kind = manifest_kind_for(stream).unwrap_or(ManifestKind::Unknown);
             let source = match &stream.source {
                 StreamSource::Url(url) => ManifestSource::Upstream(url.clone()),
+                StreamSource::Files(files) => ManifestSource::Files {
+                    prefix: format!("{}/", uuid::Uuid::new_v4().simple()),
+                    files: files.clone(),
+                },
                 StreamSource::InlineMedia(media) => ManifestSource::Media {
                     key: uuid::Uuid::new_v4().simple().to_string(),
                     body: media.0.clone(),
@@ -818,7 +834,9 @@ pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
                 // has no player-facing URL, so it is dropped to an empty string.
                 url: match &stream.source {
                     StreamSource::Url(url) => url.clone(),
-                    StreamSource::InlineManifest(_) | StreamSource::InlineMedia(_) => String::new(),
+                    StreamSource::InlineManifest(_)
+                    | StreamSource::InlineMedia(_)
+                    | StreamSource::Files(_) => String::new(),
                 },
                 content_type: stream.content_type.clone(),
                 drm: stream.drm.as_ref().map(|drm| DrmPayload {

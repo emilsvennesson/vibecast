@@ -57,6 +57,33 @@ pub enum StreamSource {
     InlineManifest(String),
     /// A finite, seekable audio or video resource owned by this load.
     InlineMedia(InlineMedia),
+    /// A growing collection of load-local manifests and media segments.
+    Files(MediaFiles),
+}
+
+/// A load-local resource provider. Return only files owned by this presentation.
+pub trait MediaResources: Send + Sync {
+    /// Relative name of the initial manifest.
+    fn entry(&self) -> &'static str;
+    /// Snapshot a file by exact relative name and return its MIME type.
+    fn read(&self, name: &str) -> Option<(bytes::Bytes, &'static str)>;
+}
+
+/// Cloned playback snapshots share the same live provider.
+#[derive(Clone)]
+pub struct MediaFiles(pub std::sync::Arc<dyn MediaResources>);
+
+impl PartialEq for MediaFiles {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for MediaFiles {}
+
+impl std::fmt::Debug for MediaFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MediaFiles")
+    }
 }
 
 /// Immutable media shared across playback snapshots without copying its body.
@@ -103,7 +130,9 @@ impl StreamSource {
     pub fn as_url(&self) -> Option<&str> {
         match self {
             StreamSource::Url(url) => Some(url),
-            StreamSource::InlineManifest(_) | StreamSource::InlineMedia(_) => None,
+            StreamSource::InlineManifest(_)
+            | StreamSource::InlineMedia(_)
+            | StreamSource::Files(_) => None,
         }
     }
 }

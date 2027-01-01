@@ -29,6 +29,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test cloud` | Receiver starts from a collection ID. Two senders exercise async paging, replacement during a slow fetch, queue manager edits, range queries, custom shuffle order, automatic continuation, preload activation and failure recovery. |
 | `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
 | `test live` | Simulate a live edge, explicit zero start, expired pause, DVR bounds, live completion, a non-seekable window and preloaded queue jumps. Add `--dynamic` for receiver clock conversions and live events. With `--chrome "$chrome"` or `--kodi /Applications/Kodi.app`, ffmpeg generates local HLS streams. The sender pauses until its current segment expires and checks that playback resumes in the new window. It also exercises an EVENT playlist directly and through a two-resolution master. The sender pauses through ENDLIST, replays the tail and waits for FINISHED. |
+| `test mse` | Generate separate H.264 and AAC fragments with FFmpeg. A downloaded receiver appends six seconds per track, starts playback, then appends six more seconds and ends the stream. The simulated player uses ffprobe to count decoded frames. Use `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app` to verify playback past the append boundary and natural completion. Run separately from `--all` because it requires FFmpeg. |
 | `test blob` | A downloaded receiver fetches a WAV, reads a range from its Blob URL and revokes it on load. The sender seeks and checks that a second load fails. The simulated player checks HEAD, ranges and cleanup after STOP. Use `--chrome "$chrome"` or `--kodi /Applications/Kodi.app` for real playback. |
 | `test tracks` | A downloaded receiver selects audio and adds WebVTT at playback time. A second sender hides it. Use `--cors --chrome "$chrome"` or `--kodi /Applications/Kodi.app` for dual-audio DASH. |
 | `test controls` | External WebVTT subtitles, track edits, playback rate, absolute and relative seeks, expanded and unexpanded embedded ad clocks, skip thresholds and error replies |
@@ -260,10 +261,10 @@ timers. The runtime supplies the Cast SDK surface itself. No page is rendered.
 Receivers can play an HTTP(S) URL through an audio or video element. The
 registered player provides the clock and playback state. Media element loads
 get an opaque Cast ID to keep signed URLs out of that field. Codec probes use
-`canPlayType` or the Cast API. The runtime does not expose Media Source
-Extensions because it cannot accept JavaScript-fed source buffers. This can
-limit quality to a stream with combined audio and video. A receiver that
-requires MSE cannot use this path.
+`canPlayType` or the Cast API. The experimental MediaSource path accepts
+separate clear H.264 and AAC-LC fragmented MP4 buffers and publishes a
+growing HLS presentation. See [runtime limits](../../docs/cast-compatibility.md)
+before using it with longer material.
 
 Inline scripts, same-origin modules, dynamically appended same-origin scripts
 and relative version landing pages are supported. A remote HTTPS page can also

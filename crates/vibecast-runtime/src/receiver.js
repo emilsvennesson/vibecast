@@ -463,10 +463,19 @@
       return caps.audio.includes(name) || (mime.startsWith("video/") && caps.video.includes(name));
     });
   }
-  // The host can play URLs but does not implement MSE SourceBuffers. Leave
-  // MediaSource absent so feature detection selects ordinary media elements.
   let activeElement, elementMedia, statusContentId, nextLoad = 1;
   const proto = HTMLMediaElement.prototype;
+  const playSource = __installMediaSource(canDisplayType,(el,id) => {
+    activeElement = el;
+    statusContentId = null;
+    publicId = "media-element-" + nextLoad++;
+    media = elementMedia = {contentId:publicId,contentUrl:el.currentSrc,
+      contentType:"application/vnd.apple.mpegurl",streamType:"BUFFERED",
+      metadata:{title:el.title || el.getAttribute("title")}};
+    loading = true;
+    enqueue({type:"load",presentation:id,data:{data:{media,currentTime:el.currentTime,autoplay:true}}});
+  });
+  delete globalThis.__installMediaSource;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {
     get() { return this._time ?? 0; },
@@ -484,6 +493,7 @@
     }
   };
   proto.play = async function() {
+    if (playSource(this)) return;
     const source = this.querySelector("source");
     const url = this.getAttribute("src") ? this.src : source?.src;
     if (!url || !/^(https?|blob):/.test(url)) throw Error("media URL required");

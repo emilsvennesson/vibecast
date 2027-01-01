@@ -48,6 +48,7 @@ scraper = { version = "0.25", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"
+mp4-atom = { version = "0.18", features = ["bytes"] }
 
 # Protobuf (CastV2 wire) — protox is a pure-Rust compiler so no `protoc` binary is needed.
 prost = "0.14"

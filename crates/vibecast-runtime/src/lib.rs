@@ -1,5 +1,6 @@
 //! Experimental media-only web receivers. The player always owns playback.
 #![forbid(unsafe_code)]
+mod mse;
 mod network;
 mod worker;
 
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use vibecast_core::{AppResolver, PreparedApp};
 use vibecast_sdk::{
     AppContext, AppSession, LoadRequest, MediaMetadata, MediaResolveError, MessageDisposition,
-    PlaybackMedia, PlaybackState, PlaybackStream,
+    PlaybackMedia, PlaybackState, PlaybackStream, StreamSource,
 };
 
 const REGISTRY: &str = "https://clients3.google.com/cast/chromecast/device/app";
@@ -172,7 +173,7 @@ fn media(
     ctx: &AppContext,
     mut config: Value,
     original: Option<&LoadRequest>,
-    bytes: Option<Vec<u8>>,
+    source: Option<StreamSource>,
     origin: &str,
 ) -> Result<PlaybackMedia, MediaResolveError> {
     let invalid = || MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA");
@@ -186,7 +187,7 @@ fn media(
     }
     value["requestId"] = json!(0);
     let load: LoadRequest = serde_json::from_value(value).map_err(|_| invalid())?;
-    let mut result = playback(ctx, load, original, bytes)?;
+    let mut result = playback(ctx, load, original, source)?;
 
     if let Some(hooks) = config.get("network") {
         result.network = Some(vibecast_sdk::NetworkHooks {
@@ -234,20 +235,22 @@ fn display_text(value: Option<&str>) -> Option<String> {
     Some(text.to_owned())
 }
 
+fn inline_source(bytes: Vec<u8>) -> StreamSource {
+    StreamSource::InlineMedia(vibecast_sdk::InlineMedia(bytes.into()))
+}
+
 fn playback(
     ctx: &AppContext,
     load: LoadRequest,
     original: Option<&LoadRequest>,
-    bytes: Option<Vec<u8>>,
+    source: Option<StreamSource>,
 ) -> Result<PlaybackMedia, MediaResolveError> {
     let item = load.media;
     let url = item.content_url.as_deref().unwrap_or(&item.content_id);
     let invalid = || MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA");
     let stream = if url.starts_with("blob:") {
         PlaybackStream {
-            source: vibecast_sdk::StreamSource::InlineMedia(vibecast_sdk::InlineMedia(
-                bytes.ok_or_else(invalid)?.into(),
-            )),
+            source: source.ok_or_else(invalid)?,
             ..PlaybackStream::url("", item.content_type)
         }
     } else {
@@ -317,7 +320,7 @@ async fn apply(
     namespaces: &[String],
     senders: &std::collections::HashMap<String, AppContext>,
     response: Value,
-    mut loads: std::collections::HashMap<usize, Vec<u8>>,
+    mut loads: std::collections::HashMap<usize, StreamSource>,
     origin: &str,
 ) -> Result<Value, MediaResolveError> {
     let player = ctx.playback_controller();
@@ -529,7 +532,14 @@ impl AppSession for Session {
         r: &LoadRequest,
     ) -> Option<PlaybackMedia> {
         let (result,bytes)=self.dispatch_bytes(ctx,json!({"type":"PRELOAD","id":id,"data":load_data(r,"PRELOAD"),"contentId":r.media.content_id})).await.ok()?;
-        media(ctx, result, Some(r), bytes, &self.0.origin).ok()
+        media(
+            ctx,
+            result,
+            Some(r),
+            bytes.map(inline_source),
+            &self.0.origin,
+        )
+        .ok()
     }
 
     async fn finish_preload(&self, ctx: &AppContext, id: u64, activate: bool) -> bool {
@@ -680,7 +690,13 @@ impl AppSession for Session {
                 json!({"type":"LOAD","data":data,"contentId":r.media.content_id, "senderId":ctx.sender_id()}),
             )
             .await?;
-        media(ctx, result, Some(r), bytes, &self.0.origin)
+        media(
+            ctx,
+            result,
+            Some(r),
+            bytes.map(inline_source),
+            &self.0.origin,
+        )
     }
     async fn on_sender_connected(&self, ctx: &AppContext, id: &str) {
         let _ = self

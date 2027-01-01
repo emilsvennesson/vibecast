@@ -502,20 +502,30 @@ seeking after revocation on Chrome and Kodi. The simulated player also
 checks range responses and route expiration after STOP. This path requires
 the entire file in memory and does not provide MediaSource.
 
+The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
+accepts separate clear AVC and AAC-LC fMP4 tracks on one attached element.
+The [fragment parser](../crates/vibecast-runtime/src/mse.rs) uses
+[mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
+timing, defaults and single-entry edit lists. A partial box stays pending
+across appends. Complete fragments become load-local HLS EVENT resources
+without transcoding. The player reads the same opaque bridge URLs used by
+other generated media. `endOfStream()` finishes both playlists.
+
+`test mse` generates 12 seconds of video and a test tone, splits the first box
+header across appends and checks both playlist durations after encoder
+delay. It withholds the second half until a player reports PLAYING. The
+decoder check counts 288 video frames and at least 562 audio frames.
+Chrome and desktop Kodi also exercise natural completion. The current
+limits are 16 MiB per append, 64 MiB retained per presentation and 4,096
+fragments per track. A single presentation must fit those limits.
+
 - Add streaming response readers and redirect tests.
-  Check app dependencies on persistent storage,
-  DOM events, workers and other browser APIs separately from the CAF inventory.
-- Follow the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  for type probes, attachment, sourceopen, SourceBuffer append and update
-  events, initialization segments, timestamps, append windows, seek, remove,
-  buffered ranges, quota, eviction, errors and end of stream. Keep MediaSource
-  absent until a supported type can actually play. Preserve URL fallback.
-- Evaluate bounded, session-owned Rust buffers exposed via short-lived bridge
-  URLs and a changing playlist or manifest. Avoid passing large byte arrays
-  through JSON. Prototype separate audio and video fMP4 first, then test WebM,
-  discontinuities, representation changes and seek recovery. A one-time
-  manifest cannot describe ongoing appends. Measure latency and memory on
-  Android TV. This design still needs proof on each player.
+  Check app dependencies on persistent storage, DOM events and workers.
+- Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
+  work on eviction, remove, timestamp offsets, append windows, seek recovery,
+  gaps, representation changes, WebM and error recovery. Only continuous
+  segments with one track per buffer are supported. Measure latency,
+  sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide
   a browser key session or a compatible player decryption system. Preserve
   protection metadata and test authorized playback, renewal and failure

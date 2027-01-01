@@ -298,16 +298,17 @@
   const objects = new Map();
   const lookup = url => objects.get(String(url).split("#",1)[0]);
   URL.createObjectURL = blob => {
-    if (!blobs.has(blob)) throw TypeError("expected Blob");
+    if (!blobs.has(blob) && !(globalThis.MediaSource && blob instanceof MediaSource)) throw TypeError("expected Blob or MediaSource");
     if (objects.size >= 1024) throw Error("object URL limit");
     const url = "blob:" + location.origin + "/" + __uuid();
     objects.set(url,blob);
     return url;
   };
   URL.revokeObjectURL = url => { objects.delete(String(url)); };
+  globalThis.__objectURL = lookup;
   globalThis.__lookupBlob = url => {
     const blob = lookup(url);
-    if (!blob) throw TypeError("unknown object URL");
+    if (!blobs.has(blob)) throw TypeError("unknown object URL");
     return {type:blob.type, bytes:blobs.get(blob)};
   };
   globalThis.__xhrEvent = (raw, bytes) => {
@@ -414,7 +415,7 @@
         const blob = lookup(this.url);
         const range = Object.entries(this.#headers).find(([key]) => key.toLowerCase() === "range");
         Promise.resolve().then(() => {
-          if (!blob || data) return fail();
+          if (!blobs.has(blob) || data) return fail();
           let bytes = blobs.get(blob);
           const headers = {"content-type":blob.type};
           if (range) {

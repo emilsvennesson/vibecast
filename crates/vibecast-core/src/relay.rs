@@ -322,13 +322,17 @@ pub(crate) fn inline(
 ) -> ProxyResult<MediaResponse> {
     let size = body.len();
     let mime = mime.split(';').next().unwrap_or("").trim();
-    let mime = if mime.starts_with("audio/") || mime.starts_with("video/") {
+    let mime = if mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime == "application/vnd.apple.mpegurl"
+    {
         mime
     } else {
         "application/octet-stream"
     };
     let mut out = http::Response::builder()
         .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "no-store")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCEPT_RANGES, "bytes");
     let range = match headers

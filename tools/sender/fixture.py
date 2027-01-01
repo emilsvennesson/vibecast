@@ -111,10 +111,12 @@ class Origin(BaseHTTPRequestHandler):
                   <MediaFile type="audio/wav"><![CDATA[{root}/second.wav]]></MediaFile>
                 </MediaFiles>
               </Linear></Creative></Creatives></InLine></Ad></VAST>""".encode()
+        elif self.path[1:] in getattr(self.server, "fragments", {}):
+            mime, body = "application/octet-stream", self.server.fragments[self.path[1:]]
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob"):
+        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -344,7 +346,10 @@ def respond(ws, origin):
                 for _ in range(2):
                     ws.send(json.dumps(dict(report, playerState="IDLE", idleReason="FINISHED")))
                 continue
-            if origin.page == "/blob":
+            if origin.page == "/mse":
+                import mse
+                mse.probe(origin, url)
+            elif origin.page == "/blob":
                 assert re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/manifest/[^/]+/media/[a-f0-9]{32}",url)
                 origin.blob_url = url
                 with urlopen(Request(url, method="HEAD"), timeout=5) as reply:
@@ -358,7 +363,7 @@ def respond(ws, origin):
             elif url not in (root + "/audio.wav", root + "/second.wav", root + "/short-ad.wav"):
                 raise ValueError("unexpected audio route")
             with urlopen(url, timeout=5) as response:
-                if response.read()[:4] != b"RIFF":
+                if origin.page != "/mse" and response.read()[:4] != b"RIFF":
                     raise ValueError("not audio")
             media = cmd["media"]
             if url == root + "/short-ad.wav":
@@ -1668,6 +1673,9 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
+    if name == "mse":
+        import mse
+        return mse.exercise(cast, origin, player)
     if name == "blob":
         return exercise_blob(cast, origin)
     if name == "live":
@@ -1877,7 +1885,7 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
         )
-        if name in ("load","cloud","ads","vast","tracks","live","stitched","blob"):
+        if name in ("load","cloud","ads","vast","tracks","live","stitched","blob","mse"):
             origin.page = "/" + name
         origin.visibility = []
         origin.subtitle_visible = lambda: origin.visibility[-1:] == ["/subtitle-on"]
@@ -1900,7 +1908,10 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name == "live" and (chrome or kodi):
+        if name == "mse":
+            import mse
+            mse.generate(stack, origin)
+        elif name == "live" and (chrome or kodi):
             origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"
             origin.ended = False
@@ -2030,10 +2041,11 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
             page = origin.root + "/meter"
         profile = stack.enter_context(tempfile.TemporaryDirectory())
         options = []
-        if origin and origin.page == "/tracks":
+        if origin and origin.page in ("/tracks","/mse"):
             import track_probe
             options = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"]
             origin.subtitle_visible = lambda: track_probe.chrome(profile, page)
+            origin.playback_info = lambda: track_probe.playback(profile,page)
         stack.enter_context(
             process(
                 chrome,

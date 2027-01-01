@@ -9,12 +9,23 @@ from websockets.sync.client import connect
 
 
 def chrome(profile, page):
+    return evaluate(profile, page, """Array.from(document.querySelector("video").textTracks).some(t =>
+      t.mode === "showing" && Array.from(t.activeCues || []).some(c => c.text === "Sender caption"))""")
+
+
+def playback(profile, page):
+    return evaluate(profile, page, """(() => {
+      const v=document.querySelector("video");
+      return {frames:v.getVideoPlaybackQuality().totalVideoFrames,
+              audio:v.webkitAudioDecodedByteCount};
+    })()""")
+
+
+def evaluate(profile, page, expression):
     # Only inspect the fixture's own headless instance and its bridge page.
     port = int((Path(profile) / "DevToolsActivePort").read_text().splitlines()[0])
     with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
         target = next(t for t in json.load(response) if t["url"] == page and t["type"] == "page")
-    expression = """Array.from(document.querySelector("video").textTracks).some(t =>
-      t.mode === "showing" && Array.from(t.activeCues || []).some(c => c.text === "Sender caption"))"""
     with connect(target["webSocketDebuggerUrl"], proxy=None) as ws:
         ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate",
                             "params": {"expression": expression, "returnByValue": True}}))
