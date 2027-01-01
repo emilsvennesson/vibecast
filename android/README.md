@@ -1,72 +1,84 @@
 # vibecast for Android TV
 
-An Android TV app that runs the vibecast receiver on the device. The Rust core
-is loaded through UniFFI-generated Kotlin bindings and runs in a foreground
-service, advertising each connected player over `NsdManager`. It runs alongside
-the device's built-in Cast receiver.
+Run the vibecast receiver on your TV and cast from [supported apps](../README.md#supported-apps)
+to a connected player. For playback on the TV itself, install the
+[Kodi add-on](../kodi/service.vibecast/README.md) on the same device.
 
-There is no native player yet: playback goes through the Kodi add-on or the
-browser player, which connect to the player bridge on port `8010`.
-
-## Requirements
-
-- Android 8.0 (API 26) or later; `arm64-v8a` or `x86_64`
-- Device-auth certificates (`certs.json`, see [Certificates](../README.md#certificates))
-
-## Build
-
-Prerequisites:
-
-- Android SDK with platform 37 and build-tools 36
-- Android NDK r28+ (`ANDROID_NDK_HOME`, or the newest under `$ANDROID_HOME/ndk/`)
-- JDK 17
-- Rust with the Android targets and `cargo-ndk`:
-  ```sh
-  rustup target add aarch64-linux-android x86_64-linux-android
-  cargo install cargo-ndk
-  ```
-
-```sh
-cd android
-./gradlew :app:assembleDebug                                # APK
-./gradlew :app:assembleDebug lintDebug ktlintCheck detekt   # APK + lint
-```
+The Android app runs alongside the TV's built-in Cast receiver. It provides
+a receiver dashboard and a background service. Playback runs in the player
+you connect.
 
 ## Install and provision certificates
 
-`certs.json` is never bundled in the APK. Copy it into the app's private
-storage over adb (requires a debug build):
+You need Android TV 8.0 or later on ARM64 or x86_64, a computer with
+`adb` connected to the TV, and your own [device certificates](../README.md#certificates).
+
+**Use a [debug build](#build-from-source) for these steps.** The app reads
+`certs.json` from private storage. The signed release APK does not include
+certificates, and Android blocks `run-as` for release builds.
+
+From the `android/` directory, install the APK and copy the certificate
+file directly into the app's private directory.
 
 ```sh
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-
-PKG=com.vibecast.receiver
-adb shell run-as "$PKG" mkdir -p files
-adb push ~/.vibecast/certs.json /data/local/tmp/certs.json
-adb shell run-as "$PKG" cp /data/local/tmp/certs.json files/certs.json
-adb shell rm /data/local/tmp/certs.json
+adb shell run-as com.vibecast.receiver mkdir -p files
+adb shell -T 'run-as com.vibecast.receiver sh -c "cat > files/certs.json"' < ~/.vibecast/certs.json
 ```
 
-## Run
+Open vibecast on the TV. The dashboard shows the address players should
+connect to and the latest receiver logs.
 
-vibecast is always on. The receiver service starts when the TV boots, after
-app updates, and whenever the app is opened — there is nothing to press. If
-startup fails (e.g. certificates are not provisioned yet), the service stays
-up, shows the error, and retries with backoff; pushing `certs.json` via adb
-heals it within ~30s without reopening the app.
+## Connect a player
 
-Open the app for the receiver dashboard: where players connect, and a tail
-of the receiver log. "Off" is force-stopping the app (Settings → Apps, or
-`adb shell am force-stop com.vibecast.receiver`) or uninstalling it — Android
-intentionally keeps a force-stopped app down until it is opened again.
+- **Kodi on the same TV** — Keep the add-on's default host `127.0.0.1` and
+  port `8010`.
+- **Kodi on another device** — Set **vibecast host** to the TV's IP address
+  and **vibecast port** to the port shown on the dashboard.
+- **Browser** — Open the dashboard's player URL on another device to test
+  playback in the [browser player](../README.md#connect-a-player).
+
+Open a supported app on your phone and tap the Cast icon. Each connected
+player appears separately. With Kodi's default settings, select
+**Kodi [vibecast]**.
+
+## Manage the receiver
+
+The receiver starts when you open the app, when the TV boots and after app
+updates. Closing the dashboard leaves the receiver running. To stop it,
+choose **Settings → Apps → vibecast → Force stop**. Open the app to restart it.
+
+If the dashboard reports missing certificates, repeat the certificate copy
+above. The service retries automatically within about 30 seconds.
 
 ```sh
-adb shell am start -n com.vibecast.receiver/.MainActivity   # opens the dashboard
-adb logcat -s vibecast                                      # Rust + Kotlin receiver logs
+# Open the dashboard
+adb shell am start -n com.vibecast.receiver/.MainActivity
+
+# Follow receiver logs
+adb logcat -s vibecast
+
+# Stop the receiver
+adb shell am force-stop com.vibecast.receiver
 ```
 
-The dashboard mirrors the same Rust log stream (plus a few Kotlin-side
-service events such as NSD registrations and retry notices).
+## Build from source
 
-Then point a player at `<tv-ip>:8010`. Once it connects, it appears as a Cast
-device on the network.
+Install JDK 17, the Android SDK with platform 37 and build-tools 36, and
+Android NDK r28 or later. Gradle uses `ANDROID_NDK_HOME` if set, otherwise
+it selects the newest NDK under `$ANDROID_HOME/ndk/`.
+
+From the repository root, install the Rust targets and build the debug APK.
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk
+cd android
+./gradlew :app:assembleDebug
+```
+
+Gradle builds the Rust receiver for both architectures and generates the
+Kotlin bindings. [Install the debug APK](#install-and-provision-certificates)
+from `app/build/outputs/apk/debug/app-debug.apk`.
+
+To run the Android checks, use `./gradlew lintDebug ktlintCheck detekt`.
