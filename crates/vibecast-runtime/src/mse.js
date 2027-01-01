@@ -1,5 +1,5 @@
 // One attached media element per receiver. Native storage outlives the URL.
-globalThis.__installMediaSource = (canDisplayType, position, load) => {
+globalThis.__installMediaSource = (canDisplayType, position, load, windowChanged) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const makeRoom = __makeMediaRoom;
   for (const key of ["__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
@@ -69,6 +69,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load) => {
             b.buffered = ranges([starts[b.kind === "audio" ? 0 : 1], b.buffered.end(0)]);
         }
         updateRanges(source);
+        if (source.sent) windowChanged();
       }
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) :
         new Uint8Array(data.buffer,data.byteOffset,data.byteLength);

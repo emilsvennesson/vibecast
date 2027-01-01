@@ -354,6 +354,7 @@ async fn apply(
                     .load(media(ctx, data.clone(), None, loads.remove(&i), origin)?)
                     .await
             }
+            Some("window") => player.refresh_window().await,
             Some("information") => {
                 if let Ok(mut info) =
                     serde_json::from_value::<vibecast_sdk::MediaInfo>(data.clone())

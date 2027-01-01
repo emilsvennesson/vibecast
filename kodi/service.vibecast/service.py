@@ -640,6 +640,13 @@ class VibecastService:
                 if (media is not None and payload.get("sessionId") == self._active_session_id
                         and payload.get("loadId") == media.get("loadId")):
                     start = _coerce_float(payload.get("windowStart"), default=0.0)
+                    # The decoder can refresh before its next state report
+                    # triggers a window notification. Reconcile that sample too.
+                    drop = media.pop("clockDrop", 0.0)
+                    shift = start - self._window_start
+                    if shift > 0 and abs(drop - shift) < drop:
+                        self._window_start = start
+                        self._last_known_time += shift
                     media["windowOrigins"] = (*media.get("windowOrigins", ())[-7:], start)
             return
         if command_type == "metadata":
@@ -1029,7 +1036,9 @@ class VibecastService:
             self._last_known_time = position
             self._state_hint = PLAYER_STATE_BUFFERING
             self._deferred_seek_session_id = session_id
-            # InputStream Adaptive seeks from the start of the current HLS window.
+            if self._active_media:
+                self._active_media.pop("clockDrop", None)
+            # InputStream Adaptive seeks from the start of the current window.
             self._deferred_window_start = max(
                 0.0, _coerce_float(payload.get("windowStart"), default=0.0) or 0.0
             )
@@ -1394,6 +1403,8 @@ class VibecastService:
                 if (origin > self._window_start and
                         abs(expected_origin - origin) < abs(expected_origin - self._window_start)):
                     self._window_start = origin
+            if self._active_media:
+                self._active_media["clockDrop"] = max(0.0, expected_origin - self._window_start)
             self._last_known_time = current_time + self._window_start
 
         duration = self._safe_player_duration()

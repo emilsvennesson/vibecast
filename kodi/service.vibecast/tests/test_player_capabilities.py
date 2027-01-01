@@ -264,6 +264,11 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual(clock(7), 23)
         self.assertEqual(clock(8), 24)
         self.assertEqual(clock(1), 25)
+        # A decoder refresh can also precede the bridge message by a report.
+        self.assertEqual(clock(10), 34)
+        self.assertEqual(clock(3), 27)
+        update(2, 32)
+        self.assertEqual(clock(4), 36)
         player._player.seekTime.assert_not_called()
 
     def test_window_relative_seek_reports_presentation_time(self):

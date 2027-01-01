@@ -72,6 +72,10 @@ impl PlaybackController for HubPlaybackController {
             .await;
     }
 
+    async fn refresh_window(&self) {
+        self.send(AppPlaybackCommand::RefreshWindow).await;
+    }
+
     async fn update_metadata(&self, content_id: String, metadata: MediaMetadata) {
         self.send(AppPlaybackCommand::Metadata(content_id, metadata))
             .await;
@@ -198,6 +202,7 @@ fn receiver_error(failure: &MediaResolveError, request_id: i64) -> Option<Value>
 }
 
 enum AppPlaybackCommand {
+    RefreshWindow,
     Load(PlaybackMedia),
     Metadata(String, MediaMetadata),
     Information(Box<MediaInfo>, bool),
@@ -444,6 +449,12 @@ struct Session {
 }
 
 impl Session {
+    async fn refresh_window(&mut self, player: &dyn Player, id: &str) {
+        if let Some(range) = self.routes.as_ref().and_then(|r| r.proxy.resource_range()) {
+            self.update_window(player, id, Some(range), true).await;
+        }
+    }
+
     async fn update_window(
         &mut self,
         player: &dyn Player,
@@ -965,15 +976,7 @@ impl DeviceHub {
         };
         // Appends can change the range between reports, particularly while paused.
         if matches!(data["type"].as_str(), Some("SEEK" | "GET_STATUS" | "PLAY")) {
-            if let Some(range) = session
-                .routes
-                .as_ref()
-                .and_then(|r| r.proxy.resource_range())
-            {
-                session
-                    .update_window(self.player.as_ref(), id, Some(range), true)
-                    .await;
-            }
+            session.refresh_window(self.player.as_ref(), id).await;
         }
         let envelope =
             matches!(data["type"].as_str(), Some("LOAD" | "QUEUE_LOAD")).then(|| data.clone());
@@ -1302,6 +1305,11 @@ impl DeviceHub {
         };
 
         match command {
+            AppPlaybackCommand::RefreshWindow => {
+                session
+                    .refresh_window(self.player.as_ref(), &session_id)
+                    .await;
+            }
             AppPlaybackCommand::Load(media) if media.streams.is_empty() => {
                 tracing::warn!(%session_id, "app tried to load media without streams");
             }

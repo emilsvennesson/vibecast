@@ -475,7 +475,7 @@
       metadata:{title:el.title || el.getAttribute("title")}};
     loading = true;
     enqueue({type:"load",presentation:id,data:{data:{media,currentTime:el.currentTime,autoplay:true}}});
-  });
+  }, () => enqueue({type:"window"}));
   delete globalThis.__installMediaSource;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {
