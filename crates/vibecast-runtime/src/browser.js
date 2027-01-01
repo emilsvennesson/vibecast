@@ -1,6 +1,26 @@
 // A small, non-rendering document for receivers which bind UI at startup.
 // All nodes and storage belong to this realm, including across sender joins.
 (() => {
+  const codes = new Map([
+    ["IndexSizeError",1], ["NotFoundError",8], ["NotSupportedError",9],
+    ["InvalidStateError",11], ["QuotaExceededError",22],
+  ]);
+  class DOMException extends Error {
+    constructor(message="", name="Error") {
+      super(message);
+      this.name = String(name);
+    }
+    get code() { return codes.get(this.name) ?? 0; }
+  }
+  class QuotaExceededError extends DOMException {
+    constructor(message="", options={}) {
+      super(message,"QuotaExceededError");
+      this.quota = options.quota ?? null;
+      this.requested = options.requested ?? null;
+    }
+  }
+  Object.assign(globalThis,{DOMException,QuotaExceededError});
+
   class Storage {
     #values = new Map();
     get length() { return this.#values.size; }

@@ -19,7 +19,12 @@ function append(buffer,bytes) {
   return update(buffer,()=>buffer.appendBuffer(bytes));
 }
 function expectError(name,action) {
-  try { action(); } catch(e) { if (e.name === name) return; throw e; }
+  try { action(); } catch(e) {
+    if (e.name !== name) throw e;
+    if (name === "TypeError" ? !(e instanceof TypeError) : !(e instanceof DOMException))
+      throw Error("wrong exception class for "+name);
+    return;
+  }
   throw Error("missing "+name);
 }
 async function removeMiddle() {
@@ -90,6 +95,9 @@ context.addCustomMessageListener(namespace,async event=>{
     if (!source) {
       video = document.createElement("video");
       source = new MediaSource();
+      expectError("TypeError",()=>source.addSourceBuffer(""));
+      expectError("NotSupportedError",()=>source.addSourceBuffer("invalid"));
+      expectError("InvalidStateError",()=>source.endOfStream());
       const opened = new Promise(resolve => source.onsourceopen=resolve);
       const url = URL.createObjectURL(source);
       video.src = url;
@@ -100,6 +108,8 @@ context.addCustomMessageListener(namespace,async event=>{
       if (MediaSource.isTypeSupported('video/webm; codecs="vp9"')) throw Error();
       buffers = ['video/mp4; codecs="avc1.42c01e"','audio/mp4; codecs="mp4a.40.2"']
         .map(t=>source.addSourceBuffer(t));
+      expectError("IndexSizeError",()=>buffers[0].buffered.start(0));
+      expectError("QuotaExceededError",()=>source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"'));
       if (Number.isNaN(source.duration)) expectError("TypeError",()=>buffers[0].remove(0,1));
       const aborted = [];
       buffers[0].onabort = () => aborted.push("abort");

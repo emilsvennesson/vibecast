@@ -5,11 +5,11 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   const removeMedia = __removeMedia, mediaRanges = __mediaRanges;
   for (const key of ["__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
   const fire = (target,type) => target.dispatchEvent({type,target});
-  const invalidState = () => Object.assign(Error("InvalidStateError"),{name:"InvalidStateError"});
+  const invalidState = () => new DOMException("Invalid media state","InvalidStateError");
   const ranges = (data=[]) => ({
     length:data.length/2,
-    start(i) { if (data[2*i] === undefined) throw RangeError(); return data[2*i]; },
-    end(i) { if (data[2*i+1] === undefined) throw RangeError(); return data[2*i+1]; },
+    start(i) { if (data[2*i] === undefined) throw new DOMException("Range index out of bounds","IndexSizeError"); return data[2*i]; },
+    end(i) { if (data[2*i+1] === undefined) throw new DOMException("Range index out of bounds","IndexSizeError"); return data[2*i+1]; },
   });
   const last = r => r.end(r.length-1);
   let active;
@@ -94,15 +94,13 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#check();
       if (this.mode !== "segments" || this.timestampOffset !== 0 ||
           this.appendWindowStart !== 0 || this.appendWindowEnd !== Infinity)
-        throw Error("NotSupportedError");
+        throw new DOMException("Unsupported media configuration","NotSupportedError");
       if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw TypeError();
       const source = this.source;
       const incoming = source.sourceBuffers.reduce((size,b) => size + b.#pending,data.byteLength);
       const evicted = data.byteLength <= 16*1024*1024 ? makeRoom(source.id,incoming,position(source.element)) : null;
       if (evicted == null) {
-        const error = Error("Insufficient space for media");
-        error.name = "QuotaExceededError";
-        throw error;
+        throw new QuotaExceededError("Insufficient space for media");
       }
       if (evicted) updateRanges(source);
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) :
@@ -148,21 +146,22 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     set duration(value) {
       if (typeof value !== "number" || !(value >= 0)) throw TypeError();
       if (this.readyState !== "open" || this.sourceBuffers.some(b => b.updating ||
-          (b.buffered.length && last(b.buffered) > value))) throw Error("InvalidStateError");
+          (b.buffered.length && last(b.buffered) > value))) throw invalidState();
       setDuration(this,value);
     }
     addSourceBuffer(type) {
-      if (this.readyState !== "open") throw Error("InvalidStateError");
-      if (!MediaSource.isTypeSupported(type)) throw Error("NotSupportedError");
+      if (!arguments.length || type === "") throw TypeError();
+      if (!MediaSource.isTypeSupported(type)) throw new DOMException("Unsupported media configuration","NotSupportedError");
       const kind = type.split("/")[0].toLowerCase();
-      if (this.sent || this.sourceBuffers.some(b => b.kind === kind)) throw Error("QuotaExceededError");
+      if (this.sent || this.sourceBuffers.some(b => b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
+      if (this.readyState !== "open") throw invalidState();
       const buffer = new SourceBuffer(this,kind);
       this.sourceBuffers.push(buffer);
       return buffer;
     }
     endOfStream(error) {
       if (error || this.readyState !== "open" || this.sourceBuffers.some(b=>b.updating) ||
-          !end(this.id,false)) throw Error("InvalidStateError");
+          !end(this.id,false)) throw invalidState();
       this.readyState = "ended";
       setDuration(this,Math.max(...this.sourceBuffers.map(b => last(b.buffered))));
       fire(this,"sourceended");
@@ -225,7 +224,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         buffer.buffered = ranges();
       }
       el.buffered = ranges();
-      if (!reset(active.id)) throw Error("InvalidStateError");
+      if (!reset(active.id)) throw invalidState();
       if (reopen) fire(active,"sourceopen");
     }
     fire(el,"seeking");
