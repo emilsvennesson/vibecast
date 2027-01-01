@@ -7,6 +7,12 @@ globalThis.__playerEvents = (() => {
   class MediaElementEvent extends Event {
     constructor(type, currentMediaTime) { super(type); this.currentMediaTime = currentMediaTime; }
   }
+  class BreaksEvent extends MediaElementEvent {
+    constructor(type, time, index, total, whenSkippable, endedReason, breakClipId, breakId) {
+      super(type,time);
+      Object.assign(this,{index,total,whenSkippable,endedReason,breakClipId,breakId});
+    }
+  }
   class MediaPauseEvent extends MediaElementEvent {
     constructor(time, ended) { super("PAUSE",time); this.ended = ended; }
   }
@@ -97,6 +103,6 @@ globalThis.__playerEvents = (() => {
     ]),
   };
   return {ErrorSeverity:Object.freeze({UNKNOWN:0, RECOVERABLE:1, CRITICAL:2}),
-    EventType, EndedReason, category, Event, RequestEvent, MediaStatusEvent, MediaElementEvent, MediaPauseEvent,
+    EventType, EndedReason, category, Event, BreaksEvent, RequestEvent, MediaStatusEvent, MediaElementEvent, MediaPauseEvent,
     MediaFinishedEvent, BufferingEvent, LoadEvent, MediaInformationChangedEvent};
 })();

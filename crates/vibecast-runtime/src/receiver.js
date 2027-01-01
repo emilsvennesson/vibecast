@@ -280,6 +280,7 @@
       for (const entry of data.status) {
         const id = entry.mediaSessionId;
         await queue.status(entry);
+        await ads.status(entry,requestId);
         available = entry.supportedMediaCommands;
         entry.supportedMediaCommands = currentCommands();
         const updated = intercept ? await intercept(entry) : entry;
@@ -303,8 +304,10 @@
     const message = {...updated,type,requestId,mediaSessionId};
     if (senderId == null) return message;
     if (denied(message)) return unsupported();
+    ads.request(message);
     return queue.request(message);
   }
+  const ads = globalThis.__breaks(() => media, (...args) => player.setMediaInformation(...args), emit, events);
   const player = {
     broadcastStatus(includeMedia = false, requestId = 0, customData = null, includeQueueItems = false) {
       enqueue({type:"status",data:{requestId,includeMedia,customData,includeQueueItems}});
@@ -343,7 +346,10 @@
         data:{...info, contentId:publicId, contentUrl:undefined}});
     },
     getQueueManager: () => queue.manager,
-    getBreakManager: () => ({}),
+    getBreakManager: () => ads.manager,
+    getBreaks: () => ads.manager.getBreaks(),
+    getBreakClipCurrentTimeSec: () => ads.manager.getBreakClipCurrentTimeSec(),
+    getBreakClipDurationSec: () => ads.manager.getBreakClipDurationSec(),
     getCurrentTimeSec: () => state.currentTime ?? 0,
     getDurationSec: () => state.duration ?? 0,
     getPlayerState: () => state.playerState ?? "IDLE",
@@ -643,7 +649,7 @@
                           CLEARKEY: "org.w3.clearkey"},
       NetworkRequestInfo, NetworkResponseInfo,
       CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: queue.QueueBase, QueueManager: queue.QueueManager,
-      LoggerLevel: names, events,
+      LoggerLevel: names, events, breaks:{BreakManager:ads.BreakManager},
       system: {
         Event:SystemEvent, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
@@ -658,7 +664,7 @@
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
       messages: {
-        QueueData:queue.QueueData, QueueItem:queue.QueueItem, RepeatMode:values("REPEAT_OFF REPEAT_ALL REPEAT_SINGLE REPEAT_ALL_AND_SHUFFLE"),
+        ...ads.messages, QueueData:queue.QueueData, QueueItem:queue.QueueItem, RepeatMode:values("REPEAT_OFF REPEAT_ALL REPEAT_SINGLE REPEAT_ALL_AND_SHUFFLE"),
         QueueType: names, ContainerMetadata: Empty,
         GetStatusOptions: Object.freeze({NO_METADATA:1, NO_QUEUE_ITEMS:2}),
         MessageType: messageTypes, StreamType: names, MediaInformation: Empty,

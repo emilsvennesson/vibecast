@@ -12,6 +12,11 @@ function reject(type) {
   });
 }
 let app, loadSender;
+const breaks = player.getBreakManager();
+const transitions = [];
+player.addEventListener(cast.framework.events.EventType.ALL, e => {
+  if (e instanceof cast.framework.events.BreaksEvent) transitions.push(e.type);
+});
 player.addEventListener("REQUEST_LOAD", e => { loadSender = e.senderId; });
 context.addEventListener(cast.framework.system.EventType.READY, () => {
   app = context.getApplicationData();
@@ -76,6 +81,13 @@ player.addEventListener("PLAYING", () => {
     ...info,
     metadata: {...info.metadata, title:"Playing " + info.contentId, studio:"Updated"},
   }, true);
+  if (info.contentId !== "first") return;
+  const mid = new cast.framework.messages.Break("mid", [], 10);
+  const clip = new cast.framework.messages.BreakClip("promo");
+  Object.assign(mid, {isEmbedded:true, expanded:true});
+  clip.duration = 8;
+  if (!breaks.addBreak(mid,[clip]) || breaks.addBreak(mid,[clip]) ||
+      breaks.getBreakById("mid").duration !== 8 || breaks.removeBreakById("example")) throw Error();
 });
 context.start({supportedCommands:Command.PAUSE, enforceSupportedCommands:true,
   playbackConfig:{shakaConfig:{fixture:{used:false}}}});
@@ -86,6 +98,7 @@ player.setMessageInterceptor("PAUSE", request => {
   return request;
 });
 player.setMessageInterceptor("PLAY", request => {
+  if (breaks.getBreakById("mid") && !breaks.removeBreakById("mid")) throw Error();
   player.removeSupportedMediaCommands(Command.SEEK, false);
   return request;
 });
@@ -112,6 +125,8 @@ player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
 });
 player.setMessageInterceptor("GET_STATUS", r => r.customData?.delivery ? null : r);
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
-  ...status, customData:{...status.customData,seeks,beforeStart,
+  ...status, customData:{...status.customData,seeks,beforeStart, transitions,
+    clipTime:player.getBreakClipCurrentTimeSec(), clipDuration:player.getBreakClipDurationSec(),
+    promo:!!breaks.getBreakClipById("promo"),
     configured:player.getSupportedMediaCommands(), current:player.getCurrentSupportedMediaCommands()},
 }));

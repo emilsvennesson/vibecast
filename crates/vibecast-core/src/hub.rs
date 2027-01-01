@@ -1195,8 +1195,8 @@ impl DeviceHub {
                             images: current.images,
                         })
                         .await;
-                    coordinator.sync_queue_metadata();
                 }
+                coordinator.sync_queue_metadata();
                 if broadcast {
                     let status = coordinator.status_response(0);
                     self.broadcast(&session_id, ns::MEDIA, &status).await;

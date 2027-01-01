@@ -815,7 +815,7 @@ def exercise_load(cast, origin, cast_port):
             "metadata": {"studio": "Fixture"},
             "customData": {"source": "media"},
             "tracks": [{"trackId": 5, "type": "AUDIO", "isInband": True}],
-            "breaks": [{"id": "example", "position": 60, "breakClipIds": []}],
+            "breaks": [{"id": "example", "position": 60, "isEmbedded": True, "breakClipIds": []}],
             "hlsSegmentFormat": "FMP4",
             "extension": {"value": 42},
         }
@@ -883,6 +883,11 @@ def exercise_load(cast, origin, cast_port):
                 wait_for("updated sender commands", lambda: mc.status.supported_media_commands == 3)
                 changed = media_request(peer, "SEEK", currentTime=30)["status"][0]
                 assert changed["currentTime"] == 12 and changed["customData"]["seeks"] == 1
+                assert changed["breakStatus"]["breakClipId"] == "promo"
+                assert changed["items"][0]["media"]["breakClips"][0]["id"] == "promo"
+                assert changed["customData"]["clipTime"] == 2
+                assert changed["customData"]["clipDuration"] == 8
+                assert changed["customData"]["transitions"] == ["BREAK_STARTED", "BREAK_CLIP_STARTED"]
                 suppressed = send(peer, MEDIA, {
                     "type": "SEEK", "mediaSessionId": current["mediaSessionId"], "currentTime": 40
                 })
@@ -893,7 +898,14 @@ def exercise_load(cast, origin, cast_port):
                 check_error(media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=44))
                 media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=45)
                 media_request(peer, "PLAY")
-                assert media_request(cast, "GET_STATUS")["status"][0]["supportedMediaCommands"] == 1
+                cleared = media_request(cast, "GET_STATUS")["status"][0]
+                assert cleared["supportedMediaCommands"] == 1
+                assert "breakStatus" not in cleared and not cleared["customData"]["promo"]
+                assert cleared["customData"]["clipTime"] is None
+                assert not cleared["items"][0]["media"].get("breakClips")
+                assert cleared["customData"]["transitions"] == [
+                    "BREAK_STARTED", "BREAK_CLIP_STARTED", "BREAK_CLIP_ENDED", "BREAK_ENDED"
+                ]
             assert current["media"]["metadata"]["studio"] == "Updated"
             if item == "second":
                 assert current["items"][0]["media"]["metadata"] == current["media"]["metadata"]
@@ -905,7 +917,7 @@ def exercise_load(cast, origin, cast_port):
             assert origin.root + origin.media not in json.dumps(status)
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
-    print("PASS load fields, queue context, two senders, seek and status interception")
+    print("PASS load fields, queue context, dynamic breaks, two senders, seek and status interception")
 
 
 def exercise_cloud(cast, cast_port, origin, player):

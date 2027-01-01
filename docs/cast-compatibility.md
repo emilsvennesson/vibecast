@@ -311,16 +311,28 @@ or passthrough.
 
 ### Ad breaks
 
-The break manager returns an empty object. Its 14
-[methods](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.breaks.BreakManager)
-are missing. The [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks)
-also requires behavior outside this manager.
+The shared media protocol now carries breaks, clips and VMAP descriptors.
+For **expanded embedded** breaks, the decoder clock includes the ad time.
+The host locates the active clip from the break position and clip durations,
+reports both elapsed times, and enables SKIP_AD only after the current clip's
+threshold. A skip seeks to the end of that clip. The sender controls fixture
+checks rejection before eligibility and outside the break, the skip reply,
+and resumed playback on Chrome and Kodi.
 
-- Carry breaks, clips and VMAP data through LOAD. Support client-side clips,
-  VAST/VMAP resolution, embedded breaks and expanded timelines. Track watched
-  state, seek interception, insertion, removal, clip events and failure policy.
-- Derive content time, raw time, breakStatus and command availability from
-  the active timeline. Allow SKIP_AD only when the clip is skippable.
+Downloaded apps can construct breaks and clips, query the
+[BreakManager](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.breaks.BreakManager),
+add and remove expanded embedded breaks, and receive break and clip boundary
+events. The two-sender load fixture inserts a break from JS, seeks into it,
+checks the clip clock and removes it. Repeated status queries must not replay
+the events.
+
+Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
+
+- Resolve and play client-side clips and VAST/VMAP requests. Implement
+  creative information, tracking, interception and failure handling.
+- Convert content time to and from raw time for unexpanded embedded breaks.
+  Track watched state, enforce seek policy and handle replay.
+
 - **Proof** — Run pre-, mid- and post-roll with a failed clip, a seek over
   an unwatched break, a replay and skip attempts before and after the
   threshold. Verify content resumes correctly and both senders agree.

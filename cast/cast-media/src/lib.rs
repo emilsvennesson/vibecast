@@ -395,6 +395,7 @@ impl MediaSession {
         {
             if let Some(info) = &self.current_media {
                 item.media.metadata.clone_from(&info.metadata);
+                item.media.ads.clone_from(&info.ads);
             }
         }
     }
