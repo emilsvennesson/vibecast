@@ -1,7 +1,7 @@
 [package]
 name = "cast-receiver"
 description = "Generic Cast receiver composition: bind + supervise one receiver instance (hub + CastV2 TLS + eureka + mDNS) independent of any app set or player"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
