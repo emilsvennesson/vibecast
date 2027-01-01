@@ -92,8 +92,8 @@ pub use context::{
 pub use error::{LaunchError, MediaResolveCode, MediaResolveError};
 pub use license::{LicenseForwarder, LicenseRequest, LicenseResponse, LicenseRoute};
 pub use types::{
-    DrmInfo, DrmSystem, LaunchCredentials, PlaybackMedia, PlaybackState, PlaybackStream,
-    StreamSource,
+    DrmInfo, DrmSystem, LaunchCredentials, NetworkHooks, NetworkRequest, PlaybackMedia,
+    PlaybackState, PlaybackStream, StreamSource,
 };
 
 // Re-export the Cast protocol types apps need so they depend on this crate only.
@@ -267,6 +267,27 @@ pub trait AppSession: Send + Sync {
 
     /// Called when a sender leaves the app transport.
     async fn on_sender_disconnected(&self, _ctx: &AppContext, _sender_id: &str) {}
+
+    /// Customize an upstream playlist request, including child playlists.
+    async fn manifest_request(
+        &self,
+        _ctx: &AppContext,
+        _id: u64,
+        request: NetworkRequest,
+    ) -> Result<NetworkRequest, MediaResolveError> {
+        Ok(request)
+    }
+
+    /// Transform a successful playlist before normalization and URL rewriting.
+    async fn manifest_response(
+        &self,
+        _ctx: &AppContext,
+        _id: u64,
+        _headers: &HeaderMap,
+        body: String,
+    ) -> Result<String, MediaResolveError> {
+        Ok(body)
+    }
 
     /// Resolve a proxied DRM license request. The default forwards it unchanged;
     /// override to transform the challenge/response (e.g. Prime Video).

@@ -63,6 +63,7 @@ struct Job {
 pub(super) struct Worker {
     pub(super) origin: String,
     pub(super) client: Client,
+    pub(super) cookies: Arc<Jar>,
     send: mpsc::Sender<Job>,
     cancelled: Arc<AtomicBool>,
 }
@@ -288,7 +289,9 @@ async fn prepare(
     let (send, mut jobs) = mpsc::channel::<Job>(8);
     let (ready, rx) = oneshot::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
+    let cookies = Arc::new(Jar::default());
     let worker = Worker {
+        cookies: cookies.clone(),
         origin: page.origin().ascii_serialization(),
         client: client.clone(),
         send,
@@ -317,7 +320,7 @@ async fn prepare(
             let host = Rc::new(Host {
                 page,
                 capabilities,
-                cookies: Arc::new(Jar::default()),
+                cookies,
                 xhr: Default::default(),
                 client,
                 handle,

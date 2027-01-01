@@ -133,6 +133,7 @@ impl Relay {
         method: Method,
         mut url: Url,
         mut upstream: HeaderMap,
+        timeout: Option<Duration>,
     ) -> ProxyResult<reqwest::Response> {
         if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
@@ -153,12 +154,13 @@ impl Relay {
         let client = self.client.get().unwrap();
         let mut redirects = 0;
         loop {
-            let response = client
+            let mut request = client
                 .request(method.clone(), url.clone())
-                .headers(upstream.clone())
-                .send()
-                .await
-                .map_err(|_| fail())?;
+                .headers(upstream.clone());
+            if let Some(timeout) = timeout {
+                request = request.timeout(timeout);
+            }
+            let response = request.send().await.map_err(|_| fail())?;
             if !response.status().is_redirection() {
                 return Ok(response);
             }
@@ -213,7 +215,7 @@ impl Relay {
             header::ACCEPT_ENCODING,
             http::HeaderValue::from_static("identity"),
         );
-        let response = self.fetch(method, url, upstream).await?;
+        let response = self.fetch(method, url, upstream, None).await?;
         let mut out = http::Response::builder()
             .status(response.status())
             .header(header::CACHE_CONTROL, "no-store")

@@ -106,6 +106,16 @@ class Origin(BaseHTTPRequestHandler):
             self.server.captions.set()
             mime = "text/vtt"
             body = b"WEBVTT\n\n00:00:00.000 --> 00:00:50.000\nSender caption\n"
+        elif self.path == "/unresolved.mpd":
+            self.send_error(404)
+            return
+        elif self.path == "/intercepted.mpd" and self.server.dash:
+            if self.headers.get("X-Playback") != "first":
+                self.send_error(403)
+                return
+            self.server.manifest_hook.set()
+            mime = "application/dash+xml"
+            body = b"fixture-prefix" + (self.server.dash / "media.mpd").read_bytes()
         elif self.server.dash and re.fullmatch(
             r"/[a-zA-Z0-9._-]+\.(mpd|m4s)", self.path
         ):
@@ -146,6 +156,8 @@ class Origin(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_response(status)
+        if self.path == "/intercepted.mpd":
+            self.send_header("X-Strip", "fixture-prefix")
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{len(self.audio)}")
         if not self.server.dash:
@@ -598,7 +610,9 @@ def exercise_load(cast, origin, cast_port):
             "credentialsType": "fixture",
             "customData": {
                 "source": "request",
-                "url": origin.root + origin.media,
+                "url": origin.root + (
+                    "/unresolved.mpd" if origin.dash and item == "first" else origin.media
+                ),
                 "session": cast.status.transport_id,
             },
             "loadOptions": {"fixture": True},
@@ -626,6 +640,8 @@ def exercise_load(cast, origin, cast_port):
             and mc.status.player_state == "PLAYING",
             20,
         )
+        if origin.dash and item == "first":
+            assert origin.manifest_hook.is_set()
         with connect("127.0.0.1", cast_port) as peer:
             peer.media_controller.block_until_active(timeout=5)
             status = media_request(peer, "GET_STATUS")
@@ -859,6 +875,7 @@ def run(
             origin.page = "/load"
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
+        origin.manifest_hook = threading.Event()
         origin.captions = threading.Event()
         origin.dash = None
         origin.force_relay = force_relay

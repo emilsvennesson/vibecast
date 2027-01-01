@@ -1066,12 +1066,14 @@ impl DeviceHub {
         let Some(session) = self.sessions.get(session_id) else {
             return (media.clone(), to_payload(&media));
         };
-        let proxy = Arc::new(SessionProxy::new(
+        let mut proxy = SessionProxy::new(
             session.app.clone(),
             Self::callback_context(session, None),
             manifest_routes,
             license_routes,
-        ));
+        );
+        proxy.network = media.network;
+        let proxy = Arc::new(proxy);
         let manifest_base =
             has_manifest.then(|| self.proxy.register_manifest(session_id, proxy.clone()));
         let license_base =

@@ -280,6 +280,7 @@ fn direct_media(ctx: &AppContext, request: &LoadRequest, content_id: &str) -> Pl
     let custom_data =
         merged_custom_data(&[request.custom_data.as_ref(), media.custom_data.as_ref()]);
     PlaybackMedia {
+        network: None,
         tracks: Vec::new(),
         text_track_style: None,
         session_id: ctx.session_id.clone(),
@@ -343,6 +344,7 @@ fn playback_media_from_resolved(
     }
 
     PlaybackMedia {
+        network: None,
         tracks: Vec::new(),
         text_track_style: None,
         session_id: ctx.session_id.clone(),

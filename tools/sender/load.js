@@ -28,6 +28,19 @@ player.setMessageInterceptor("LOAD", request => {
 player.setMediaPlaybackInfoHandler(async (request, config) => {
   if (!request.resolved || config.shakaConfig.fixture.used) return null;
   config.shakaConfig.fixture.used = true;
+  if (request.customData.url.endsWith("/unresolved.mpd")) {
+    config.manifestRequestHandler = async info => {
+      await Promise.resolve();
+      info.url = info.url.replace("/unresolved.mpd", "/intercepted.mpd");
+      info.headers["X-Playback"] = request.media.contentId;
+      info.timeoutInterval = 5000;
+    };
+    config.manifestHandler = async (text, response) => {
+      const prefix = response.headers["x-strip"];
+      if (!prefix || !text.startsWith(prefix)) throw Error();
+      return text.slice(prefix.length);
+    };
+  }
   return config;
 });
 player.setMediaUrlResolver(request => request.customData.url);

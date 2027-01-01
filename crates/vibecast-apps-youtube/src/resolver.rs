@@ -452,6 +452,7 @@ fn playback_media(
         .unwrap_or_default();
 
     Ok(PlaybackMedia {
+        network: None,
         tracks: Vec::new(),
         text_track_style: None,
         session_id: String::new(),

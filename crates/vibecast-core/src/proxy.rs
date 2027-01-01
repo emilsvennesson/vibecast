@@ -107,6 +107,7 @@ impl ManifestRoute {
 
 /// Session-scoped proxy handler backing the bridge's license/manifest routes.
 pub(crate) struct SessionProxy {
+    pub network: Option<vibecast_sdk::NetworkHooks>,
     pub relay: Relay,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
@@ -122,6 +123,7 @@ impl SessionProxy {
         license_routes: HashMap<RouteId, LicenseRoute>,
     ) -> Self {
         Self {
+            network: None,
             relay: Relay::default(),
             app,
             ctx,
@@ -290,7 +292,25 @@ impl ManifestHandler for SessionProxy {
             reqwest::Method::GET
         };
 
-        let mut response = match self.relay.fetch(method, url, headers).await {
+        let mut fetch = vibecast_sdk::NetworkRequest {
+            url: url.into(),
+            headers,
+            timeout: None,
+        };
+        if let Some(hooks) = self.network.filter(|h| h.manifest_request) {
+            fetch = match self.app.manifest_request(&self.ctx, hooks.id, fetch).await {
+                Ok(updated) => updated,
+                Err(_) => return Ok(error_manifest(502, "manifest request handler failed")),
+            };
+        }
+        let Ok(url) = url::Url::parse(&fetch.url) else {
+            return Ok(error_manifest(502, "invalid manifest URL"));
+        };
+        let mut response = match self
+            .relay
+            .fetch(method, url, fetch.headers, fetch.timeout)
+            .await
+        {
             Ok(response) => response,
             Err(_) => {
                 tracing::warn!("manifest fetch failed");
@@ -334,6 +354,19 @@ impl ManifestHandler for SessionProxy {
             }
         }
         if status < 400 {
+            if let Some(hooks) = self.network.filter(|h| h.manifest_response) {
+                let Ok(text) = String::from_utf8(body) else {
+                    return Ok(error_manifest(502, "invalid manifest text"));
+                };
+                body = match self
+                    .app
+                    .manifest_response(&self.ctx, hooks.id, response.headers(), text)
+                    .await
+                {
+                    Ok(text) => text.into_bytes(),
+                    Err(_) => return Ok(error_manifest(502, "manifest response handler failed")),
+                };
+            }
             let (normalized, resolved_content_type) =
                 normalize_manifest_bytes(&body, &final_url, Some(&content_type));
             body = process(normalized);

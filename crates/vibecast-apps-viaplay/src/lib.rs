@@ -297,6 +297,7 @@ impl AppSession for ViaplaySession {
         );
 
         Ok(PlaybackMedia {
+            network: None,
             tracks: Vec::new(),
             text_track_style: None,
             session_id: ctx.session_id.clone(),

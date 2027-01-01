@@ -119,6 +119,37 @@
       return value;
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, copySettings(v)]));
   }
+  class NetworkRequestInfo {
+    constructor() {
+      Object.assign(this,{url:null, headers:{},content:null, timeoutInterval:null,
+        withCredentials:false, shakaRequestContext:null, shakaRequestInfo:null});
+    }
+  }
+  class NetworkResponseInfo { constructor() { this.headers = {}; } }
+  let nextNetworkId = 1;
+  const networks = new Map();
+  function bindNetwork(options) {
+    // A replacement may be resolving while the previous item is still playing.
+    const id = nextNetworkId++;
+    const hooks = {id, manifestRequest:typeof options.manifestRequestHandler === "function",
+      manifestResponse:typeof options.manifestHandler === "function"};
+    networks.set(id, {...options});
+    networks.delete(id - 2);
+    return hooks.manifestRequest || hooks.manifestResponse ? hooks : undefined;
+  }
+  async function network(event) {
+    const options = networks.get(event.id);
+    if (!options) throw Error("expired load");
+    if (event.request) {
+      const request = Object.assign(new NetworkRequestInfo(), event.request);
+      await options.manifestRequestHandler(request);
+      return request;
+    }
+    const response = Object.assign(new NetworkResponseInfo(), {headers:event.headers});
+    const text = await options.manifestHandler(event.text, response);
+    if (typeof text !== "string") throw TypeError("expected manifest text");
+    return text;
+  }
   async function prepareLoad(data, intercept) {
     config = {...defaults};
     if (config.shakaConfig) config.shakaConfig = copySettings(config.shakaConfig);
@@ -136,7 +167,7 @@
     await emit(new events.LoadEvent("PLAYER_LOADING",media));
     // Keep the resolved URL out of getMediaInformation and Cast status.
     if (url) data = {...data, media:{...media, contentUrl:url}};
-    return {data, licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
+    return {data, network:bindNetwork(config), licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
   }
   const messageTypes = values([
     "CLOUD_STATUS CUSTOM_COMMAND DISPLAY_STATUS EDIT_AUDIO_TRACKS EDIT_TRACKS_INFO FOCUS_STATE",
@@ -492,6 +523,7 @@
       CastReceiverContext: singleton(context),
       ContentProtection: {WIDEVINE: "com.widevine.alpha", PLAYREADY: "com.microsoft.playready",
                           CLEARKEY: "org.w3.clearkey"},
+      NetworkRequestInfo, NetworkResponseInfo,
       CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: Empty,
       LoggerLevel: names, events,
       system: {
@@ -547,6 +579,8 @@
       await emit(new events.RequestEvent("REQUEST_LOAD", event.data, event.senderId));
       result = await prepareLoad(event.data, interceptors.get("LOAD"));
       if (result.data?.media) publicId = event.contentId;
+    } else if (event.type === "network") {
+      result = await network(event);
     } else if (event.type === "media") {
       result = await interceptMedia(event.data, event.senderId);
     } else if (event.type === "message") {

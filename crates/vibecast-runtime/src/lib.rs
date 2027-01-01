@@ -1,5 +1,6 @@
 //! Experimental media-only web receivers. The player always owns playback.
 #![forbid(unsafe_code)]
+mod network;
 mod worker;
 
 use async_trait::async_trait;
@@ -159,6 +160,13 @@ fn media(
     value["requestId"] = json!(0);
     let load: LoadRequest = serde_json::from_value(value).map_err(|_| invalid())?;
     let mut result = playback(ctx, load, original)?;
+    if let Some(hooks) = config.get("network") {
+        result.network = Some(vibecast_sdk::NetworkHooks {
+            id: hooks["id"].as_u64().ok_or_else(invalid)?,
+            manifest_request: hooks["manifestRequest"] == true,
+            manifest_response: hooks["manifestResponse"] == true,
+        });
+    }
     if let Some(url) = config["licenseUrl"].as_str().filter(|s| !s.is_empty()) {
         worker::media_url(url)
             .filter(|u| u.scheme() == "https")
@@ -327,6 +335,35 @@ async fn apply(
 
 #[async_trait]
 impl AppSession for Session {
+    async fn manifest_request(
+        &self,
+        ctx: &AppContext,
+        id: u64,
+        request: vibecast_sdk::NetworkRequest,
+    ) -> Result<vibecast_sdk::NetworkRequest, MediaResolveError> {
+        self.network_request(ctx, id, request).await
+    }
+
+    async fn manifest_response(
+        &self,
+        ctx: &AppContext,
+        id: u64,
+        headers: &vibecast_sdk::HeaderMap,
+        body: String,
+    ) -> Result<String, MediaResolveError> {
+        let response = self
+            .dispatch(
+                ctx,
+                json!({"type":"network","id":id,
+            "headers":network::headers(headers),"text":body}),
+            )
+            .await?;
+        response
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(network::invalid)
+    }
+
     fn intercepts_media(&self) -> bool {
         true
     }
@@ -1338,6 +1375,81 @@ mod tests {
             .map(|r| r.headers.get("cookie").map(|v| v.to_str().unwrap()))
             .collect();
         assert_eq!(cookies, [None, Some("grant=test"), None, None, None]);
+    }
+
+    #[tokio::test]
+    async fn playlist_callbacks_keep_their_load_and_do_not_expose_cookies() {
+        use vibecast_sdk::{HeaderMap, NetworkRequest};
+        let (_server,resolver) = fixture(r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance();
+          const p=c.getPlayerManager();
+          p.setMediaPlaybackInfoHandler((request, options)=>{
+            const key=request.media.contentId;
+            options.manifestRequestHandler = info=>{
+              if (!(info instanceof f.NetworkRequestInfo) || info.headers.cookie) throw Error();
+              info.headers["x-item"] = key;
+              info.timeoutInterval = 750;
+            };
+            options.manifestHandler = (text,info)=>{
+              if (!(info instanceof f.NetworkResponseInfo) || info.headers["set-cookie"]) throw Error();
+              return key + text;
+            };
+            return options;
+          });
+          p.setMediaUrlResolver(()=>"https://media.example/playlist.m3u8");
+          c.start();
+        "#).await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        let first = app
+            .session
+            .resolve_media(&ctx, &load("first"))
+            .await
+            .unwrap()
+            .network
+            .unwrap();
+        let next = app
+            .session
+            .resolve_media(&ctx, &load("second"))
+            .await
+            .unwrap()
+            .network
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("cookie", "fixture".parse().unwrap());
+        headers.insert("set-cookie", "fixture".parse().unwrap());
+        for (hook, key) in [(first, "first"), (next, "second")] {
+            let request = NetworkRequest {
+                url: "https://media.example/child.m3u8".into(),
+                headers: headers.clone(),
+                timeout: None,
+            };
+            let out = app
+                .session
+                .manifest_request(&ctx, hook.id, request)
+                .await
+                .unwrap();
+            assert_eq!(out.headers["x-item"], key);
+            assert_eq!(out.timeout.unwrap().as_millis(), 750);
+            let text = app
+                .session
+                .manifest_response(&ctx, hook.id, &headers, "-response".into())
+                .await
+                .unwrap();
+            assert_eq!(text, format!("{key}-response"));
+        }
+        app.session
+            .resolve_media(&ctx, &load("third"))
+            .await
+            .unwrap();
+        assert!(app
+            .session
+            .manifest_response(&ctx, first.id, &headers, "expired".into())
+            .await
+            .is_err());
     }
 
     #[tokio::test]

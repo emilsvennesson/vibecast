@@ -140,9 +140,25 @@ impl PlaybackStream {
     }
 }
 
+/// Per-load callback identity. Only the owning application resolves this ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetworkHooks {
+    pub id: u64,
+    pub manifest_request: bool,
+    pub manifest_response: bool,
+}
+
+/// A media fetch before transmission. Never log headers, bodies or URLs.
+pub struct NetworkRequest {
+    pub url: String,
+    pub headers: http::HeaderMap,
+    pub timeout: Option<std::time::Duration>,
+}
+
 /// Canonical media description returned by an app's `resolve_media`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackMedia {
+    pub network: Option<NetworkHooks>,
     /// Tracks supplied by the receiver, if it replaced the sender's list.
     pub tracks: Vec<cast_messages::Track>,
     pub text_track_style: Option<Value>,
@@ -179,6 +195,7 @@ impl PlaybackMedia {
         stream_type: StreamType,
     ) -> Self {
         Self {
+            network: None,
             session_id: session_id.into(),
             streams,
             stream_type,
