@@ -1,5 +1,6 @@
 //! One isolated JS heap on a dedicated thread per web receiver. Media bytes travel
 //! separately from JSON. Never propagate script messages or URLs into logs.
+mod mse;
 mod xhr;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -450,7 +451,7 @@ async fn prepare(
                                 loads.insert(
                                     i,
                                     vibecast_sdk::StreamSource::Files(vibecast_sdk::MediaFiles(
-                                        source.clone(),
+                                        Arc::new(mse::Files(source.clone())),
                                     )),
                                 );
                             } else if let Some(encoded) = take.call::<_, Option<String>>((i,))? {
@@ -502,7 +503,7 @@ struct Host {
     capabilities: String,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
-    presentation: std::cell::RefCell<Option<(String, Arc<super::mse::Presentation>)>>,
+    presentation: std::cell::RefCell<Option<(String, Arc<vibecast_mse::Presentation>)>>,
     client: Client,
     handle: tokio::runtime::Handle,
     cancelled: Arc<AtomicBool>,
@@ -759,100 +760,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         let location = rquickjs::Object::new(ctx.clone())?;
         location.set("href", host.page.as_str())?;
         ctx.globals().set("location", location)?;
-        let owner = host.clone();
-        ctx.globals().set(
-            "__openMedia",
-            Function::new(ctx.clone(), move || {
-                let id = uuid::Uuid::new_v4().to_string();
-                owner.presentation.replace(Some((
-                    id.clone(),
-                    Arc::new(super::mse::Presentation::default()),
-                )));
-                id
-            })?,
-        )?;
-        let owner = host.clone();
-        ctx.globals().set(
-            "__resetMedia",
-            Function::new(ctx.clone(), move |id: String| {
-                owner
-                    .presentation
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|(key, source)| key == &id && source.reset())
-            })?,
-        )?;
-        let owner = host.clone();
-        ctx.globals().set(
-            "__mediaRanges",
-            Function::new(ctx.clone(), move |id: String, kind: String| {
-                let active = owner.presentation.borrow();
-                let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
-                Some(source.ranges(&kind))
-            })?,
-        )?;
-        let owner = host.clone();
-        ctx.globals().set(
-            "__removeMedia",
-            Function::new(
-                ctx.clone(),
-                move |id: String, kind: String, start: f64, end: f64| {
-                    owner
-                        .presentation
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|(key, source)| key == &id && source.remove(&kind, start, end))
-                },
-            )?,
-        )?;
-        let owner = host.clone();
-        ctx.globals().set(
-            "__makeMediaRoom",
-            Function::new(
-                ctx.clone(),
-                move |id: String, incoming: usize, position: f64| {
-                    let active = owner.presentation.borrow();
-                    let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
-                    source.make_room(incoming, position)
-                },
-            )?,
-        )?;
-        let owner = host.clone();
-        ctx.globals().set(
-            "__appendMedia",
-            Function::new(
-                ctx.clone(),
-                move |id: String, kind: String, data: Option<String>| {
-                    let active = owner.presentation.borrow();
-                    let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
-                    let Some(data) = data else {
-                        source.abort(&kind);
-                        return Some(true);
-                    };
-                    if data.len() > (16 * 1024 * 1024usize).div_ceil(3) * 4 || owner.expired() {
-                        return None;
-                    }
-                    source.append(&kind, &STANDARD.decode(data).ok()?)?;
-                    Some(true)
-                },
-            )?,
-        )?;
-        let owner = host.clone();
-        ctx.globals().set(
-            "__endMedia",
-            Function::new(ctx.clone(), move |id: String, detach: bool| {
-                let mut active = owner.presentation.borrow_mut();
-                let Some((_, source)) = active.as_ref().filter(|(key, _)| key == &id) else {
-                    return false;
-                };
-                if detach {
-                    active.take();
-                    true
-                } else {
-                    source.end()
-                }
-            })?,
-        )?;
+        mse::install(&ctx, &host)?;
         ctx.globals().set(
             "__uuid",
             Function::new(ctx.clone(), || uuid::Uuid::new_v4().to_string())?,

@@ -4118,6 +4118,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibecast-mse"
+version = "0.2.2"
+dependencies = [
+ "bytes",
+ "mp4-atom",
+ "quick-xml",
+ "time",
+]
+
+[[package]]
 name = "vibecast-platform"
 version = "0.2.2"
 dependencies = [
@@ -4180,19 +4190,17 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "cast-receiver",
- "mp4-atom",
- "quick-xml",
  "reqwest",
  "rquickjs",
  "scraper",
  "serde_json",
  "thiserror 2.0.21",
- "time",
  "tokio",
  "tracing",
  "url",
  "uuid",
  "vibecast-core",
+ "vibecast-mse",
  "vibecast-sdk",
  "wiremock",
 ]

@@ -503,13 +503,13 @@ the entire file in memory and does not provide MediaSource.
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
 accepts separate clear AVC and AAC-LC fMP4 tracks on one attached element.
-The [fragment parser](../crates/vibecast-runtime/src/mse.rs) uses
+The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
 timing, defaults and single-entry edit lists. A partial box stays pending
 across appends. The receiver serves initialization
 files and complete fragments at opaque bridge URLs without transcoding.
 
-The [DASH writer](../crates/vibecast-runtime/src/mse/dash.rs) uses
+The [DASH writer](../crates/vibecast-mse/src/dash.rs) uses
 [quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) to publish one MPD
 with a single period and one representation per track. Each SegmentTimeline
 uses the track's timescale and absolute timestamps. DASH `$Time$` URLs keep

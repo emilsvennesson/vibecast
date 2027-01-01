@@ -1,17 +1,24 @@
 //! Separate fMP4 SourceBuffers, exposed to players as a growing DASH presentation.
+#![forbid(unsafe_code)]
+
 mod dash;
 mod trim;
 use bytes::{Bytes, BytesMut};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use vibecast_sdk::{MediaBuffer, MediaResources};
+/// A retained interval in presentation seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimeRange {
+    pub start: f64,
+    pub end: f64,
+}
 
 const LIMIT: usize = 64 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 4096;
 
 #[derive(Default)]
-pub(super) struct Presentation(Mutex<State>);
+pub struct Presentation(Mutex<State>);
 
 #[derive(Default)]
 struct State {
@@ -238,19 +245,19 @@ impl Track {
         std::mem::take(&mut self.pending).len()
     }
 
-    fn ranges(&self) -> Vec<MediaBuffer> {
+    fn ranges(&self) -> Vec<TimeRange> {
         let Some(init) = &self.init else {
             return Vec::new();
         };
         let scale = f64::from(init.scale);
-        let mut ranges: Vec<MediaBuffer> = Vec::new();
+        let mut ranges: Vec<TimeRange> = Vec::new();
         for (f, _) in &self.segments {
             let start = f.start as f64 / scale;
             let end = f.end as f64 / scale;
             if let Some(last) = ranges.last_mut().filter(|r| r.end == start) {
                 last.end = end;
             } else {
-                ranges.push(MediaBuffer { start, end });
+                ranges.push(TimeRange { start, end });
             }
         }
         ranges
@@ -278,7 +285,7 @@ impl Track {
 }
 
 impl State {
-    fn buffered(&self) -> Vec<MediaBuffer> {
+    fn buffered(&self) -> Vec<TimeRange> {
         let mut tracks = self.tracks.values().map(Track::ranges);
         let first = tracks.next().unwrap_or_default();
         let Some(second) = tracks.next() else {
@@ -291,7 +298,7 @@ impl State {
             let start = a.start.max(b.start);
             let end = a.end.min(b.end);
             if start < end {
-                common.push(MediaBuffer { start, end });
+                common.push(TimeRange { start, end });
             }
             if a.end <= b.end {
                 i += 1;
@@ -441,16 +448,16 @@ impl Presentation {
     }
 }
 
-impl MediaResources for Presentation {
-    fn entry(&self) -> &'static str {
+impl Presentation {
+    pub fn entry(&self) -> &'static str {
         "index.mpd"
     }
 
-    fn buffered(&self) -> Option<Vec<MediaBuffer>> {
+    pub fn buffered(&self) -> Option<Vec<TimeRange>> {
         Some(self.0.lock().ok()?.buffered())
     }
 
-    fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
+    pub fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
         let mut state = self.0.lock().ok()?;
         if name == self.entry() {
             return Some((dash::manifest(&mut state)?, "application/dash+xml"));

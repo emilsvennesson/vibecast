@@ -1,0 +1,15 @@
+[package]
+name = "vibecast-mse"
+description = "Media Source Extensions buffer engine and DASH output"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytes.workspace = true
+quick-xml.workspace = true
+time.workspace = true
+mp4-atom.workspace = true

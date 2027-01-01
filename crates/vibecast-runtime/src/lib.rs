@@ -1,6 +1,5 @@
 //! Experimental media-only web receivers. The player always owns playback.
 #![forbid(unsafe_code)]
-mod mse;
 mod network;
 mod worker;
 
