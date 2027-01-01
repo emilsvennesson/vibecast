@@ -209,8 +209,11 @@ pub enum PlayerCommand {
     Seek {
         /// Owning session id.
         session_id: String,
-        /// Target position in seconds.
+        /// Target position on the presentation timeline in seconds.
         position: f64,
+        /// Origin for players that seek relative to the sliding window.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        window_start: Option<f64>,
     },
     /// Stop playback and tear down.
     Stop {

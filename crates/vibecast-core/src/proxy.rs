@@ -47,6 +47,7 @@ pub(crate) enum ManifestSource {
 /// A resolved manifest target.
 pub(crate) struct ManifestRoute {
     pub kind: ManifestKind,
+    live: bool,
     pub content_type: String,
     pub source: ManifestSource,
     /// Query appended to every segment URL in the manifest (CDN auth tokens).
@@ -118,27 +119,40 @@ impl ManifestRoute {
 pub(crate) struct SessionProxy {
     pub network: Option<vibecast_sdk::NetworkHooks>,
     pub relay: Relay,
-    event: Mutex<Option<LiveSeekableRange>>,
+    timeline: Mutex<Timeline>,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
     license_routes: HashMap<RouteId, LicenseRoute>,
     pub manifest_routes: HashMap<RouteId, ManifestRoute>,
 }
 
-// An EVENT playlist retains the entire presentation. A sliding playlist
-// cannot be placed on the player's timeline from its current EXTINFs alone.
-fn event_range(body: &[u8]) -> Option<LiveSeekableRange> {
+// Keep only the most recent playlist. Sequence numbers are local to a
+// rendition and do not encode elapsed time. Sum actual expired durations.
+struct HlsWindow {
+    child: Option<usize>,
+    sequence: u64,
+    durations: Vec<f64>,
+    range: LiveSeekableRange,
+}
+
+fn hls_window(body: &[u8], child: Option<usize>) -> Option<HlsWindow> {
     let mut lines = std::str::from_utf8(body).ok()?.lines();
     if lines.next()? != "#EXTM3U" {
         return None;
     }
     let mut event = false;
+    let mut sequence = 0;
+    let mut durations = Vec::new();
     let mut end = 0.0;
     let mut done = false;
     let mut pending = None;
     for line in lines {
         if line == "#EXT-X-PLAYLIST-TYPE:EVENT" {
             event = true;
+        } else if line.starts_with("#EXT-X-PLAYLIST-TYPE:") || line.starts_with("#EXT-X-SKIP:") {
+            return None;
+        } else if let Some(value) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+            sequence = value.parse().ok()?;
         } else if line == "#EXT-X-ENDLIST" {
             done = true;
         } else if let Some(value) = line.strip_prefix("#EXTINF:") {
@@ -147,20 +161,84 @@ fn event_range(body: &[u8]) -> Option<LiveSeekableRange> {
                 return None;
             }
         } else if !line.is_empty() && !line.starts_with('#') {
-            end += pending.take()?;
+            let duration = pending.take()?;
+            if !event {
+                durations.push(duration);
+            }
+            end += duration;
         }
     }
-    (event && pending.is_none() && end > 0.0 && end.is_finite()).then_some(LiveSeekableRange {
-        start: 0.0,
-        end,
-        is_moving_window: false,
-        is_live_done: done,
+    (pending.is_none() && end > 0.0 && end.is_finite()).then_some(HlsWindow {
+        child,
+        sequence,
+        durations,
+        range: LiveSeekableRange {
+            start: 0.0,
+            end,
+            is_moving_window: !event,
+            is_live_done: done,
+        },
     })
 }
 
+#[derive(Default)]
+enum Timeline {
+    #[default]
+    Empty,
+    Known(HlsWindow),
+    Unaligned,
+}
+
+impl Timeline {
+    fn observe(&mut self, mut next: HlsWindow) {
+        match self {
+            Self::Unaligned => return,
+            Self::Empty => {
+                // A static playlist alone isn't evidence of a live transition.
+                if next.range.is_moving_window && next.range.is_live_done {
+                    return;
+                }
+            }
+            Self::Known(old) => {
+                if old.range.is_live_done
+                    || next.range.is_moving_window != old.range.is_moving_window
+                {
+                    return;
+                }
+                if next.range.is_moving_window {
+                    if next.child != old.child {
+                        *self = Self::Unaligned;
+                        return;
+                    }
+                    let Some(delta) = next.sequence.checked_sub(old.sequence) else {
+                        return;
+                    };
+                    let Some(expired) = usize::try_from(delta)
+                        .ok()
+                        .and_then(|n| old.durations.get(..n))
+                    else {
+                        // Missed at least one full segment. Do not invent its duration.
+                        *self = Self::Unaligned;
+                        return;
+                    };
+                    next.range.start = old.range.start + expired.iter().sum::<f64>();
+                    next.range.end += next.range.start;
+                }
+                if next.range.end + 1e-6 < old.range.end || !next.range.end.is_finite() {
+                    return;
+                }
+            }
+        }
+        *self = Self::Known(next);
+    }
+}
+
 impl SessionProxy {
-    pub(crate) fn event_range(&self) -> Option<LiveSeekableRange> {
-        *self.event.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn hls_range(&self) -> Option<LiveSeekableRange> {
+        match &*self.timeline.lock().unwrap_or_else(PoisonError::into_inner) {
+            Timeline::Known(window) => Some(window.range),
+            _ => None,
+        }
     }
 
     pub(crate) fn new(
@@ -172,7 +250,7 @@ impl SessionProxy {
         Self {
             network: None,
             relay: Relay::default(),
-            event: Mutex::default(),
+            timeline: Mutex::default(),
             app,
             ctx,
             license_routes,
@@ -304,12 +382,16 @@ impl ManifestHandler for SessionProxy {
         let process = |body: Vec<u8>| {
             // Alternate audio, subtitles and trick-play playlists may finish
             // independently. Only the main presentation can signal live end.
-            if route.kind == ManifestKind::Hls && self.manifest_routes.len() == 1 && primary {
-                if let Some(range) = event_range(&body) {
-                    let mut current = self.event.lock().unwrap_or_else(PoisonError::into_inner);
-                    if current.is_none_or(|old| !old.is_live_done && old.end <= range.end) {
-                        *current = Some(range);
-                    }
+            if route.live
+                && route.kind == ManifestKind::Hls
+                && self.manifest_routes.len() == 1
+                && primary
+            {
+                if let Some(window) = hls_window(&body, request.child) {
+                    self.timeline
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .observe(window);
                 }
             }
             route.tokenize(body, &route_file, request.relay.then_some(&self.relay))
@@ -639,6 +721,7 @@ pub(crate) fn collect_routes(
                 RouteId::manifest(index),
                 ManifestRoute {
                     kind,
+                    live: media.stream_type == vibecast_sdk::StreamType::Live,
                     content_type: stream.content_type.clone(),
                     source,
                     segment_query: stream.segment_query.clone(),
@@ -749,10 +832,49 @@ pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn only_complete_event_playlists_have_a_known_origin() {
+    fn sliding_range_uses_only_known_expired_durations() {
+        let playlist = |seq, child, segments: &[f64], done| {
+            let mut body = format!("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:{seq}\n");
+            for (i, duration) in segments.iter().enumerate() {
+                body.push_str(&format!("#EXTINF:{duration},\n{}.ts\n", seq + i));
+            }
+            if done {
+                body.push_str("#EXT-X-ENDLIST\n");
+            }
+            hls_window(body.as_bytes(), child).unwrap()
+        };
+        let mut clock = Timeline::Empty;
+        clock.observe(playlist(500usize, None, &[1.25, 2.5, 3.0], false));
+        clock.observe(playlist(502, None, &[3.0, 4.0], false));
+        clock.observe(playlist(500, None, &[1.25, 2.5, 3.0], false));
+        let Timeline::Known(ref current) = clock else {
+            panic!()
+        };
+        assert_eq!(current.range.start, 3.75);
+        assert_eq!(current.range.end, 10.75);
+        assert!(current.range.is_moving_window);
+        clock.observe(playlist(503, None, &[4.0, 2.5], true));
+        clock.observe(playlist(504, None, &[2.5, 3.0], false));
+        let Timeline::Known(current) = clock else {
+            panic!()
+        };
+        assert_eq!(current.range.start, 6.75);
+        assert_eq!(current.range.end, 13.25);
+        assert!(current.range.is_live_done);
+
+        for (next, child) in [(505, None), (501, Some(1))] {
+            let mut clock = Timeline::Empty;
+            clock.observe(playlist(500, None, &[2.0, 2.0], false));
+            clock.observe(playlist(next, child, &[2.0, 2.0], false));
+            assert!(matches!(clock, Timeline::Unaligned));
+        }
+    }
+
+    #[test]
+    fn event_playlists_require_complete_segments() {
         let header = "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n";
         let segments = "#EXTINF:1.25,Title\na.ts\n#EXTINF:2,\nb.ts\n";
-        let parse = |text: String| super::event_range(text.as_bytes());
+        let parse = |text: String| super::hls_window(text.as_bytes(), None).map(|w| w.range);
         let range = parse(format!("{header}{segments}")).unwrap();
         assert_eq!(range.end, 3.25);
         assert!(!range.is_live_done);
@@ -761,7 +883,7 @@ mod tests {
                 .unwrap()
                 .is_live_done
         );
-        assert!(parse(format!("#EXTM3U\n{segments}")).is_none());
+        assert!(parse(format!("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n{segments}")).is_none());
         assert!(parse(format!("{header}{segments}#EXTINF:3,")).is_none());
         assert!(parse(format!("{header}#EXTINF:NaN,\na.ts")).is_none());
     }
@@ -1095,11 +1217,11 @@ mod tests {
         );
         assert!(child.contains(r#"URI="skd://key""#), "{child}");
 
-        let window = proxy.event_range().unwrap();
+        let window = proxy.hls_range().unwrap();
         assert_eq!(window.end, 4.0);
         let captions = proxy.handle_manifest(request(Some(1))).await.unwrap();
         assert_eq!(captions.status, 200);
-        let window = proxy.event_range().unwrap();
+        let window = proxy.hls_range().unwrap();
         assert!(!window.is_live_done);
         assert_eq!(window.end, 4.0);
 
@@ -1232,6 +1354,7 @@ mod tests {
             RouteId::manifest(0),
             ManifestRoute {
                 kind: ManifestKind::Dash,
+                live: false,
                 content_type: "application/dash+xml".to_string(),
                 source: ManifestSource::Inline(b"<MPD>inline</MPD>".to_vec()),
                 segment_query: None,

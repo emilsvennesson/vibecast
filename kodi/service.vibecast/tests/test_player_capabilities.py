@@ -231,6 +231,26 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual(len(player._active_media["streams"]), 1)
         player._player.play.assert_not_called()
 
+    def test_window_relative_seek_reports_presentation_time(self):
+        player = VibecastService.__new__(VibecastService)
+        player._state_lock = threading.RLock()
+        player._active_session_id = "session"
+        player._active_media = {"streamType": "LIVE"}
+        player._av_started = True
+        player._window_start = 0
+        player._player = Mock()
+        player._player.getTime.return_value = 3.5
+        player._player.getTotalTime.return_value = 60
+        player._send_payload = Mock()
+        player._handle_seek({"sessionId": "session", "position": 11, "windowStart": 8})
+        with patch("service.time.monotonic", return_value=float("inf")):
+            player._process_deferred_seek()
+        player._player.seekTime.assert_called_once_with(3)
+        for _ in range(2):
+            player._report_state("session", "PAUSED", force=False)
+        self.assertEqual(player._send_payload.call_count, 3)
+        self.assertEqual(player._send_payload.call_args.args[0]["currentTime"], 11.5)
+
     def test_resume_during_seek_debounce_preserves_the_pending_position(self):
         player = VibecastService.__new__(VibecastService)
         player._state_lock = threading.RLock()

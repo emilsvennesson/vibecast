@@ -1084,6 +1084,12 @@ impl DeviceHub {
         .await;
         self.player
             .send(PlayerCommand::Seek {
+                window_start: self
+                    .sessions
+                    .get(session_id)
+                    .and_then(|s| s.coordinator.live_seekable_range)
+                    .filter(|window| window.is_moving_window)
+                    .map(|window| window.start),
                 session_id: session_id.to_string(),
                 position,
             })
@@ -1790,7 +1796,7 @@ impl DeviceHub {
                         {
                             return None;
                         }
-                        session.routes.as_ref()?.proxy.event_range()
+                        session.routes.as_ref()?.proxy.hls_range()
                     });
                 let duration = duration.filter(|_| coordinator.live_seekable_range.is_none());
                 if let Some([min, max]) = playback_rate_range {

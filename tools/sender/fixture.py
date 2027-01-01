@@ -165,14 +165,24 @@ class Origin(BaseHTTPRequestHandler):
             self.server.captions.set()
             mime = "text/vtt"
             body = b"WEBVTT\n\n00:00:00.000 --> 00:00:50.000\nSender caption\n"
+        elif self.path == "/window.m3u8":
+            mime = "application/vnd.apple.mpegurl"
+            start = self.server.window_start
+            body = (f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n"
+                    f"#EXT-X-MEDIA-SEQUENCE:{500 + start}\n" +
+                    "".join(f"#EXTINF:2,\nvideo0-{i}.ts\n" for i in range(start, start + 30))).encode()
         elif self.path in ("/event.m3u8", "/video0.m3u8", "/video1.m3u8"):
             mime = "application/vnd.apple.mpegurl"
             body = (self.server.event / self.path[1:]).read_bytes()
-            if not self.server.ended:
-                body = body.split(b"#EXT-X-ENDLIST")[0]
+            if self.path != "/event.m3u8":
+                body = b"#EXTINF:".join(body.split(b"#EXTINF:")[:19])
+                if self.server.ended:
+                    body += b"#EXT-X-ENDLIST\n"
         elif re.fullmatch(r"/video[01]-[0-9]+[.]ts", self.path):
             mime = "video/mp2t"
             body = (self.server.event / self.path[1:]).read_bytes()
+            if self.path.endswith("-4.ts"):
+                self.server.window_segment.set()
             if self.path.endswith("-17.ts"):
                 self.server.final_segment.set()
             self.server.reads.set()
@@ -533,7 +543,7 @@ def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
         cast.unregister_handler(channel)
 
 
-def exercise_live(cast, origin, dynamic, cast_port):
+def exercise_live(cast, origin, dynamic, cast_port, player):
     launch(cast, IDS["default"])
     media = dict(contentId="event", contentUrl=origin.root + origin.media, contentType=origin.mime,
                  streamType="LIVE", startAbsoluteTime=1700000000)
@@ -546,6 +556,27 @@ def exercise_live(cast, origin, dynamic, cast_port):
             current = status()
             return (current["playerState"] == "PLAYING" and origin.reads.is_set()
                     and low < current["currentTime"] < high)
+
+        origin.window_start = 0
+        media_request(cast, "LOAD", media=dict(media, contentUrl=origin.root + "/window.m3u8"),
+                      currentTime=0)
+        wait_for("sliding DVR playback", lambda: playing(0.1, 7), 20)
+        media_request(cast, "PAUSE")
+        wait_for("sliding DVR pause", lambda: status()["playerState"] == "PAUSED")
+        origin.window_start = 4
+        wait_for("expired DVR position", lambda: status().get("liveSeekableRange", {}).get("start", 0) >= 8)
+        current = status()
+        assert current["liveSeekableRange"]["isMovingWindow"]
+        assert current["playerState"] == "PAUSED"
+        assert current["currentTime"] < current["liveSeekableRange"]["start"]
+        origin.window_segment.clear()
+        media_request(cast, "PLAY")
+        wait_for("resume within DVR window", lambda: playing(10, 18))
+        if player == "Kodi":
+            assert origin.window_segment.is_set(), "Kodi did not request the first available segment"
+        reply = media_request(cast, "SEEK", currentTime=0)["status"][0]
+        assert reply["currentTime"] >= 8
+        origin.reads.clear()
 
         # Exercise the direct media playlist first, then let the player choose
         # a variant via the master for the complete event-to-replay transition.
@@ -572,7 +603,7 @@ def exercise_live(cast, origin, dynamic, cast_port):
         wait_for("replay after event", lambda: playing(24.4, 30))
         wait_for("final segment", origin.final_segment.is_set)
         wait_for("replay completion", lambda: status().get("idleReason") == "FINISHED", 18)
-        print("PASS HLS live edge, explicit zero, DVR seek, paused event completion and replay")
+        print("PASS sliding DVR resume, HLS live edge, explicit zero, seek, paused event completion and replay")
         return
 
     def at(position, start, done=False):
@@ -1595,7 +1626,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
     if name == "load":
         return exercise_load(cast, origin, cast_port)
     if name == "live":
-        return exercise_live(cast, origin, dynamic, cast_port)
+        return exercise_live(cast, origin, dynamic, cast_port, player)
     if name == "tracks":
         return exercise_tracks(cast, origin, cast_port, player)
     if name == "vast":
@@ -1829,9 +1860,10 @@ def run(
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"
             origin.ended = False
             origin.final_segment = threading.Event()
+            origin.window_segment = threading.Event()
             subprocess.run([
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
-                "-t", "36", "-c:v", "libx264", "-preset", "veryfast", "-g", "48",
+                "-t", "72", "-c:v", "libx264", "-preset", "veryfast", "-g", "48",
                 "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event",
                 "-map", "0:v", "-map", "0:v", "-s:v:1", "160x90",
                 "-b:v:0", "500k", "-b:v:1", "150k", "-var_stream_map", "v:0 v:1",

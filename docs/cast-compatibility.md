@@ -433,15 +433,27 @@ support and changes across periods.
   non-seekable windows, replay after live end, receiver events and absolute
   conversions using a supplied Unix start time. Raw and media ranges coincide
   for streams without offsets.
-  The Chrome and Kodi variants use a 36-second local HLS EVENT playlist.
+  The Chrome and Kodi variants advance a 60-second HLS window by eight
+  seconds during pause. They verify playback resumes inside the new window
+  and seeks to zero clamp to its start. The Kodi test also observes a new
+  request for the earliest available segment. The bridge sends the Cast
+  presentation position and optional `windowStart` with SEEK. Kodi subtracts
+  the origin when seeking and adds it back to the resulting playback clock.
+
+  Both players also exercise a 36-second local HLS EVENT playlist.
   They check that the default start is in the latter part of the stream
   (players choose their own live delay), explicit zero plays near the start,
   and a paused player can resume and finish after ENDLIST. When the player
   supplies no range, the proxy infers one from complete segments of a direct
   EVENT playlist or a primary variant under one master. The fixture loads
   both forms and offers two video resolutions. Alternate rendition and
-  I-frame playlists cannot end the event. Sliding windows still require
-  a player range. Switching variants mid-event remains unverified.
+  I-frame playlists cannot end the event. For sliding playlists the proxy
+  tracks expired segment durations across consecutive snapshots of one
+  rendition. A missing interval or a variant switch invalidates this fallback
+  until the next load. Sequence numbers alone cannot synchronize two
+  renditions ([RFC 8216 section 6.3.2](https://www.rfc-editor.org/rfc/rfc8216#section-6.3.2)).
+  Delta updates, mid-event variant switching and arbitrary nonzero initial
+  seeks on Kodi sliding streams need further work.
   Kodi position reports near EOF vary, so these checks require the final
   segment request and FINISHED but do not assert frame-accurate playback.
   Chrome can keep an infinite media duration after the playlist becomes

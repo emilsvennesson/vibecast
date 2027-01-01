@@ -398,12 +398,14 @@ class VibecastService:
         self._expected_stop_load: int | None = None
 
         self._last_state_key: tuple[Any, ...] | None = None
+        self._window_start = 0.0
         self._last_known_time = 0.0
         self._last_known_duration: float | None = None
         self._next_state_report_at = 0.0
 
         self._deferred_seek_session_id: str | None = None
         self._deferred_seek_position: float | None = None
+        self._deferred_window_start = 0.0
         self._deferred_seek_apply_at: float | None = None
         self._deferred_seek_report_at: float | None = None
 
@@ -906,6 +908,7 @@ class VibecastService:
 
             self._active_session_id = session_id
             self._active_media = media
+            self._window_start = 0.0
             self._av_started = False
             self._metadata_pending = False
             self._stream_queue = stream_queue
@@ -1018,7 +1021,11 @@ class VibecastService:
             self._last_known_time = position
             self._state_hint = PLAYER_STATE_BUFFERING
             self._deferred_seek_session_id = session_id
-            self._deferred_seek_position = position
+            # InputStream Adaptive seeks from the start of the current HLS window.
+            self._deferred_window_start = max(
+                0.0, _coerce_float(payload.get("windowStart"), default=0.0) or 0.0
+            )
+            self._deferred_seek_position = max(0.0, position - self._deferred_window_start)
             self._deferred_seek_apply_at = now + SEEK_COMMAND_DEBOUNCE_SECONDS
             self._deferred_seek_report_at = now + SEEK_SETTLE_REPORT_SECONDS
 
@@ -1338,7 +1345,10 @@ class VibecastService:
         )
 
         with self._state_lock:
-            if not force and state_key == self._last_state_key:
+            # The manifest can advance even with no change in paused player time.
+            paused_live = (player_state == PLAYER_STATE_PAUSED
+                           and (self._active_media or {}).get("streamType") == "LIVE")
+            if not force and not paused_live and state_key == self._last_state_key:
                 return
             self._last_state_key = state_key
 
@@ -1368,7 +1378,7 @@ class VibecastService:
 
         current_time = self._safe_player_time()
         if current_time is not None:
-            self._last_known_time = current_time
+            self._last_known_time = current_time + self._window_start
 
         duration = self._safe_player_duration()
         if duration is not None and duration > 0:
@@ -1479,6 +1489,7 @@ class VibecastService:
             return
 
         if self._player.isPlaying():
+            self._window_start = self._deferred_window_start
             self._player.seekTime(position)
 
         with self._state_lock:
