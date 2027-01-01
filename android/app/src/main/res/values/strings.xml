@@ -2,9 +2,15 @@
 <resources>
     <string name="app_name">vibecast</string>
     <string name="channel_name">Receiver</string>
-    <string name="title">vibecast receiver</string>
-    <string name="connection_format">players connect to %1$s</string>
-    <string name="log_title">receiver log</string>
+    <string name="log_title">Receiver log</string>
+    <string name="address_label">Web player</string>
+    <string name="ready">Ready to cast</string>
+    <string name="waiting">Connect a player</string>
+    <string name="player_help">Open the web player or connect the Kodi add-on.</string>
+    <string name="targets">Select in your app’s Cast menu</string>
+    <string name="invalid_certs">Cannot load certificates</string>
+    <string name="permission_action">Allow network access</string>
+    <string name="network">Connect to your network</string>
     <string name="notification_starting">Cast receiver is starting</string>
     <string name="notification_running">Cast receiver is running</string>
     <plurals name="notification_running_players">
@@ -12,14 +18,12 @@
         <item quantity="other">Cast receiver is running · %1$d players</item>
     </plurals>
     <string name="notification_error">Cast receiver error; retrying</string>
-    <string name="setup_title">Certificate setup</string>
-    <string name="setup_needed">Install certs.json from your phone or computer to start casting.</string>
-    <string name="setup_help">Scan the QR code or open this address on a computer on the same network.</string>
-    <string name="setup_code">Setup code   %1$s</string>
-    <string name="setup_verify">Before uploading, check that the SHA-256 fingerprint in your browser matches this one.</string>
-    <string name="setup_timeout">Keep this screen open. The code expires in 5 minutes. Installing certificates restarts vibecast.</string>
-    <string name="setup_closed">Setup closed. Open Certificate setup to try again.</string>
-    <string name="setup_error">Could not open setup. Check your TV’s network connection and try again.</string>
+    <string name="setup_title">Install certificates</string>
+    <string name="setup_help">Scan the QR code or open this link on your computer. Then choose certs.json.</string>
+    <string name="setup_code">Setup code</string>
+    <string name="retry">Try again</string>
+    <string name="setup_error">Check your TV’s network connection and try again.</string>
+    <string name="setup_closed">Too many incorrect codes. Try again to get a new code.</string>
     <string name="setup_done">Certificates installed</string>
-    <string name="setup_permission">Allow local network access in Settings → Apps → vibecast → Permissions, then reopen vibecast.</string>
+    <string name="setup_permission">Allow local network access in Settings → Apps → vibecast → Permissions.</string>
 </resources>

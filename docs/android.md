@@ -29,8 +29,8 @@ The receiver starts when you open the app, when the TV boots and after app
 updates. Closing the dashboard leaves the receiver running. To stop it,
 choose **Settings → Apps → vibecast → Force stop**. Open the app to restart it.
 
-Use **Certificate setup** to install or replace the manifest. The service
-restarts automatically after a successful import.
+First launch opens certificate setup. If the receiver cannot load the file,
+choose **Install certificates** to try again.
 
 ```sh
 # Open the dashboard

@@ -1,6 +1,42 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Vibecast" parent="Theme.AppCompat.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowBackground">@color/night</item>
+        <item name="android:colorAccent">@color/sky</item>
+        <item name="android:textColorPrimary">@color/ice</item>
+    </style>
+    <style name="Brand">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:drawableStart">@drawable/brand_cast</item>
+        <item name="android:drawablePadding">10dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:text">@string/app_name</item>
+        <item name="android:textSize">26sp</item>
+        <item name="android:letterSpacing">-0.035</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/ice</item>
+    </style>
+    <style name="TvAction" parent="Widget.AppCompat.Button">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/tv_action</item>
+        <item name="android:textColor">@color/action_text</item>
+        <item name="android:paddingHorizontal">22dp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+    <style name="Heading">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">34sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">-0.02</item>
+        <item name="android:textColor">@color/ice</item>
+    </style>
+    <style name="Caption">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:textColor">@color/text_dim</item>
     </style>
 </resources>

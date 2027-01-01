@@ -75,14 +75,12 @@ docker run --rm --network host \
 
 1. Install the APK from [Releases](https://github.com/emilsvennesson/vibecast/releases/latest)
    on Android TV 8.0 or later (ARM64 or x86_64).
-2. Open vibecast, allow local network access if prompted and select
-   **Certificate setup**. Leave this screen open.
-3. On the same network, scan the QR code with your phone or open the
-   displayed HTTPS address on a computer. The TV uses a temporary
-   self-signed certificate. Check its SHA-256 fingerprint against the TV
-   before proceeding. If your phone cannot show it, use a desktop browser.
-4. Enter the code shown on the TV if it was not filled in, choose
-   `certs.json` and select **Install certificates**.
+2. Open vibecast and allow local network access if prompted. The TV
+   shows a QR code and a setup link.
+3. Scan the QR code or open the link on a computer on the same network.
+   Use a trusted network. Your browser may warn about the TV’s temporary HTTPS certificate.
+4. Enter the code on the TV if prompted, choose `certs.json` and select
+   **Install certificates**.
 
 The receiver starts automatically and runs alongside Android TV's built-in
 Cast receiver. To play video on the TV itself, install the
@@ -153,11 +151,11 @@ entries under `certs`, and vibecast uses whichever one is currently valid,
 switching automatically when it expires. When no entry is valid, senders will
 reject the device.
 
-Browser setup accepts one file up to 2 MB. It closes after five minutes,
-five incorrect codes, or a successful upload. Leaving the TV setup screen
-or pressing Ctrl+C in the terminal also closes it. A rejected file leaves
-your existing certificates in place. Do not share `certs.json`. It contains
-private keys.
+Browser setup accepts one file up to 2 MB. On TV, the code refreshes while
+setup is open. Leaving that screen stops uploads. On desktop, setup closes
+after five minutes or when you press Ctrl+C. Both stop after a successful
+upload or five incorrect codes. A rejected file leaves your existing
+certificates in place. Keep `certs.json` private.
 
 ## Cast receiver API
 

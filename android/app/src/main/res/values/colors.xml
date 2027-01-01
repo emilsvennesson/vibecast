@@ -1,5 +1,7 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="text_dim">#9E9E9E</color>
-    <color name="text_log">#BDBDBD</color>
+    <color name="night">#0B1020</color>
+    <color name="sky">#4CC2FF</color>
+    <color name="ice">#EAF6FF</color>
+    <color name="text_dim">#B7C7DA</color>
+    <color name="panel">#192941</color>
 </resources>

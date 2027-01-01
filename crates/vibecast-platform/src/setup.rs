@@ -13,7 +13,6 @@ use axum::routing::{get, post};
 use axum::Router;
 use axum_server::{tls_rustls::RustlsConfig, Handle};
 use cast_security::{CertResolver, CertificateStore, SecurityError};
-use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 const LIFETIME: Duration = Duration::from_secs(300);
@@ -21,24 +20,34 @@ const MAX_SIZE: usize = 2 * 1024 * 1024;
 
 struct Upload {
     destination: PathBuf,
-    code: String,
     origin: String,
-    deadline: Instant,
     server: Handle<SocketAddr>,
     gate: Mutex<Gate>,
 }
 
 enum Gate {
-    Open(u8),
+    Open {
+        code: String,
+        deadline: Instant,
+        attempts: u8,
+    },
     Installed,
     Closed,
+}
+
+impl Gate {
+    fn open(lifetime: Duration) -> Self {
+        Self::Open {
+            code: format!("{:08}", uuid::Uuid::new_v4().as_u128() % 100_000_000),
+            deadline: Instant::now() + lifetime,
+            attempts: 5,
+        }
+    }
 }
 
 /// A single setup window. Dropping it invalidates even in-flight requests.
 pub struct Setup {
     upload: Arc<Upload>,
-    /// SHA-256 of the temporary LAN certificate. Loopback uses plain HTTP.
-    pub fingerprint: Option<String>,
     task: tokio::task::JoinHandle<io::Result<()>>,
 }
 
@@ -75,11 +84,9 @@ impl Setup {
         };
         let upload = Arc::new(Upload {
             destination,
-            code: format!("{:08}", uuid::Uuid::new_v4().as_u128() % 100_000_000),
             origin: format!("{scheme}://{addr}"),
-            deadline: Instant::now() + lifetime,
             server: Handle::new(),
-            gate: Mutex::new(Gate::Open(5)),
+            gate: Mutex::new(Gate::open(lifetime)),
         });
         let app = Router::new()
             .route("/", get(page))
@@ -87,16 +94,16 @@ impl Setup {
             .with_state(upload.clone())
             .into_make_service();
         let handle = upload.server.clone();
-        let (task, fingerprint) = if let Some(pair) = certificate {
+        let refresh = certificate.is_some();
+        let task = if let Some(pair) = certificate {
             crate::install_default_crypto_provider();
             let der = pair.cert.der().to_vec();
-            let fingerprint = hex::encode_upper(Sha256::digest(&der));
             let tls = RustlsConfig::from_der(vec![der], pair.signing_key.serialize_der()).await?;
             let server = axum_server::from_tcp_rustls(listener, tls)?.handle(handle);
-            (tokio::spawn(server.serve(app)), Some(fingerprint))
+            tokio::spawn(server.serve(app))
         } else {
             let server = axum_server::from_tcp(listener)?.handle(handle);
-            (tokio::spawn(server.serve(app)), None)
+            tokio::spawn(server.serve(app))
         };
         upload
             .server
@@ -104,26 +111,39 @@ impl Setup {
             .await
             .ok_or_else(|| io::Error::other("setup did not start"))?;
         let timer = Arc::downgrade(&upload);
-        let deadline = upload.deadline;
         tokio::spawn(async move {
-            tokio::time::sleep_until(deadline).await;
-            if let Some(upload) = timer.upgrade() {
-                upload.close();
+            loop {
+                let Some(upload) = timer.upgrade() else { break };
+                let deadline = match *upload.gate.lock().unwrap() {
+                    Gate::Open { deadline, .. } => deadline,
+                    _ => break,
+                };
+                drop(upload);
+                tokio::time::sleep_until(deadline).await;
+                let Some(upload) = timer.upgrade() else { break };
+                if !refresh {
+                    upload.close();
+                    break;
+                }
+                // The TV keeps the same address and TLS certificate while visible.
+                let mut gate = upload.gate.lock().unwrap();
+                if matches!(*gate, Gate::Open { .. }) {
+                    *gate = Gate::open(lifetime);
+                }
             }
         });
-        Ok(Self {
-            upload,
-            fingerprint,
-            task,
-        })
+        Ok(Self { upload, task })
     }
 
     pub fn url(&self) -> &str {
         &self.upload.origin
     }
 
-    pub fn code(&self) -> &str {
-        &self.upload.code
+    pub fn code(&self) -> String {
+        match &*self.upload.gate.lock().unwrap() {
+            Gate::Open { code, .. } => code.clone(),
+            _ => String::new(),
+        }
     }
 
     /// Wait for the upload response to drain, the code to expire, or a server failure.
@@ -156,7 +176,7 @@ impl Drop for Setup {
 impl Upload {
     fn close(&self) {
         let mut gate = self.gate.lock().unwrap();
-        if let Gate::Open(_) = *gate {
+        if let Gate::Open { .. } = *gate {
             *gate = Gate::Closed;
         }
         self.server.shutdown();
@@ -185,25 +205,31 @@ async fn install(
     if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(&upload.origin) {
         return (StatusCode::FORBIDDEN, "Open the link shown by vibecast.");
     }
-    {
+    let authorized_until = {
         let mut gate = upload.gate.lock().unwrap();
-        let Gate::Open(left) = &mut *gate else {
+        let Gate::Open {
+            code,
+            deadline,
+            attempts,
+        } = &mut *gate
+        else {
             return CLOSED;
         };
-        if headers.get("x-setup-code").and_then(|v| v.to_str().ok()) != Some(&upload.code) {
-            *left -= 1;
-            if *left == 0 {
+        if headers.get("x-setup-code").and_then(|v| v.to_str().ok()) != Some(code.as_str()) {
+            *attempts -= 1;
+            if *attempts == 0 {
                 *gate = Gate::Closed;
                 upload.finish();
                 return CLOSED;
             }
             return (StatusCode::UNAUTHORIZED, "Check the code and try again.");
         }
-    }
+        *deadline
+    };
     let Ok(body) = axum::body::to_bytes(body, MAX_SIZE).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "Choose a file up to 2 MB.");
     };
-    tokio::task::spawn_blocking(move || save(&upload, &body))
+    tokio::task::spawn_blocking(move || save(&upload, &body, authorized_until))
         .await
         .unwrap_or(FAILED)
 }
@@ -221,7 +247,7 @@ const INVALID: Reply = (
     "Invalid certificate file. Choose a valid certs.json.",
 );
 
-fn save(upload: &Upload, body: &[u8]) -> Reply {
+fn save(upload: &Upload, body: &[u8], authorized_until: Instant) -> Reply {
     let Ok(json) = std::str::from_utf8(body) else {
         return INVALID;
     };
@@ -258,7 +284,7 @@ fn save(upload: &Upload, body: &[u8]) -> Reply {
     }
     // Serialize the atomic rename with cancellation, expiry and competing uploads.
     let mut gate = upload.gate.lock().unwrap();
-    if !matches!(*gate, Gate::Open(_)) || Instant::now() >= upload.deadline {
+    if !matches!(*gate, Gate::Open { .. }) || Instant::now() >= authorized_until {
         return CLOSED;
     }
     if file.persist(path).is_err() {
@@ -390,7 +416,14 @@ mod tests {
         let pending = s.upload.clone();
         assert!(!s.close());
         assert!(!s.wait().await.unwrap());
-        assert_eq!(save(&pending, manifest(false, false).as_bytes()), CLOSED);
+        assert_eq!(
+            save(
+                &pending,
+                manifest(false, false).as_bytes(),
+                Instant::now() + LIFETIME
+            ),
+            CLOSED
+        );
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("certs.json")).unwrap(),
             "original"
@@ -399,7 +432,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn https_setup_serves_the_displayed_certificate_and_installs_once() {
+    async fn https_setup_serves_the_temporary_certificate_and_installs_once() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("certs.json");
         let pair = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
@@ -407,7 +440,6 @@ mod tests {
         let mut s = Setup::listen(Ipv4Addr::LOCALHOST, path, Some(pair), LIFETIME)
             .await
             .unwrap();
-        assert_eq!(s.fingerprint, Some(hex::encode_upper(Sha256::digest(&der))));
         let client = Client::builder()
             .no_proxy()
             .add_root_certificate(reqwest::Certificate::from_der(&der).unwrap())
@@ -430,6 +462,37 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert!(s.wait().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn tv_rotates_code_without_changing_the_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pair = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+        let client = Client::builder()
+            .no_proxy()
+            .add_root_certificate(reqwest::Certificate::from_der(pair.cert.der()).unwrap())
+            .build()
+            .unwrap();
+        let s = Setup::listen(
+            Ipv4Addr::LOCALHOST,
+            tmp.path().join("certs.json"),
+            Some(pair),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        let old = s.code();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let send = |code| {
+            client
+                .post(format!("{}/install", s.url()))
+                .header("origin", s.url())
+                .header("x-setup-code", code)
+                .body(manifest(false, false))
+                .send()
+        };
+        assert_eq!(send(old).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+        assert!(send(s.code()).await.unwrap().status().is_success());
     }
 
     #[tokio::test]

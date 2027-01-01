@@ -20,6 +20,7 @@ import androidx.core.app.ServiceCompat
 import uniffi.vibecast_ffi.LogLevel
 import uniffi.vibecast_ffi.LogSink
 import uniffi.vibecast_ffi.PlayerStartedInfo
+import uniffi.vibecast_ffi.ReceiverException
 import uniffi.vibecast_ffi.ReceiverHandle
 import uniffi.vibecast_ffi.ReceiverObserver
 import uniffi.vibecast_ffi.ServerConfig
@@ -159,20 +160,23 @@ class CastReceiverService :
             // listening. No Cast device exists until a player registers.
             retryCount = 0
             cancelRetry()
-            val host = lanIp ?: "this tv"
-            connectionHint = "$host:${settings.playerPort}"
+            connectionHint = lanIp?.let { "http://$it:${settings.playerPort}" }.orEmpty()
             mainHandler.post { refreshRunningState() }
+        } catch (_: ReceiverException.Certs) {
+            discardFailedHandle(newHandle)
+            updateStatus(ReceiverLifecycle.INVALID_CERTS)
         } catch (error: Exception) {
-            // Clear the handle so the `handle != null` guard above doesn't wedge
-            // a later retry; the failed handle never started, so nothing to stop.
-            handle = null
-            newHandle.setLogSink(null)
-            newHandle.close()
+            discardFailedHandle(newHandle)
             val reason = error.message ?: error.toString()
             Log.e(TAG, "receiver start failed", error)
-            val delay = nextBackoff()
-            scheduleRetry(delay, ReceiverLifecycle.ERROR, "start failed ($reason)")
+            scheduleRetry(nextBackoff(), ReceiverLifecycle.ERROR, "start failed ($reason)")
         }
+    }
+
+    private fun discardFailedHandle(failed: ReceiverHandle) {
+        handle = null
+        failed.setLogSink(null)
+        failed.close()
     }
 
     // --- ReceiverObserver: invoked from Rust/Tokio worker threads ---
@@ -255,6 +259,7 @@ class CastReceiverService :
             // STOPPED is transient here: a fresh service is starting next.
             ReceiverLifecycle.STARTING, ReceiverLifecycle.STOPPED ->
                 getString(R.string.notification_starting)
+            ReceiverLifecycle.INVALID_CERTS -> getString(R.string.invalid_certs)
             ReceiverLifecycle.ERROR -> getString(R.string.notification_error)
         }
 

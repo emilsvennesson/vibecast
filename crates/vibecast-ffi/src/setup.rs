@@ -13,7 +13,6 @@ pub struct CertificateSetup {
 pub struct SetupInfo {
     pub url: String,
     pub code: String,
-    pub fingerprint: String,
     pub width: u32,
     pub modules: Vec<u8>,
 }
@@ -44,18 +43,17 @@ impl CertificateSetup {
         })
     }
 
+    fn code(&self) -> String {
+        self.session.code()
+    }
+
     fn info(&self) -> SetupInfo {
         let url = self.session.url().to_owned();
-        let code = self.session.code().to_owned();
+        let code = self.session.code();
         let qr = QrCode::new(format!("{url}/#{code}")).expect("bounded IPv4 setup URL");
         SetupInfo {
             url,
             code,
-            fingerprint: self
-                .session
-                .fingerprint
-                .clone()
-                .expect("private IP uses TLS"),
             width: qr.width() as u32,
             modules: qr
                 .to_colors()
