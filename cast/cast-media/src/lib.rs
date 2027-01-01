@@ -320,9 +320,13 @@ impl MediaSession {
     }
 
     fn queue_status(&self) -> Option<Value> {
-        self.queue
-            .explicit
-            .then(|| json!({"repeatMode":self.queue.repeat, "sequenceNumber":self.queue.sequence}))
+        self.queue.explicit.then(|| {
+            let mut data = json!(self.queue.description);
+            data["repeatMode"] = json!(self.queue.repeat);
+            data["sequenceNumber"] = json!(self.queue.sequence);
+            data["shuffle"] = json!(self.queue.shuffled());
+            data
+        })
     }
 
     /// Keep paged and inline queue metadata consistent with the active media.
@@ -585,7 +589,7 @@ impl MediaSession {
                         Edit::Update
                     }
                     "QUEUE_SHUFFLE" => {
-                        r.shuffle = Some(true);
+                        r.shuffle.get_or_insert(true);
                         Edit::Update
                     }
                     _ => Edit::Update,

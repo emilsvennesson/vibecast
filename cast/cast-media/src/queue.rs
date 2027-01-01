@@ -1,4 +1,4 @@
-//! A sender-managed queue. The Cast media session survives item transitions.
+//! The shared playback queue. The Cast media session survives item transitions.
 use cast_receiver::messages::{
     media_command as flags, LoadRequest, QueueItem, QueueLoadRequest, QueueRequest, RepeatMode,
 };
@@ -13,6 +13,8 @@ pub(super) struct Queue {
     pub current: i64,
     pub repeat: RepeatMode,
     pub sequence: i64,
+    pub description: cast_receiver::messages::media::QueueDescription,
+    original_order: Option<Vec<i64>>,
     next_id: i64,
     pub explicit: bool,
     pub custom_data: Option<Value>,
@@ -40,6 +42,8 @@ impl Default for Queue {
             current: 0,
             repeat: RepeatMode::RepeatOff,
             sequence: 0,
+            description: Default::default(),
+            original_order: None,
             next_id: 1,
             explicit: false,
             custom_data: None,
@@ -52,6 +56,7 @@ impl Queue {
         let mut queue = Self {
             explicit: true,
             sequence: 1,
+            description: request.description,
             repeat: request.repeat_mode.unwrap_or(RepeatMode::RepeatOff),
             custom_data: request.custom_data,
             ..Self::default()
@@ -60,7 +65,7 @@ impl Queue {
         queue.assign_ids(&mut items)?;
         queue.current = items.get(request.start_index)?.item_id;
         queue.items = items;
-        if queue.repeat == RepeatMode::RepeatAllAndShuffle {
+        if request.shuffle == Some(true) || queue.repeat == RepeatMode::RepeatAllAndShuffle {
             queue.shuffle();
         }
         let load = queue.load(request.request_id, request.current_time)?;
@@ -153,7 +158,34 @@ impl Queue {
         }
         commands
     }
+    pub fn shuffled(&self) -> bool {
+        self.original_order.is_some()
+    }
+
+    fn restore(&mut self) {
+        if let Some(order) = self.original_order.take() {
+            let positions: std::collections::HashMap<_, _> = order
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| (id, i))
+                .collect();
+            self.items.sort_by_key(|item| positions[&item.item_id]);
+        }
+    }
+
+    fn remember_insertion(&mut self, ids: &[i64], before: Option<i64>) {
+        if let Some(order) = &mut self.original_order {
+            let index = before
+                .and_then(|id| order.iter().position(|v| *v == id))
+                .unwrap_or(order.len());
+            order.splice(index..index, ids.iter().copied());
+        }
+    }
+
     fn shuffle(&mut self) {
+        if !self.shuffled() {
+            self.original_order = Some(self.ids());
+        }
         if let Some(index) = self.index(self.current) {
             self.items.swap(0, index);
             fastrand::shuffle(&mut self.items[1..]);
@@ -244,6 +276,7 @@ impl Queue {
                     .insert_before
                     .and_then(|id| self.index(id))
                     .unwrap_or(self.items.len());
+                self.remember_insertion(&ids, r.insert_before);
                 self.items.splice(position..position, incoming);
                 Some("INSERT")
             }
@@ -282,6 +315,9 @@ impl Queue {
                     .filter(|item| !set.contains(&item.item_id))
                     .count();
                 self.items.retain(|item| !set.contains(&item.item_id));
+                if let Some(order) = &mut self.original_order {
+                    order.retain(|id| !set.contains(id));
+                }
                 if matches!(edit, Edit::Reorder) {
                     if r.insert_before.is_some_and(|id| set.contains(&id)) {
                         return None;
@@ -290,6 +326,7 @@ impl Queue {
                         .insert_before
                         .and_then(|id| self.index(id))
                         .unwrap_or(self.items.len());
+                    self.remember_insertion(&ids, r.insert_before);
                     self.items.splice(position..position, ordered);
                     reordered = Some(ids);
                     ids = self.ids();
@@ -324,8 +361,18 @@ impl Queue {
                 self.index(id)?;
                 self.current = id;
             }
-            if r.shuffle == Some(true) || r.repeat_mode == Some(RepeatMode::RepeatAllAndShuffle) {
-                self.shuffle();
+            let shuffle = r.shuffle.or_else(|| {
+                (r.repeat_mode == Some(RepeatMode::RepeatAllAndShuffle)).then_some(true)
+            });
+            if let Some(enabled) = shuffle.filter(|enabled| *enabled || self.shuffled()) {
+                if enabled {
+                    self.shuffle();
+                } else {
+                    self.restore();
+                    if self.repeat == RepeatMode::RepeatAllAndShuffle {
+                        self.repeat = RepeatMode::RepeatAll;
+                    }
+                }
                 ids = self.ids();
                 change = Some("UPDATE");
             }
@@ -388,6 +435,31 @@ mod tests {
         fields["requestId"] = json!(7);
         fields["mediaSessionId"] = json!(2);
         serde_json::from_value(fields).unwrap()
+    }
+
+    #[test]
+    fn unshuffle_preserves_edits_and_selected_item() {
+        let mut queue = playlist();
+        queue
+            .edit(Edit::Update, request(json!({"shuffle":true})))
+            .unwrap();
+        assert_eq!(queue.ids(), [2, 1]);
+        queue.edit(Edit::Insert,request(json!({"items":[{"media":{"contentId":"third"}},{"media":{"contentId":"fourth"}}],"insertBefore":2}))).unwrap();
+        queue
+            .edit(Edit::Remove, request(json!({"itemIds":[3]})))
+            .unwrap();
+        queue
+            .edit(
+                Edit::Reorder,
+                request(json!({"itemIds":[4],"insertBefore":1})),
+            )
+            .unwrap();
+        queue
+            .edit(Edit::Update, request(json!({"shuffle":false})))
+            .unwrap();
+        assert_eq!(queue.ids(), [4, 1, 2]);
+        assert_eq!(queue.current, 2);
+        assert!(!queue.shuffled());
     }
 
     #[test]

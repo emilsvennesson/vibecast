@@ -209,10 +209,32 @@ pub struct QueueItem {
     pub custom_data: Option<Value>,
 }
 
+/// Public fields shared between a queue load and its status.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueDescription {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container_metadata: Option<Value>,
+}
+
 /// The same item list can arrive via QUEUE_LOAD or LOAD.queueData.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueLoadRequest {
+    /// Public queue description, separate from private LOAD parameters.
+    #[serde(flatten)]
+    pub description: QueueDescription,
+    pub shuffle: Option<bool>,
     pub playback_rate: Option<f64>,
     pub request_id: i64,
     pub items: Vec<QueueItem>,

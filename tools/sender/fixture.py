@@ -546,6 +546,10 @@ def exercise_queue(cast, origin, player, cast_port):
         cast,
         "QUEUE_LOAD",
         startIndex=1,
+        id="playlist",
+        queueType="PLAYLIST",
+        name="Fixture",
+        containerMetadata={"title": "Collection"},
         items=[item("One"), item("Two"), item("Three")],
     )
     playing("Two")
@@ -559,6 +563,13 @@ def exercise_queue(cast, origin, player, cast_port):
         if "items" in status:
             assert [i["itemId"] for i in status["items"]] == [first, second, third]
             assert all(("media" in i) == (not flags & 1) for i in status["items"])
+    assert status["queueData"]["containerMetadata"]["title"] == "Collection"
+    assert status["queueData"]["id"] == "playlist"
+    shuffled = media_request(cast, "QUEUE_UPDATE", shuffle=True)["status"][0]
+    assert shuffled["queueData"]["shuffle"] and shuffled["currentItemId"] == second
+    assert ids()[0] == second
+    restored = media_request(cast, "QUEUE_UPDATE", shuffle=False)["status"][0]
+    assert not restored["queueData"]["shuffle"] and ids() == [first, second, third]
     with connect("127.0.0.1", cast_port) as peer:
         peer.media_controller.block_until_active(timeout=5)
         wait_for(
