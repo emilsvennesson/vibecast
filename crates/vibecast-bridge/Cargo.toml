@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-vibecast-messages = { path = "../vibecast-messages" }
+vibecast-messages = { path = "../../cast/vibecast-messages" }
 vibecast-player-api = { path = "../vibecast-player-api" }
 vibecast-settings = { path = "../vibecast-settings" }
 

@@ -17,9 +17,9 @@ crate-type = ["cdylib", "lib"]
 # EXTRACTABLE Google Cast layer ONLY. This facade must never depend on anything
 # above it (no platform/receiver/core/bridge/apps/sdk), so it can move with the
 # Cast layer if that is ever split into a standalone crate.
-vibecast-proto = { path = "../vibecast-proto" }
-vibecast-security = { path = "../vibecast-security" }
-vibecast-discovery = { path = "../vibecast-discovery", features = ["mdns"] }
+vibecast-proto = { path = "../../cast/vibecast-proto" }
+vibecast-security = { path = "../../cast/vibecast-security" }
+vibecast-discovery = { path = "../../cast/vibecast-discovery", features = ["mdns"] }
 
 uniffi = { workspace = true }
 prost = { workspace = true }

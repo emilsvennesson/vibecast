@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use cast_receiver::ReceiverError;
 use vibecast_apps_dazn::Dazn;
 use vibecast_apps_primevideo::PrimeVideo;
 use vibecast_apps_svtplay::SvtPlay;
@@ -42,7 +43,6 @@ use vibecast_bridge::PlayerBridge;
 use vibecast_core::{AppRegistry, RegistryError};
 use vibecast_discovery::DiscoveryError;
 use vibecast_messages::Volume;
-use vibecast_receiver::ReceiverError;
 use vibecast_sdk::AppProvider;
 use vibecast_security::{CertResolver, CertificateStore, SecurityError};
 use vibecast_settings::{

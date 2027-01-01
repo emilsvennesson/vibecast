@@ -1,7 +1,7 @@
 [package]
-name = "vibecast-receiver"
+name = "cast-receiver"
 description = "Generic Cast receiver composition: bind + supervise one receiver instance (hub + CastV2 TLS + eureka + mDNS) independent of any app set or player"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,16 +15,16 @@ mdns = ["vibecast-discovery/mdns"]
 
 [dependencies]
 vibecast-cast = { path = "../vibecast-cast" }
-vibecast-core = { path = "../vibecast-core" }
 vibecast-discovery = { path = "../vibecast-discovery" }
 vibecast-messages = { path = "../vibecast-messages" }
-vibecast-player-api = { path = "../vibecast-player-api" }
-vibecast-sdk = { path = "../vibecast-sdk" }
 vibecast-security = { path = "../vibecast-security" }
-vibecast-settings = { path = "../vibecast-settings" }
 
 tokio = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
-reqwest = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+vibecast-proto = { path = "../vibecast-proto" }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

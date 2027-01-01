@@ -22,9 +22,67 @@
           "type": "generic",
           "path": "android/app/build.gradle.kts"
         }
+      ],
+      "exclude-paths": [
+        "cast/python",
+        "cast/cast-receiver-ffi",
+        "cast/tests",
+        "cast/examples"
+      ]
+    },
+    "cast": {
+      "release-type": "simple",
+      "component": "cast",
+      "initial-version": "0.1.0",
+      "include-component-in-tag": true,
+      "draft": true,
+      "force-tag-creation": true,
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "cast-media/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "cast-receiver/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "cast-receiver-ffi/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "vibecast-cast/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "vibecast-discovery/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "vibecast-messages/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "vibecast-proto/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "vibecast-security/Cargo.toml",
+          "jsonpath": "$.package.version"
+        }
       ]
     }
   },
+  "separate-pull-requests": true,
   "changelog-sections": [
     { "type": "feat", "section": "Features" },
     { "type": "fix", "section": "Bug Fixes" },

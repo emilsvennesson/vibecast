@@ -24,7 +24,7 @@ use vibecast_settings::{
     MemorySettingsPersistence, PlayerSettings, SettingsCatalog, SettingsService,
 };
 
-use crate::{AppRegistry, DeviceHub, DeviceHubHandle, DeviceIdentity, HubConfig, ProxyRegistrar};
+use crate::{AppRegistry, DeviceHub, DeviceIdentity, HubConfig, ProxyRegistrar};
 
 // -- fakes -----------------------------------------------------------------
 
@@ -101,7 +101,7 @@ fn fake_manifest() -> AppManifest {
         }],
     )
     .expect("fake settings schema");
-    AppManifest::new("fake", &["APP1"], "Fake App", settings)
+    AppManifest::new("fake", &["APP1", "APP2"], "Fake App", settings)
         .with_icon_url("https://example.test/fake.png")
         .with_namespaces(&[FAKE_NS])
 }
@@ -216,7 +216,8 @@ fn dummy_auth() -> AuthMaterial {
 
 struct Harness {
     client: Framed<DuplexStream, CastCodec>,
-    hub: DeviceHubHandle,
+    hub: mpsc::Sender<PlayerReport>,
+    _stop: tokio::sync::oneshot::Sender<()>,
     player: Arc<FakePlayer>,
     proxy: Arc<FakeProxy>,
     launched_setting: Arc<Mutex<Option<String>>>,
@@ -257,7 +258,7 @@ async fn setup() -> Harness {
 
 async fn setup_with_player_settings(player_settings: PlayerSettings) -> Harness {
     let (server_end, client_end) = tokio::io::duplex(64 * 1024);
-    let (events_tx, mut events_rx) = mpsc::channel::<ServerEvent>(32);
+    let (events_tx, events_rx) = mpsc::channel::<ServerEvent>(32);
     tokio::spawn(run_connection(
         server_end,
         1,
@@ -269,38 +270,38 @@ async fn setup_with_player_settings(player_settings: PlayerSettings) -> Harness 
     let player = Arc::new(FakePlayer::default());
     let proxy = Arc::new(FakeProxy::default());
     let launched_setting = Arc::new(Mutex::new(None));
-    let hub = DeviceHub::new(HubConfig {
-        identity: DeviceIdentity::new("Living Room".into(), "Chromecast".into(), "dev-1".into()),
-        registry: AppRegistry::new(vec![Arc::new(FakeApp {
-            launched_setting: launched_setting.clone(),
-        })])
-        .expect("registry"),
-        player: player.clone(),
-        proxy: proxy.clone(),
-        http: reqwest::Client::new(),
-        data_dir: std::env::temp_dir().join("vibecast-core-tests"),
-        volume: attenuation_volume(),
-        user_agent: String::new(),
-        cast_device_capabilities: String::new(),
-        capabilities: PlayerCapabilities::default(),
-        player_settings,
-    });
-    let hub_handle = hub.handle();
-    {
-        let hub_handle = hub_handle.clone();
-        tokio::spawn(async move {
-            while let Some(event) = events_rx.recv().await {
-                if hub_handle.send_server_event(event).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    tokio::spawn(hub.run());
-
+    let (reports, rx) = mpsc::channel(16);
+    let identity = DeviceIdentity::new("Living Room".into(), "Chromecast".into(), "dev-1".into());
+    let hub = DeviceHub::new(
+        HubConfig {
+            identity: identity.clone(),
+            registry: AppRegistry::new(vec![Arc::new(FakeApp {
+                launched_setting: launched_setting.clone(),
+            })])
+            .expect("registry"),
+            player: player.clone(),
+            proxy: proxy.clone(),
+            http: reqwest::Client::new(),
+            data_dir: std::env::temp_dir().join("vibecast-core-tests"),
+            user_agent: String::new(),
+            cast_device_capabilities: String::new(),
+            capabilities: PlayerCapabilities::default(),
+            player_settings,
+        },
+        rx,
+    );
+    let (tx, stop) = tokio::sync::oneshot::channel();
+    tokio::spawn(cast_receiver::run(
+        identity,
+        attenuation_volume(),
+        hub,
+        events_rx,
+        stop,
+    ));
     Harness {
         client: Framed::new(client_end, CastCodec),
-        hub: hub_handle,
+        hub: reports,
+        _stop: tx,
         player,
         proxy,
         launched_setting,
@@ -536,7 +537,7 @@ async fn primary_player_report_broadcasts_status() {
     // A player state report from the player bridge.
     harness
         .hub
-        .send_player_report(PlayerReport::State {
+        .send(PlayerReport::State {
             session_id: transport.clone(),
             player_state: PlayerState::Playing,
             current_time: 33.5,
@@ -801,12 +802,13 @@ async fn platform_app_availability_marks_registered_app() {
         client,
         ns::RECEIVER,
         "receiver-0",
-        r#"{"type":"GET_APP_AVAILABILITY","requestId":4,"appId":["APP1"]}"#,
+        r#"{"type":"GET_APP_AVAILABILITY","requestId":4,"appId":["APP1","UNKNOWN"]}"#,
     )
     .await;
     let reply = next_json(client).await;
     assert_eq!(reply["type"], "GET_APP_AVAILABILITY");
     assert_eq!(reply["availability"]["APP1"], "APP_AVAILABLE");
+    assert_eq!(reply["availability"]["UNKNOWN"], "APP_AVAILABLE");
 }
 
 #[tokio::test]
@@ -832,4 +834,41 @@ async fn platform_set_volume_broadcasts_receiver_status() {
     assert_eq!(reply["status"]["volume"]["level"], 0.5);
     // muted was omitted, so it stays at its prior value.
     assert_eq!(reply["status"]["volume"]["muted"], false);
+}
+
+#[tokio::test]
+async fn replacing_a_playing_app_stops_its_player_and_unregisters_its_routes() {
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let first = launch(client).await;
+    send(client, ns::CONNECTION, &first, r#"{"type":"CONNECT"}"#).await;
+    let _ = next_json(client).await;
+    send(
+        client,
+        ns::MEDIA,
+        &first,
+        r#"{"type":"LOAD","requestId":2,"media":{"contentId":"abc","contentType":"video/mp4"}}"#,
+    )
+    .await;
+    for _ in 0..3 {
+        let _ = next_json(client).await;
+    }
+    send(
+        client,
+        ns::RECEIVER,
+        "receiver-0",
+        r#"{"type":"LAUNCH","requestId":3,"appId":"APP2"}"#,
+    )
+    .await;
+    let status = next_json(client).await;
+    let apps = status["status"]["applications"].as_array().unwrap();
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0]["appId"], "APP2");
+    assert_ne!(apps[0]["transportId"], first);
+    assert!(
+        matches!(harness.player.commands().last(),Some(PlayerCommand::Stop{session_id}) if session_id==&first)
+    );
+    let routes = harness.proxy.events.lock().unwrap();
+    assert!(routes.contains(&format!("-manifest:{first}")));
+    assert!(routes.contains(&format!("-license:{first}")));
 }

@@ -1,6 +1,7 @@
 # Keep the build context small + reproducible. The builder only needs the Cargo
 # workspace sources; everything below is irrelevant or must never enter an image.
 target/
+cast/examples/target/
 dist/
 android/
 kodi/

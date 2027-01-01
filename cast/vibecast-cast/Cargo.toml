@@ -1,7 +1,7 @@
 [package]
-name = "vibecast-security"
-description = "Cast device authentication material and TLS certificate handling"
-version.workspace = true
+name = "vibecast-cast"
+description = "CastV2 TLS transport: connection handling, device auth, heartbeat, routing"
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,17 +10,18 @@ publish.workspace = true
 
 [dependencies]
 vibecast-proto = { path = "../vibecast-proto" }
-prost.workspace = true
+vibecast-security = { path = "../vibecast-security" }
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-rustls.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
-x509-parser.workspace = true
 arc-swap.workspace = true
-md-5.workspace = true
-hex.workspace = true
-serde.workspace = true
+futures-util.workspace = true
+prost.workspace = true
 serde_json.workspace = true
-base64.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true

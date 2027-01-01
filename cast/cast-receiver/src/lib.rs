@@ -2,10 +2,7 @@
 //!
 //! [`spawn`] assembles and supervises **one** Cast receiver instance — the
 //! device hub, the CastV2 TLS server, the eureka HTTP/HTTPS endpoints, and the
-//! mDNS advertisement — bound to a single [`Player`] and app [`AppRegistry`].
-//! It is deliberately independent of any particular app set, the player bridge,
-//! or vibecast branding: the caller injects the identity, ports, certificate
-//! material, app registry, player command sink, and proxy registrar.
+//! mDNS advertisement. The host supplies a [Handler] for session behavior.
 //!
 //! Multiple receivers can be spawned on one host (each with its own identity and
 //! ports); certificate rotation is intentionally *not* owned here (the active
@@ -15,23 +12,26 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+mod identity;
+mod router;
+pub use async_trait::async_trait;
+pub use identity::DeviceIdentity;
+pub use router::*;
 use std::sync::Arc;
 use std::time::Duration;
+pub use vibecast_cast::namespace;
+pub use vibecast_messages as messages;
 
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use vibecast_cast::{AuthMaterial, CastServer, ServerEvent};
-use vibecast_core::{AppRegistry, DeviceHub, DeviceHubHandle, DeviceIdentity, HubConfig};
+use vibecast_cast::{AuthMaterial, CastServer};
 use vibecast_discovery::{CastAdvertisement, DiscoveryError, EurekaIdentity, EurekaServer};
 use vibecast_messages::Volume;
-use vibecast_player_api::{Player, PlayerReport, ProxyRegistrar};
-use vibecast_sdk::PlayerCapabilities;
+use vibecast_security::CertificateStore;
 use vibecast_security::{server_config, CertResolver, CertificateBundle, SecurityError};
-use vibecast_settings::PlayerSettings;
 
 /// Everything needed to compose one receiver instance.
 pub struct ReceiverParams {
@@ -39,28 +39,7 @@ pub struct ReceiverParams {
     pub identity: DeviceIdentity,
     /// Eureka `/setup/eureka_info` identity.
     pub eureka_identity: EurekaIdentity,
-    /// App registry (which Cast apps this receiver serves).
-    pub registry: AppRegistry,
-    /// Player command sink for this receiver.
-    pub player: Arc<dyn Player>,
-    /// Session proxy registrar for this receiver.
-    pub proxy: Arc<dyn ProxyRegistrar>,
-    /// Player reports for this receiver (state/error from its player).
-    pub reports: mpsc::Receiver<PlayerReport>,
-    /// Shared HTTP client.
-    pub http: reqwest::Client,
-    /// Base data directory.
-    pub data_dir: PathBuf,
-    /// Initial receiver volume.
     pub volume: Volume,
-    /// User-Agent for app sessions.
-    pub user_agent: String,
-    /// `CAST-DEVICE-CAPABILITIES` header value for app sessions.
-    pub cast_device_capabilities: String,
-    /// Capabilities of the player bound to this receiver.
-    pub capabilities: PlayerCapabilities,
-    /// Live settings scoped to the player bound to this receiver.
-    pub player_settings: PlayerSettings,
     /// Shared TLS cert resolver (rotation updates this once for all receivers).
     pub resolver: Arc<CertResolver>,
     /// Active certificate bundle (device-auth material + digest source).
@@ -137,9 +116,10 @@ impl RotationHandle {
 
 /// A running receiver instance and the discovery facts a frontend needs.
 pub struct RunningReceiver {
-    shutdown: CancellationToken,
+    shutdown: tokio_util::sync::DropGuard,
     tasks: TaskTracker,
-    hub_handle: DeviceHubHandle,
+    hub_stop: tokio::sync::oneshot::Sender<()>,
+    hub: tokio::task::JoinHandle<()>,
     cast_server: Arc<CastServer>,
     advertiser: Arc<tokio::sync::Mutex<Advertiser>>,
     /// CastV2 TLS port actually bound.
@@ -165,10 +145,16 @@ impl RunningReceiver {
 
     /// Cooperatively tear this receiver down: stop advertising, stop app
     /// sessions cleanly, then cancel and await the supervised tasks.
-    pub async fn shutdown(self) {
+    pub async fn shutdown(mut self) {
         self.advertiser.lock().await.stop();
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.hub_handle.shutdown()).await;
-        self.shutdown.cancel();
+        let _ = self.hub_stop.send(());
+        if tokio::time::timeout(Duration::from_secs(5), &mut self.hub)
+            .await
+            .is_err()
+        {
+            self.hub.abort();
+        }
+        drop(self.shutdown);
         self.tasks.close();
         if tokio::time::timeout(Duration::from_secs(5), self.tasks.wait())
             .await
@@ -181,21 +167,14 @@ impl RunningReceiver {
 
 /// Assemble and start one receiver instance. Returns once every listener is
 /// bound and (when `advertise_mdns`) advertising has started.
-pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverError> {
+pub async fn spawn(
+    params: ReceiverParams,
+    host: impl Handler,
+) -> Result<RunningReceiver, ReceiverError> {
     let ReceiverParams {
         identity,
         eureka_identity,
-        registry,
-        player,
-        proxy,
-        reports,
-        http,
-        data_dir,
         volume,
-        user_agent,
-        cast_device_capabilities,
-        capabilities,
-        player_settings,
         resolver,
         bundle,
         crl,
@@ -255,47 +234,35 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
         .map(|addr| addr.port())
         .unwrap_or(eureka_https_port);
 
-    // Device hub.
-    let hub = DeviceHub::new(HubConfig {
-        identity,
-        registry,
-        player,
-        proxy,
-        http,
-        data_dir,
-        volume,
-        user_agent,
-        cast_device_capabilities,
-        capabilities,
-        player_settings,
-    });
-    let hub_handle = hub.handle();
+    // Advertisement identity is always computed (its instance/TXT are reported
+    // to a frontend that owns discovery). The mDNS responder is only started
+    // when this build compiles the `mdns` feature and was asked to advertise.
+    let advertisement = CastAdvertisement::new(&adv_name, &adv_model, &adv_id, cast_port);
+
+    #[cfg(feature = "mdns")]
+    let responder = if advertise_mdns {
+        Some(vibecast_discovery::MdnsResponder::start(&advertisement)?)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "mdns"))]
+    if advertise_mdns {
+        tracing::debug!(
+            "advertise_mdns is set but the `mdns` feature is not compiled in; \
+             relying on frontend-owned discovery"
+        );
+    }
+
+    let instance_name = advertisement.instance().to_string();
+    let txt = txt_pairs(&advertisement);
+    let advertiser = Arc::new(tokio::sync::Mutex::new(Advertiser {
+        #[cfg(feature = "mdns")]
+        responder,
+    }));
 
     let shutdown = CancellationToken::new();
     let tasks = TaskTracker::new();
-
-    // Player reports -> hub.
-    {
-        let hub_handle = hub_handle.clone();
-        let shutdown = shutdown.clone();
-        let mut reports = reports;
-        tasks.spawn(async move {
-            loop {
-                tokio::select! {
-                    () = shutdown.cancelled() => break,
-                    report = reports.recv() => match report {
-                        Some(report) => {
-                            if hub_handle.send_player_report(report).await.is_err() {
-                                break;
-                            }
-                        }
-                        None => break,
-                    },
-                }
-            }
-        });
-    }
-
+    let (hub_stop, stop) = tokio::sync::oneshot::channel();
     // CastV2 TLS server.
     let (events_tx, events_rx) = mpsc::channel(64);
     let auth = AuthMaterial {
@@ -303,8 +270,7 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
         crl,
     };
     let cast_server = Arc::new(CastServer::new(cast_tls, auth, events_tx));
-    spawn_server_forward(&tasks, shutdown.clone(), events_rx, hub_handle.clone());
-    tasks.spawn(hub.run());
+    let hub = tasks.spawn(run(identity, volume, host, events_rx, stop));
     {
         let cast_server = cast_server.clone();
         let shutdown = shutdown.clone();
@@ -350,36 +316,11 @@ pub async fn spawn(params: ReceiverParams) -> Result<RunningReceiver, ReceiverEr
         });
     }
 
-    // Advertisement identity is always computed (its instance/TXT are reported
-    // to a frontend that owns discovery). The mDNS responder is only started
-    // when this build compiles the `mdns` feature and was asked to advertise.
-    let advertisement = CastAdvertisement::new(&adv_name, &adv_model, &adv_id, cast_port);
-
-    #[cfg(feature = "mdns")]
-    let responder = if advertise_mdns {
-        Some(vibecast_discovery::MdnsResponder::start(&advertisement)?)
-    } else {
-        None
-    };
-    #[cfg(not(feature = "mdns"))]
-    if advertise_mdns {
-        tracing::debug!(
-            "advertise_mdns is set but the `mdns` feature is not compiled in; \
-             relying on frontend-owned discovery"
-        );
-    }
-
-    let instance_name = advertisement.instance().to_string();
-    let txt = txt_pairs(&advertisement);
-    let advertiser = Arc::new(tokio::sync::Mutex::new(Advertiser {
-        #[cfg(feature = "mdns")]
-        responder,
-    }));
-
     Ok(RunningReceiver {
-        shutdown,
+        shutdown: shutdown.drop_guard(),
         tasks,
-        hub_handle,
+        hub_stop,
+        hub,
         cast_server,
         advertiser,
         cast_port,
@@ -397,29 +338,6 @@ fn local_port(listener: &TcpListener, fallback: u16) -> u16 {
         .unwrap_or(fallback)
 }
 
-fn spawn_server_forward(
-    tasks: &TaskTracker,
-    shutdown: CancellationToken,
-    mut events_rx: mpsc::Receiver<ServerEvent>,
-    hub_handle: DeviceHubHandle,
-) {
-    tasks.spawn(async move {
-        loop {
-            tokio::select! {
-                () = shutdown.cancelled() => break,
-                event = events_rx.recv() => match event {
-                    Some(event) => {
-                        if hub_handle.send_server_event(event).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
-                },
-            }
-        }
-    });
-}
-
 /// The advertised Cast TXT record as owned key/value pairs.
 fn txt_pairs(advertisement: &CastAdvertisement) -> Vec<(String, String)> {
     advertisement
@@ -428,4 +346,35 @@ fn txt_pairs(advertisement: &CastAdvertisement) -> Vec<(String, String)> {
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
         .collect()
+}
+
+impl ReceiverParams {
+    /// Start with dynamic ports and a caller-provided device certificate manifest.
+    pub fn from_manifest(
+        identity: DeviceIdentity,
+        local_ip: String,
+        path: &std::path::Path,
+    ) -> Result<Self, ReceiverError> {
+        let bundle = CertificateStore::from_manifest_path(path)?
+            .active_bundle()
+            .clone();
+        Ok(Self {
+            eureka_identity: EurekaIdentity::new(
+                identity.friendly_name.clone(),
+                identity.device_model.clone(),
+                identity.device_id.clone(),
+                local_ip,
+            ),
+            identity,
+            volume: Volume::default(),
+            resolver: CertResolver::new(&bundle)?,
+            crl: bundle.crl.clone(),
+            bundle,
+            bind_host: "0.0.0.0".into(),
+            cast_port: 0,
+            eureka_http_port: 0,
+            eureka_https_port: 0,
+            advertise_mdns: cfg!(feature = "mdns"),
+        })
+    }
 }

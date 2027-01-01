@@ -16,15 +16,13 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use cast_receiver::{spawn as spawn_receiver, ReceiverParams, RunningReceiver as ReceiverInstance};
 use vibecast_bridge::{PlayerBridge, PlayerEvent, PlayerRegistration};
 use vibecast_cast::AuthMaterial;
 use vibecast_core::{AppRegistry, DeviceIdentity};
 use vibecast_discovery::{DeviceCapabilities, EurekaIdentity};
 use vibecast_messages::Volume;
 use vibecast_player_api::{Player, PlayerCapabilitiesPayload, PlayerReport};
-use vibecast_receiver::{
-    spawn as spawn_receiver, ReceiverParams, RunningReceiver as ReceiverInstance,
-};
 use vibecast_sdk::{
     DrmCapability, DrmSecurityLevel, DrmSystem, Platform, PlayerCapabilities, Resolution,
 };
@@ -173,24 +171,27 @@ impl PlayerManager {
         let friendly_name = format!("{} [vibecast]", registration.name);
         let eureka_identity = self.eureka_identity(&friendly_name, &device_id);
 
-        let params = ReceiverParams {
-            identity: DeviceIdentity::new(
-                friendly_name.clone(),
-                self.config.model.clone(),
-                device_id,
-            ),
-            eureka_identity,
-            registry: self.config.registry.clone(),
-            player,
-            proxy: self.config.bridge.clone(),
+        let identity =
+            DeviceIdentity::new(friendly_name.clone(), self.config.model.clone(), device_id);
+        let host = vibecast_core::DeviceHub::new(
+            vibecast_core::HubConfig {
+                identity: identity.clone(),
+                registry: self.config.registry.clone(),
+                player,
+                proxy: self.config.bridge.clone(),
+                http: self.config.http.clone(),
+                data_dir: self.config.data_dir.clone(),
+                user_agent: self.config.user_agent.clone(),
+                cast_device_capabilities: self.config.cast_device_capabilities.clone(),
+                capabilities: player_capabilities(registration.capabilities),
+                player_settings: settings,
+            },
             reports,
-            http: self.config.http.clone(),
-            data_dir: self.config.data_dir.clone(),
+        );
+        let params = ReceiverParams {
+            identity,
+            eureka_identity,
             volume: self.config.volume.clone(),
-            user_agent: self.config.user_agent.clone(),
-            cast_device_capabilities: self.config.cast_device_capabilities.clone(),
-            capabilities: player_capabilities(registration.capabilities),
-            player_settings: settings,
             resolver: self.config.resolver.clone(),
             bundle: self.bundle.clone(),
             crl: self.config.crl.clone(),
@@ -202,7 +203,7 @@ impl PlayerManager {
             advertise_mdns: self.config.advertise_mdns,
         };
 
-        let receiver = match spawn_receiver(params).await {
+        let receiver = match spawn_receiver(params, host).await {
             Ok(receiver) => receiver,
             Err(error) => {
                 tracing::error!(%error, player_id = %player_id, "failed to start receiver for player");

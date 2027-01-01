@@ -1,0 +1,482 @@
+//! Serialized Cast session routing. The host owns all application state.
+use crate::DeviceIdentity;
+use async_trait::async_trait;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use tokio::sync::{mpsc, oneshot, watch};
+use uuid::Uuid;
+use vibecast_cast::{namespace as ns, ConnectionHandle, ServerEvent};
+use vibecast_messages::*;
+use vibecast_proto::CastMessage;
+
+const RECEIVER_0: &str = "receiver-0";
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("session or sender disconnected")]
+    Closed,
+    #[error("invalid JSON")]
+    Json(#[from] serde_json::Error),
+    #[error("connection closed")]
+    Transport(#[from] vibecast_cast::CastError),
+    #[error("application rejected launch")]
+    Rejected,
+    #[error("host event queue is full")]
+    Busy,
+}
+
+#[derive(Clone, Debug, Hash, Eq, PartialEq)]
+pub struct Sender {
+    pub connection: u64,
+    pub id: String,
+}
+
+type Peers = HashMap<Sender, ConnectionHandle>;
+
+/// Cloneable address for a live session. Subscriptions are looked up at send time.
+#[derive(Clone)]
+pub struct Channel {
+    pub id: String,
+    peers: watch::Receiver<Peers>,
+}
+
+impl Channel {
+    fn peers(&self) -> Result<Peers, SessionError> {
+        self.peers.has_changed().map_err(|_| SessionError::Closed)?;
+        Ok(self.peers.borrow().clone())
+    }
+    pub async fn reply<T: Serialize>(
+        &self,
+        to: &Sender,
+        namespace: &str,
+        data: &T,
+    ) -> Result<(), SessionError> {
+        let peers = self.peers()?;
+        let handle = peers.get(to).ok_or(SessionError::Closed)?;
+        handle
+            .send_json(&self.id, &to.id, namespace, &serde_json::to_value(data)?)
+            .await?;
+        Ok(())
+    }
+    pub async fn broadcast<T: Serialize>(
+        &self,
+        namespace: &str,
+        data: &T,
+    ) -> Result<(), SessionError> {
+        let data = serde_json::to_value(data)?;
+        let mut sent = HashSet::new();
+        for handle in self.peers()?.into_values() {
+            if sent.insert(handle.id()) {
+                handle.send_json(&self.id, "*", namespace, &data).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Application {
+    pub display_name: String,
+    pub icon_url: Option<String>,
+    pub namespaces: Vec<String>,
+}
+
+pub enum Event {
+    Connected(Sender),
+    Disconnected(Sender),
+    Message {
+        sender: Sender,
+        namespace: String,
+        data: Value,
+    },
+    Stopped,
+}
+
+/// Calls are ordered per receiver. Delegate slow work to a task and return its
+/// result through next_input, which must be safe to cancel while waiting.
+#[async_trait]
+pub trait Handler: Send + Sync + 'static {
+    type Input: Send;
+    fn supports(&self, app_id: &str) -> bool;
+    fn available(&self, app_id: &str) -> bool {
+        self.supports(app_id)
+    }
+    async fn launch(
+        &mut self,
+        request: &LaunchRequest,
+        channel: Channel,
+        volume: Volume,
+    ) -> Result<Application, SessionError>;
+    async fn event(&mut self, session: &str, event: Event);
+    async fn next_input(&mut self) -> Self::Input {
+        std::future::pending().await
+    }
+    async fn input(&mut self, _input: Self::Input) {}
+}
+
+struct Session {
+    app_id: String,
+    app: Application,
+    peers: watch::Sender<Peers>,
+}
+
+struct Router<H> {
+    identity: DeviceIdentity,
+    volume: Volume,
+    host: H,
+    connections: HashMap<u64, ConnectionHandle>,
+    subscriptions: HashMap<(u64, String), String>,
+    sessions: HashMap<String, Session>,
+}
+
+/// Drive a receiver using an existing Cast transport.
+pub async fn run<H: Handler>(
+    identity: DeviceIdentity,
+    volume: Volume,
+    host: H,
+    mut events: mpsc::Receiver<ServerEvent>,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let mut router = Router {
+        identity,
+        volume,
+        host,
+        connections: HashMap::new(),
+        subscriptions: HashMap::new(),
+        sessions: HashMap::new(),
+    };
+    loop {
+        tokio::select! {
+            _ = &mut stop => break,
+            input = router.host.next_input() => router.host.input(input).await,
+            event = events.recv() => match event {
+                None => break,
+                Some(ServerEvent::Connected(handle)) => {
+                    router.connections.insert(handle.id(), handle);
+                }
+                Some(ServerEvent::Disconnected { id, .. }) => router.disconnect(id).await,
+                Some(ServerEvent::Message { handle, message }) => {
+                    router.on_message(&handle, message).await;
+                }
+            }
+        }
+    }
+    for id in router.sessions.keys().cloned().collect::<Vec<_>>() {
+        router.stop_session(&id).await;
+    }
+}
+
+impl<H: Handler> Router<H> {
+    async fn disconnect(&mut self, id: u64) {
+        self.connections.remove(&id);
+        self.subscriptions.retain(|(conn, _), _| *conn != id);
+        for (sid, session) in &self.sessions {
+            let mut gone = Vec::new();
+            session.peers.send_modify(|peers| {
+                peers.retain(|sender, _| {
+                    if sender.connection == id {
+                        gone.push(sender.clone());
+                        false
+                    } else {
+                        true
+                    }
+                })
+            });
+            for sender in gone {
+                self.host.event(sid, Event::Disconnected(sender)).await;
+            }
+        }
+    }
+
+    async fn on_message(&mut self, handle: &ConnectionHandle, message: CastMessage) {
+        let destination = message.destination_id.clone();
+        if destination == RECEIVER_0 {
+            self.handle_platform(handle, message).await;
+        } else if self.sessions.contains_key(&destination) {
+            self.handle_session_message(handle, message).await;
+        } else {
+            tracing::debug!(dest = %destination, "message for unknown transport");
+        }
+    }
+
+    // -- receiver-0 platform ------------------------------------------------
+
+    async fn handle_platform(&mut self, handle: &ConnectionHandle, message: CastMessage) {
+        let Some(payload) = parse_payload(&message) else {
+            return;
+        };
+        let conn_id = handle.id();
+        let source = message.source_id.clone();
+        match message.namespace.as_str() {
+            ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
+                Ok(ConnectionMessage::Connect(_)) => {
+                    self.subscriptions
+                        .insert((conn_id, source), RECEIVER_0.to_string());
+                }
+                _ => {
+                    self.subscriptions.remove(&(conn_id, source));
+                }
+            },
+            ns::RECEIVER => self.handle_receiver(conn_id, &source, payload).await,
+            ns::DISCOVERY => {
+                if let Ok(request) = serde_json::from_value::<GetDeviceInfoRequest>(payload) {
+                    let response = DeviceInfoResponse::new(
+                        request.request_id,
+                        self.identity.device_id.clone(),
+                        self.identity.device_model.clone(),
+                        self.identity.friendly_name.clone(),
+                    );
+                    self.send_to(conn_id, RECEIVER_0, &source, ns::DISCOVERY, &response)
+                        .await;
+                }
+            }
+            ns::MULTIZONE => {
+                if let Ok(request) = serde_json::from_value::<MultizoneGetStatusRequest>(payload) {
+                    let response = MultizoneStatusResponse::empty(request.request_id);
+                    self.send_to(conn_id, RECEIVER_0, &source, ns::MULTIZONE, &response)
+                        .await;
+                }
+            }
+            ns::SETUP => {
+                if let Ok(request) = serde_json::from_value::<SetupRequest>(payload) {
+                    let response = SetupResponse::ok(
+                        request.request_id,
+                        self.identity.friendly_name.clone(),
+                        self.identity.ssdp_udn.clone(),
+                    );
+                    self.send_to(conn_id, RECEIVER_0, &source, ns::SETUP, &response)
+                        .await;
+                }
+            }
+            other => tracing::warn!(namespace = %other, "unhandled platform namespace"),
+        }
+    }
+
+    async fn handle_receiver(&mut self, conn_id: u64, source: &str, payload: serde_json::Value) {
+        let request = match serde_json::from_value::<ReceiverRequest>(payload.clone()) {
+            Ok(request) => request,
+            Err(_) => {
+                let response = InvalidRequestResponse::new(
+                    extract_request_id(&payload),
+                    "Invalid receiver request",
+                );
+                self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
+                    .await;
+                return;
+            }
+        };
+
+        match request {
+            ReceiverRequest::GetStatus(r) => {
+                let response = self.receiver_status(r.request_id);
+                self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
+                    .await;
+            }
+            ReceiverRequest::GetAppAvailability(r) => {
+                let mut response =
+                    vibecast_messages::AppAvailabilityResponse::available(r.request_id, &r.app_id);
+                for (id, value) in &mut response.availability {
+                    if !self.host.available(id) {
+                        *value = "APP_UNAVAILABLE".into();
+                    }
+                }
+                self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
+                    .await;
+            }
+            ReceiverRequest::Launch(r) => self.handle_launch(conn_id, source, r).await,
+            ReceiverRequest::Stop(r) => {
+                self.stop_session(&r.session_id).await;
+                let response = self.receiver_status(r.request_id);
+                self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+            }
+            ReceiverRequest::SetVolume(r) => {
+                self.volume.apply_update(&r.volume);
+                let response = self.receiver_status(r.request_id);
+                self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+            }
+        }
+    }
+
+    async fn handle_launch(&mut self, conn_id: u64, source: &str, request: LaunchRequest) {
+        tracing::info!(
+            app_id = %request.app_id,
+            request_id = request.request_id,
+            "LAUNCH request"
+        );
+
+        if !self.host.supports(&request.app_id) {
+            let response =
+                LaunchErrorResponse::new(request.request_id, "Application not available");
+            self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
+                .await;
+            return;
+        }
+        // Like a Chromecast, re-launching the running app joins it instead of
+        // restarting it, so a reconnecting sender resumes the same session.
+        if self
+            .sessions
+            .values()
+            .any(|session| session.app_id == request.app_id)
+        {
+            tracing::info!(app_id = %request.app_id, "app already running; joining session");
+            let response = self.receiver_status(request.request_id);
+            self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+            return;
+        }
+
+        // LAUNCH replaces the current app: stop existing sessions first.
+        for session_id in self.sessions.keys().cloned().collect::<Vec<_>>() {
+            self.stop_session(&session_id).await;
+        }
+
+        let session_id = Uuid::new_v4().to_string();
+
+        let (peers, rx) = watch::channel(Peers::new());
+        let channel = Channel {
+            id: session_id.clone(),
+            peers: rx,
+        };
+        let Ok(app) = self
+            .host
+            .launch(&request, channel, self.volume.clone())
+            .await
+        else {
+            let response =
+                LaunchErrorResponse::new(request.request_id, "Application launch failed");
+            self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
+                .await;
+            return;
+        };
+        self.sessions.insert(
+            session_id,
+            Session {
+                app_id: request.app_id,
+                app,
+                peers,
+            },
+        );
+        let response = self.receiver_status(request.request_id);
+        self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+    }
+
+    async fn stop_session(&mut self, id: &str) {
+        if let Some(session) = self.sessions.remove(id) {
+            self.host.event(id, Event::Stopped).await;
+            drop(session);
+        }
+    }
+    fn receiver_status(&self, request_id: i64) -> ReceiverStatusResponse {
+        let applications: Vec<ApplicationStatus> = self
+            .sessions
+            .iter()
+            .map(|(session_id, session)| {
+                let sender_connected = !session.peers.borrow().is_empty();
+                ApplicationStatus {
+                    app_id: session.app_id.clone(),
+                    display_name: session.app.display_name.clone(),
+                    session_id: session_id.clone(),
+                    transport_id: session_id.clone(),
+                    status_text: session.app.display_name.clone(),
+                    namespaces: session
+                        .app
+                        .namespaces
+                        .iter()
+                        .map(|name| CastNamespace { name: name.clone() })
+                        .collect(),
+                    is_idle_screen: false,
+                    app_type: Some("WEB".to_string()),
+                    icon_url: session.app.icon_url.clone(),
+                    launched_from_cloud: Some(false),
+                    sender_connected: Some(sender_connected),
+                    universal_app_id: Some(session.app_id.clone()),
+                }
+            })
+            .collect();
+        ReceiverStatusResponse::new(
+            request_id,
+            ReceiverStatus {
+                applications,
+                volume: self.volume.clone(),
+                is_active_input: Some(true),
+                is_stand_by: Some(false),
+            },
+        )
+    }
+
+    async fn handle_session_message(&mut self, handle: &ConnectionHandle, message: CastMessage) {
+        let Some(data) = parse_payload(&message) else {
+            return;
+        };
+        let id = message.destination_id;
+        let session = &self.sessions[&id];
+        let sender = Sender {
+            connection: handle.id(),
+            id: message.source_id,
+        };
+        let event = if message.namespace == ns::CONNECTION {
+            if matches!(
+                serde_json::from_value::<ConnectionMessage>(data),
+                Ok(ConnectionMessage::Connect(_))
+            ) {
+                session.peers.send_modify(|p| {
+                    p.insert(sender.clone(), handle.clone());
+                });
+                Event::Connected(sender)
+            } else {
+                session.peers.send_modify(|p| {
+                    p.remove(&sender);
+                });
+                Event::Disconnected(sender)
+            }
+        } else if session.app.namespaces.contains(&message.namespace)
+            && session.peers.borrow().contains_key(&sender)
+        {
+            Event::Message {
+                sender,
+                namespace: message.namespace,
+                data,
+            }
+        } else {
+            return;
+        };
+        self.host.event(&id, event).await;
+    }
+    async fn send_to<T: Serialize>(
+        &self,
+        conn_id: u64,
+        source: &str,
+        dest: &str,
+        namespace: &str,
+        message: &T,
+    ) {
+        let Some(handle) = self.connections.get(&conn_id) else {
+            return;
+        };
+        let Ok(value) = serde_json::to_value(message) else {
+            return;
+        };
+        let _ = handle.send_json(source, dest, namespace, &value).await;
+    }
+
+    async fn broadcast<T: Serialize>(&self, transport: &str, namespace: &str, message: &T) {
+        let Ok(value) = serde_json::to_value(message) else {
+            return;
+        };
+        let connection_ids: HashSet<u64> = self
+            .subscriptions
+            .iter()
+            .filter(|(_, target)| target.as_str() == transport)
+            .map(|((conn, _), _)| *conn)
+            .collect();
+        for conn_id in connection_ids {
+            if let Some(handle) = self.connections.get(&conn_id) {
+                let _ = handle.send_json(transport, "*", namespace, &value).await;
+            }
+        }
+    }
+}
+
+fn parse_payload(message: &CastMessage) -> Option<serde_json::Value> {
+    let text = message.payload_utf8.as_deref()?;
+    serde_json::from_str(text).ok()
+}

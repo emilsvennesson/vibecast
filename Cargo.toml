@@ -3,11 +3,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/vibecast-proto",
-    "crates/vibecast-security",
-    "crates/vibecast-cast",
-    "crates/vibecast-discovery",
-    "crates/vibecast-messages",
+    "cast/vibecast-proto",
+    "cast/vibecast-security",
+    "cast/vibecast-cast",
+    "cast/vibecast-discovery",
+    "cast/vibecast-messages",
     "crates/vibecast-settings",
     "crates/vibecast-player-api",
     "crates/vibecast-bridge",
@@ -19,7 +19,9 @@ members = [
     "crates/vibecast-apps-youtube",
     "crates/vibecast-apps-dazn",
     "crates/vibecast-core",
-    "crates/vibecast-receiver",
+    "cast/cast-receiver",
+    "cast/cast-media",
+    "cast/cast-receiver-ffi",
     "crates/vibecast-platform",
     "crates/vibecast-cli",
     "crates/vibecast-ffi",
@@ -30,8 +32,8 @@ members = [
 [workspace.package]
 version = "0.2.2"
 edition = "2021"
-# UniFFI 0.32 (vibecast-ffi) sets the workspace floor at 1.87.
-rust-version = "1.87"
+# The locked cargo-platform dependency of the UniFFI tooling requires Rust 1.91.
+rust-version = "1.91"
 publish = false
 license = "MIT"
 repository = "https://github.com/emilsvennesson/vibecast"

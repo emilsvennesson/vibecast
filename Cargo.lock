@@ -481,6 +481,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "cast-media"
+version = "0.1.0"
+dependencies = [
+ "cast-receiver",
+ "serde_json",
+]
+
+[[package]]
+name = "cast-receiver"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "vibecast-cast",
+ "vibecast-discovery",
+ "vibecast-messages",
+ "vibecast-proto",
+ "vibecast-security",
+]
+
+[[package]]
+name = "cast-receiver-ffi"
+version = "0.1.0"
+dependencies = [
+ "cast-media",
+ "cast-receiver",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uniffi",
+]
+
+[[package]]
 name = "cc"
 version = "1.2.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3369,7 +3408,7 @@ dependencies = [
 
 [[package]]
 name = "vibecast-cast"
-version = "0.2.2"
+version = "0.1.0"
 dependencies = [
  "arc-swap",
  "futures-util",
@@ -3404,6 +3443,8 @@ name = "vibecast-core"
 version = "0.2.2"
 dependencies = [
  "async-trait",
+ "cast-media",
+ "cast-receiver",
  "futures-util",
  "http",
  "reqwest",
@@ -3413,7 +3454,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "uuid",
  "vibecast-cast",
  "vibecast-messages",
  "vibecast-player-api",
@@ -3426,7 +3466,7 @@ dependencies = [
 
 [[package]]
 name = "vibecast-discovery"
-version = "0.2.2"
+version = "0.1.0"
 dependencies = [
  "axum",
  "axum-server",
@@ -3462,7 +3502,7 @@ dependencies = [
 
 [[package]]
 name = "vibecast-messages"
-version = "0.2.2"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3473,6 +3513,7 @@ name = "vibecast-platform"
 version = "0.2.2"
 dependencies = [
  "async-trait",
+ "cast-receiver",
  "reqwest",
  "rustls",
  "serde",
@@ -3495,7 +3536,6 @@ dependencies = [
  "vibecast-discovery",
  "vibecast-messages",
  "vibecast-player-api",
- "vibecast-receiver",
  "vibecast-sdk",
  "vibecast-security",
  "vibecast-settings",
@@ -3531,7 +3571,7 @@ dependencies = [
 
 [[package]]
 name = "vibecast-proto"
-version = "0.2.2"
+version = "0.1.0"
 dependencies = [
  "bytes",
  "proptest",
@@ -3540,25 +3580,6 @@ dependencies = [
  "protox",
  "thiserror",
  "tokio-util",
-]
-
-[[package]]
-name = "vibecast-receiver"
-version = "0.2.2"
-dependencies = [
- "reqwest",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "vibecast-cast",
- "vibecast-core",
- "vibecast-discovery",
- "vibecast-messages",
- "vibecast-player-api",
- "vibecast-sdk",
- "vibecast-security",
- "vibecast-settings",
 ]
 
 [[package]]
@@ -3579,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "vibecast-security"
-version = "0.2.2"
+version = "0.1.0"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",

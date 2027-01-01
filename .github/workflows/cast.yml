@@ -1,0 +1,58 @@
+name: Cast consumers
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  consumers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: cast-consumers
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Check standalone dependency boundaries
+        run: |
+          cargo fmt --manifest-path cast/examples/Cargo.toml --check
+          cargo tree --locked -p cast-receiver -e normal > receiver.tree
+          if grep -E 'cast-media |vibecast-(core|platform|sdk|bridge|player-api|settings) ' receiver.tree; then exit 1; fi
+          cargo tree --locked -p vibecast-ffi -e normal > android.tree
+          if grep 'mdns-sd ' android.tree; then exit 1; fi
+      - name: Build and test the installed wheel and both Rust examples
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/consumer"
+          source "$RUNNER_TEMP/consumer/bin/activate"
+          python -m pip install wheel==0.48.0
+          python cast/tests/check.py
+          python cast/python/build.py
+          python -m pip install target/wheels/*.whl
+          (cd "$RUNNER_TEMP" && python -c 'from cast_receiver import Receiver')
+          python -m pip install grpcio-tools==1.86.1
+          bash cast/tests/run.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: inputs.tag != ''
+        with:
+          name: cast-wheel-${{ matrix.os }}
+          path: target/wheels/*.whl
+          if-no-files-found: error

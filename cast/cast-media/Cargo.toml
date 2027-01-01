@@ -1,0 +1,12 @@
+[package]
+name = "cast-media"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cast-receiver = { path = "../cast-receiver" }
+serde_json.workspace = true

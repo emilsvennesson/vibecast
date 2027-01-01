@@ -1,0 +1,235 @@
+//! Optional media commands and Cast playback status, independent of the player.
+#![forbid(unsafe_code)]
+use cast_receiver::{messages::*, namespace::MEDIA, Channel, Sender};
+use serde_json::Value;
+const LOADING_PLAYER_STATE: &str = "LOADING";
+
+/// Serialized playback state for one app session.
+pub struct MediaSession {
+    pub media_session_id: i64,
+    pub player_state: PlayerState,
+    pub current_time: f64,
+    pub idle_reason: Option<IdleReason>,
+    pub current_media: Option<MediaInfo>,
+    pub volume: Volume,
+}
+
+impl MediaSession {
+    pub fn new(volume: Volume) -> Self {
+        Self {
+            media_session_id: 1,
+            player_state: PlayerState::Idle,
+            current_time: 0.0,
+            idle_reason: None,
+            current_media: None,
+            volume,
+        }
+    }
+
+    /// Transition to a terminal IDLE state.
+    pub fn set_idle(&mut self, idle_reason: Option<IdleReason>) {
+        self.player_state = PlayerState::Idle;
+        self.current_time = 0.0;
+        self.idle_reason = idle_reason;
+    }
+
+    /// Clear the current media descriptors.
+    pub fn clear_media(&mut self) {
+        self.current_media = None;
+    }
+
+    /// Build the current MEDIA_STATUS response (empty status when idle with no
+    /// media and no idle reason).
+    pub fn status_response(&self, request_id: i64) -> MediaStatusResponse {
+        MediaStatusResponse::new(
+            request_id,
+            self.media_status()
+                .map(|status| vec![status])
+                .unwrap_or_default(),
+        )
+    }
+
+    fn media_status(&self) -> Option<MediaStatus> {
+        if self.current_media.is_none() && self.idle_reason.is_none() {
+            return None;
+        }
+        let is_idle = self.player_state == PlayerState::Idle;
+        let is_active = matches!(
+            self.player_state,
+            PlayerState::Playing | PlayerState::Paused | PlayerState::Buffering
+        );
+        let commands = if is_active {
+            media_command::ACTIVE
+        } else {
+            media_command::IDLE
+        };
+        let playback_rate = if self.player_state == PlayerState::Playing {
+            1.0
+        } else {
+            0.0
+        };
+        Some(MediaStatus {
+            media_session_id: self.media_session_id,
+            media: if is_idle {
+                None
+            } else {
+                self.current_media.clone()
+            },
+            player_state: self.player_state,
+            current_time: self.current_time,
+            supported_media_commands: commands,
+            volume: Some(self.volume.clone()),
+            idle_reason: self.idle_reason,
+            custom_data: None,
+            playback_rate: Some(playback_rate),
+            current_item_id: Some(1),
+            repeat_mode: if is_active {
+                Some(RepeatMode::RepeatOff)
+            } else {
+                None
+            },
+            extended_status: None,
+        })
+    }
+
+    /// Build an IDLE + LOADING extended status during media resolution.
+    pub fn loading_response(&self, request_id: i64, media: &MediaInfo) -> MediaStatusResponse {
+        let status = MediaStatus {
+            media_session_id: self.media_session_id,
+            media: Some(media.clone()),
+            player_state: PlayerState::Idle,
+            current_time: 0.0,
+            supported_media_commands: media_command::IDLE,
+            volume: Some(self.volume.clone()),
+            idle_reason: None,
+            custom_data: None,
+            playback_rate: Some(1.0),
+            current_item_id: Some(1),
+            repeat_mode: Some(RepeatMode::RepeatOff),
+            extended_status: Some(ExtendedStatus {
+                player_state: LOADING_PLAYER_STATE.to_string(),
+                media: Some(media.clone()),
+                media_session_id: Some(self.media_session_id),
+            }),
+        };
+        MediaStatusResponse::new(request_id, vec![status])
+    }
+}
+
+/// Build a minimal `MediaInfo` from the original LOAD request for the initial
+/// LOADING broadcast (before the app resolves streams).
+pub fn loading_media_info(request: &LoadRequest) -> MediaInfo {
+    let content_type = if request.media.content_type.is_empty() {
+        "video/*".to_string()
+    } else {
+        request.media.content_type.clone()
+    };
+    MediaInfo {
+        content_id: request.media.content_id.clone(),
+        content_type,
+        stream_type: StreamType::None,
+        metadata: request.media.metadata.clone(),
+        duration: Some(0.0),
+        custom_data: None,
+        content_url: None,
+        media_category: Some(MediaCategory::Video),
+        start_absolute_time: None,
+        is_live_media: None,
+    }
+}
+
+/// Commands that require action by the host. Protocol queries are answered directly.
+pub enum Command {
+    Load(Box<LoadRequest>),
+    Play(i64),
+    Pause(i64),
+    Seek(i64, f64),
+    Stop(i64),
+    Volume(i64),
+}
+
+impl MediaSession {
+    pub async fn handle(
+        &mut self,
+        channel: &Channel,
+        sender: &Sender,
+        data: Value,
+    ) -> Option<Command> {
+        let request = match serde_json::from_value::<MediaRequest>(data.clone()) {
+            Ok(r) => r,
+            Err(_) => {
+                let response = MediaInvalidRequestResponse::new(
+                    extract_request_id(&data),
+                    "Invalid media request",
+                );
+                let _ = channel.reply(sender, MEDIA, &response).await;
+                return None;
+            }
+        };
+        match request {
+            MediaRequest::Load(load) => {
+                self.media_session_id += 1;
+                self.set_idle(None);
+                let info = loading_media_info(&load);
+                self.current_media = Some(info.clone());
+                let _ = channel
+                    .broadcast(MEDIA, &self.loading_response(load.request_id, &info))
+                    .await;
+                return Some(Command::Load(load));
+            }
+            MediaRequest::Play(r) => return Some(Command::Play(r.request_id)),
+            MediaRequest::Pause(r) => return Some(Command::Pause(r.request_id)),
+            MediaRequest::Seek(r) => return Some(Command::Seek(r.request_id, r.current_time)),
+            MediaRequest::Stop(r) => return Some(Command::Stop(r.request_id)),
+            MediaRequest::SetVolume(r) => {
+                self.volume.apply_update(&r.volume);
+                let _ = channel
+                    .broadcast(MEDIA, &self.status_response(r.request_id))
+                    .await;
+                return Some(Command::Volume(r.request_id));
+            }
+            MediaRequest::GetStatus(r) => {
+                let _ = channel
+                    .reply(sender, MEDIA, &self.status_response(r.request_id))
+                    .await;
+            }
+            MediaRequest::QueueGetItemIds(r) => {
+                let ids = if self.current_media.is_some() && self.player_state != PlayerState::Idle
+                {
+                    vec![self.media_session_id]
+                } else {
+                    vec![]
+                };
+                let _ = channel
+                    .reply(sender, MEDIA, &QueueItemIdsResponse::new(r.request_id, ids))
+                    .await;
+            }
+            MediaRequest::QueueLoad(r) => {
+                let _ = channel
+                    .reply(
+                        sender,
+                        MEDIA,
+                        &MediaStatusResponse::new(r.request_id, vec![]),
+                    )
+                    .await;
+            }
+        }
+        None
+    }
+    pub fn report(
+        &mut self,
+        state: PlayerState,
+        position: f64,
+        duration: Option<f64>,
+        reason: Option<IdleReason>,
+        request_id: i64,
+    ) -> MediaStatusResponse {
+        self.player_state = state;
+        self.current_time = position;
+        self.idle_reason = reason;
+        if let (Some(media), Some(duration)) = (&mut self.current_media, duration) {
+            media.duration = Some(duration);
+        }
+        self.status_response(request_id)
+    }
+}

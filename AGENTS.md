@@ -101,7 +101,7 @@ the Android TV frontend.
 
 ## Workspace layout
 
-Cargo workspace of focused crates under `crates/`. Layering is strict:
+Cargo workspace with reusable libraries under `cast/` and vibecast code under `crates/`. Layering is strict:
 
 ```
 vibecast-proto        CastV2 protobuf + length-prefixed framing          (leaf)
@@ -114,8 +114,10 @@ vibecast-player-api   Player/proxy seams + wire protocol + manifest utils (messa
 vibecast-sdk          Stable app-author SDK (+ capabilities/settings)     (messages, settings)
 vibecast-apps-*       Bundled apps (SVT Play, TV4 Play, Viaplay, Prime, DAZN) (sdk ONLY)
 vibecast-bridge       Player bridge: registration + routing + proxy      (player-api, settings)
-vibecast-core         Receiver runtime: device hub + coordinator         (cast, messages, player-api, sdk, settings)
-vibecast-receiver     Generic per-receiver composition (reusable)        (cast, core, discovery, security, player-api, sdk)
+cast-receiver         Reusable receiver, discovery and session routing   (cast, discovery, security, messages, proto)
+cast-media            Optional media commands and playback status        (cast-receiver)
+cast-receiver-ffi     Python bindings for the reusable Cast libraries    (cast-receiver, cast-media)
+vibecast-core         Host adapter for apps, proxy and player reports    (cast-receiver, cast-media, messages, player-api, sdk, settings)
 vibecast-platform     Compose + per-player orchestrator + Config         (receiver, bridge, core, apps, …)
 vibecast-cli          Desktop binding: args + Ctrl-C lifecycle           (platform)
 vibecast-ffi          cdylib + UniFFI facade for the receiver (Kotlin/Swift/…) (platform)
@@ -123,7 +125,7 @@ vibecast-primitives-ffi  cdylib + UniFFI facade for the Cast building blocks (pr
 uniffi-bindgen        Version-locked uniffi-bindgen CLI (dev tool)       (uniffi[cli])
 ```
 
-Two UniFFI facades sit over the workspace, each a thin, purpose-shaped view —
+The embedded Python package uses `cast-receiver-ffi`. The other two UniFFI facades have separate consumers.
 `vibecast-ffi` exposes the *receiver* (over `vibecast-platform`) for the
 Android/iOS frontends; `vibecast-primitives-ffi` exposes the reusable *Google
 Cast building blocks* (`CertBundle`/device-auth reply, frame parse/serialize,
@@ -136,12 +138,12 @@ implementation is ever split into a standalone crate. Its first consumer is the
 `vibecast-core` does **not** depend on `vibecast-bridge`: the `Player` command
 sink and `ProxyRegistrar` proxy seams live in `vibecast-player-api`, so the
 generic runtime is decoupled from the concrete Shaka/Kodi bridge.
-`vibecast-receiver` is the app-agnostic "one Cast receiver" composition and can
+`cast-receiver` is the app-agnostic "one Cast receiver" composition and can
 be reused independently of vibecast's apps/bridge/branding.
 
 `vibecast-discovery` always exposes the portable `CastAdvertisement`
 identity/TXT + eureka endpoints; the `mdns-sd` responder (`MdnsResponder`) is
-behind an `mdns` cargo feature that only `vibecast-cli` enables, so the
+behind an `mdns` cargo feature enabled by desktop and Python builds, so the
 `vibecast-ffi` cdylib never links `mdns-sd` (it advertises via `PlayerObserver`
 facts). The reported LAN IP is injected via `PlatformInputs.local_ip`
 (`None` = derive from the routed interface).
@@ -190,23 +192,16 @@ See `android/README.md` for cert provisioning and on-device validation over adb.
 
 ## CI/CD
 
-Two workflows (details in `docs/ci-cd.md`):
+See [CI and releases](docs/ci-cd.md) for the path filters and release gates.
+Keep `ci-success` as the required check. The Cast workflow verifies both
+external Rust examples and the installed Python wheel. Run
+`python3 cast/tests/check.py` for README and release metadata checks.
 
-- **`ci.yml`** — PR + push-to-main. Path-filtered (`rust`/`android`/`docker`) so
-  unrelated changes skip; a single always-run `ci-success` job is the required
-  status check.
-- **`release.yml`** — release-please cuts a **draft** release on merge of its
-  release PR, then builds Linux (x86_64/aarch64) + macOS (arm64) binaries, a
-  signed APK, and a multi-arch GHCR image (assembled from the prebuilt binaries),
-  and only promotes (`:latest`, undraft, Homebrew tap) once every artifact
-  succeeds — atomic, no partial releases.
-
-Releasing is automatic: land Conventional Commits (`fix`→patch, `feat`→minor,
-`!`→major; on `0.x`, `feat`→patch and `!`→minor), then merge the release PR
-release-please opens. One version drives `[workspace.package].version` (toml
-updater), `Cargo.lock` (`cargo update --workspace`), and Android `versionName`.
-Third-party actions are SHA-pinned; don't unpin. Linux binaries need glibc ≥
-2.38 (aws-lc-rs), hence the distroless-debian13 runtime.
+Release-please maintains independent PRs for the app (`vX.Y.Z`) and Cast
+(`cast-vX.Y.Z`). The app inherits the workspace version. Reusable packages
+under `cast/` have synchronized explicit versions. Keep their manifest paths
+in `release-please-config.json`. Third-party actions are SHA-pinned.
+Linux binaries need glibc ≥ 2.38 (aws-lc-rs).
 
 ## Invariants
 
@@ -231,7 +226,7 @@ Third-party actions are SHA-pinned; don't unpin. Linux binaries need glibc ≥
 
 ## Conventions
 
-- Edition 2021, `rust-version = "1.87"` (UniFFI 0.32 floor), `max_width = 100` (rustfmt).
+- Edition 2021, `rust-version = "1.91"` (locked tooling floor), `max_width = 100` (rustfmt).
 - Workspace deps declared once in the root `[workspace.dependencies]`; crates
   inherit via `xxx.workspace = true`. Add new deps there, not per-crate.
 - `publish = false` workspace-wide (unpublished internal crates).

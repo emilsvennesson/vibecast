@@ -8,7 +8,7 @@
 # aws-lc-rs (the pinned rustls crypto provider) compiles C, so the builder needs
 # cmake + clang. The runtime is distroless/cc (glibc + libgcc/libstdc++).
 
-FROM rust:1.87-bookworm AS builder
+FROM rust:1.91-bookworm AS builder
 RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake clang \
     && rm -rf /var/lib/apt/lists/*

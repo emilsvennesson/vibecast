@@ -1,33 +1,19 @@
-//! The device hub: a single-task actor owning the transport registry,
-//! subscriptions, receiver-0 platform state, and all app sessions.
-//!
-//! The hub task is a fast state machine: it owns all routing state and mutates
-//! it without locks. Anything that can block — `resolve_media` and every app
-//! callback (`on_message`, `on_sender_connected`, `on_playback_update`,
-//! `on_stop`) — runs off the mailbox. `resolve_media` is spawned and its result
-//! fed back internally; the other callbacks run on a per-session ordered task,
-//! so a slow app never stalls Cast routing.
-
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::Arc;
-
+//! Adapt vibecast providers, player reports and proxy registration to Cast sessions.
 use async_trait::async_trait;
+use cast_media::{Command, MediaSession as Coordinator};
+use cast_receiver::{
+    namespace as ns, Application, Channel, DeviceIdentity, Event, Handler, Sender, SessionError,
+};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::sync::mpsc;
-use uuid::Uuid;
-
-use vibecast_cast::{namespace as ns, ConnectionHandle, ServerEvent};
 use vibecast_messages::{
-    extract_request_id, ApplicationStatus, CastNamespace, ConnectionMessage, DeviceInfoResponse,
-    GetDeviceInfoRequest, IdleReason, InvalidRequestResponse, LaunchErrorResponse, LaunchRequest,
-    LoadFailedResponse, LoadRequest, MediaInvalidRequestResponse, MediaRequest,
-    MultizoneGetStatusRequest, MultizoneStatusResponse, PlayerState, QueueItemIdsResponse,
-    ReceiverRequest, ReceiverStatus, ReceiverStatusResponse, SetupRequest, SetupResponse, Volume,
+    IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, PlayerState, Volume,
 };
-use vibecast_player_api::{Player, PlayerCommand, PlayerReport};
-use vibecast_proto::CastMessage;
+use vibecast_player_api::{Player, PlayerCommand, PlayerReport, ProxyRegistrar};
 use vibecast_sdk::{
     AppContext, AppSession, LaunchCredentials, MediaResolveError, MessageDisposition,
     NoopSenderChannel, PlaybackController, PlaybackMedia, PlaybackState, PlayerCapabilities,
@@ -35,42 +21,25 @@ use vibecast_sdk::{
 };
 use vibecast_settings::PlayerSettings;
 
-use crate::coordinator::{loading_media_info, media_info, Coordinator};
-use crate::identity::DeviceIdentity;
+use crate::coordinator::media_info;
 use crate::proxy::{collect_routes, rewrite_streams, to_payload, SessionProxy};
 use crate::registry::AppRegistry;
-use vibecast_player_api::ProxyRegistrar;
 
-const RECEIVER_0: &str = "receiver-0";
-
-/// A per-callback [`SenderChannel`] that writes custom-namespace app messages
-/// directly to the relevant connection(s), never through the hub mailbox (which
-/// is what awaits the app callback).
 struct HubSender {
-    transport_id: String,
-    bound: Option<(ConnectionHandle, String)>,
-    subscribers: Vec<ConnectionHandle>,
+    channel: Channel,
+    bound: Option<Sender>,
 }
-
 #[async_trait]
 impl SenderChannel for HubSender {
     async fn send_custom(&self, namespace: &str, data: Value) {
-        match &self.bound {
-            Some((handle, sender_id)) => {
-                let _ = handle
-                    .send_json(&self.transport_id, sender_id, namespace, &data)
-                    .await;
-            }
-            None => self.broadcast_custom(namespace, data).await,
+        if let Some(sender) = &self.bound {
+            let _ = self.channel.reply(sender, namespace, &data).await;
+        } else {
+            self.broadcast_custom(namespace, data).await;
         }
     }
-
     async fn broadcast_custom(&self, namespace: &str, data: Value) {
-        for handle in &self.subscribers {
-            let _ = handle
-                .send_json(&self.transport_id, "*", namespace, &data)
-                .await;
-        }
+        let _ = self.channel.broadcast(namespace, &data).await;
     }
 }
 
@@ -122,20 +91,14 @@ impl HubPlaybackController {
     }
 }
 
-/// An event driving the hub actor. Internal to the crate: external callers use
-/// [`DeviceHubHandle`], so the internal `MediaResolved` feedback variant is
-/// never part of the public API.
+pub struct Input(HubEvent);
 enum HubEvent {
-    /// A transport event from the Cast TLS server.
-    Server(ServerEvent),
     /// A player report from the player bridge.
     Report(PlayerReport),
     /// The result of an app's `resolve_media` (internal feedback).
     MediaResolved(MediaResolved),
     /// Playback initiated by an app-specific control channel.
     AppPlayback(AppPlaybackEvent),
-    /// Stop all app sessions cleanly, then acknowledge (graceful shutdown).
-    Shutdown(tokio::sync::oneshot::Sender<()>),
 }
 
 struct AppPlaybackEvent {
@@ -153,59 +116,12 @@ enum AppPlaybackCommand {
 
 /// The (spawned) result of resolving media for one LOAD request.
 struct MediaResolved {
+    generation: i64,
     session_id: String,
     request_id: i64,
     connection_id: u64,
     sender_id: String,
     result: Result<PlaybackMedia, MediaResolveError>,
-}
-
-/// The device hub has shut down and no longer accepts events.
-#[derive(Debug, thiserror::Error)]
-#[error("device hub is closed")]
-pub struct HubClosed;
-
-/// A cheap, cloneable handle for feeding the [`DeviceHub`] typed events.
-///
-/// This is the only way external code drives the hub, so internal scheduling
-/// details (media-resolution feedback, per-session jobs) stay private.
-#[derive(Clone)]
-pub struct DeviceHubHandle {
-    tx: mpsc::Sender<HubEvent>,
-}
-
-impl DeviceHubHandle {
-    /// Deliver a Cast transport event (connect, message, disconnect).
-    ///
-    /// # Errors
-    /// Returns [`HubClosed`] if the hub has stopped.
-    pub async fn send_server_event(&self, event: ServerEvent) -> Result<(), HubClosed> {
-        self.tx
-            .send(HubEvent::Server(event))
-            .await
-            .map_err(|_| HubClosed)
-    }
-
-    /// Deliver a player player report.
-    ///
-    /// # Errors
-    /// Returns [`HubClosed`] if the hub has stopped.
-    pub async fn send_player_report(&self, report: PlayerReport) -> Result<(), HubClosed> {
-        self.tx
-            .send(HubEvent::Report(report))
-            .await
-            .map_err(|_| HubClosed)
-    }
-
-    /// Stop all app sessions cleanly and wait for the hub to acknowledge.
-    ///
-    /// Returns once teardown completes or the hub has already stopped.
-    pub async fn shutdown(&self) {
-        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
-        if self.tx.send(HubEvent::Shutdown(ack_tx)).await.is_ok() {
-            let _ = ack_rx.await;
-        }
-    }
 }
 
 /// A unit of app-callback work run on a session's dedicated, ordered task so a
@@ -256,17 +172,15 @@ async fn run_app_session(app: Arc<dyn AppSession>, mut jobs: mpsc::Receiver<AppJ
 
 /// A running app session registered as a Cast transport (id == transport id).
 struct Session {
-    app_id: String,
+    channel: Channel,
+    playing: bool,
     app_key: String,
-    display_name: String,
-    icon_url: Option<String>,
-    status_text: String,
-    namespaces: Vec<String>,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
     coordinator: Coordinator,
     /// Ordered mailbox for this session's app callbacks (run off the hub task).
     jobs: mpsc::Sender<AppJob>,
+    worker: tokio::task::JoinHandle<()>,
 }
 
 /// Construction parameters for the hub.
@@ -283,8 +197,6 @@ pub struct HubConfig {
     pub http: reqwest::Client,
     /// Base data directory.
     pub data_dir: PathBuf,
-    /// Initial receiver volume.
-    pub volume: Volume,
     /// User-Agent placed in each app session's `ReceiverContext`.
     pub user_agent: String,
     /// `CAST-DEVICE-CAPABILITIES` header value for app sessions.
@@ -303,25 +215,18 @@ pub struct DeviceHub {
     proxy: Arc<dyn ProxyRegistrar>,
     http: reqwest::Client,
     data_dir: PathBuf,
-    volume: Volume,
     user_agent: String,
     cast_device_capabilities: String,
     capabilities: PlayerCapabilities,
     player_settings: PlayerSettings,
-    connections: HashMap<u64, ConnectionHandle>,
-    /// `(connection, sender)` -> transport id.
-    subscriptions: HashMap<(u64, String), String>,
-    /// session id (== transport id) -> session.
+
+    reports: mpsc::Receiver<PlayerReport>,
+    events: mpsc::Receiver<HubEvent>,
     sessions: HashMap<String, Session>,
     self_tx: mpsc::Sender<HubEvent>,
-    events: Option<mpsc::Receiver<HubEvent>>,
 }
-
 impl DeviceHub {
-    /// Build a hub. Feed it with [`handle`](Self::handle) and drive it with
-    /// [`run`](Self::run).
-    #[must_use]
-    pub fn new(config: HubConfig) -> Self {
+    pub fn new(config: HubConfig, reports: mpsc::Receiver<PlayerReport>) -> Self {
         let (tx, rx) = mpsc::channel(128);
         Self {
             identity: config.identity,
@@ -330,221 +235,57 @@ impl DeviceHub {
             proxy: config.proxy,
             http: config.http,
             data_dir: config.data_dir,
-            volume: config.volume,
             user_agent: config.user_agent,
             cast_device_capabilities: config.cast_device_capabilities,
             capabilities: config.capabilities,
             player_settings: config.player_settings,
-            connections: HashMap::new(),
-            subscriptions: HashMap::new(),
             sessions: HashMap::new(),
             self_tx: tx,
-            events: Some(rx),
+            events: rx,
+            reports,
+        }
+    }
+}
+#[async_trait]
+impl Handler for DeviceHub {
+    type Input = Input;
+    fn supports(&self, id: &str) -> bool {
+        self.registry.get(id).is_some()
+    }
+    fn available(&self, _: &str) -> bool {
+        true
+    }
+    async fn next_input(&mut self) -> Input {
+        tokio::select! {
+            Some(event)=self.events.recv()=>Input(event),
+            Some(report)=self.reports.recv()=>Input(HubEvent::Report(report)),
         }
     }
 
-    /// A handle for feeding the hub Cast transport events and player reports.
-    #[must_use]
-    pub fn handle(&self) -> DeviceHubHandle {
-        DeviceHubHandle {
-            tx: self.self_tx.clone(),
-        }
-    }
-
-    /// Run the hub until it is shut down or the event channel closes.
-    ///
-    /// A [`DeviceHubHandle::shutdown`] tears down every session and then stops
-    /// the loop, so the task completes and can be awaited during shutdown.
-    pub async fn run(mut self) {
-        let mut events = self.events.take().expect("run called once");
-        while let Some(event) = events.recv().await {
-            let stop = matches!(event, HubEvent::Shutdown(_));
-            self.dispatch(event).await;
-            if stop {
-                break;
-            }
-        }
-    }
-
-    async fn dispatch(&mut self, event: HubEvent) {
-        match event {
-            HubEvent::Server(ServerEvent::Connected(handle)) => {
-                self.connections.insert(handle.id(), handle);
-            }
-            HubEvent::Server(ServerEvent::Disconnected { id, .. }) => {
-                self.subscriptions.retain(|(conn, _), _| *conn != id);
-                self.connections.remove(&id);
-            }
-            HubEvent::Server(ServerEvent::Message { handle, message }) => {
-                self.on_message(&handle, message).await;
-            }
+    async fn input(&mut self, input: Input) {
+        match input.0 {
             HubEvent::Report(report) => self.on_report(report).await,
             HubEvent::MediaResolved(resolved) => self.on_media_resolved(resolved).await,
             HubEvent::AppPlayback(event) => self.on_app_playback(event).await,
-            HubEvent::Shutdown(ack) => {
-                for session_id in self.sessions.keys().cloned().collect::<Vec<_>>() {
-                    self.stop_session(&session_id).await;
-                }
-                let _ = ack.send(());
-            }
         }
     }
-
-    async fn on_message(&mut self, handle: &ConnectionHandle, message: CastMessage) {
-        let destination = message.destination_id.clone();
-        if destination == RECEIVER_0 {
-            self.handle_platform(handle, message).await;
-        } else if self.sessions.contains_key(&destination) {
-            self.handle_session_message(handle, message).await;
-        } else {
-            tracing::debug!(dest = %destination, "message for unknown transport");
-        }
-    }
-
-    // -- receiver-0 platform ------------------------------------------------
-
-    async fn handle_platform(&mut self, handle: &ConnectionHandle, message: CastMessage) {
-        let Some(payload) = parse_payload(&message) else {
-            return;
-        };
-        let conn_id = handle.id();
-        let source = message.source_id.clone();
-        match message.namespace.as_str() {
-            ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
-                Ok(ConnectionMessage::Connect(_)) => {
-                    self.subscriptions
-                        .insert((conn_id, source), RECEIVER_0.to_string());
-                }
-                _ => {
-                    self.subscriptions.remove(&(conn_id, source));
-                }
-            },
-            ns::RECEIVER => self.handle_receiver(conn_id, &source, payload).await,
-            ns::DISCOVERY => {
-                if let Ok(request) = serde_json::from_value::<GetDeviceInfoRequest>(payload) {
-                    let response = DeviceInfoResponse::new(
-                        request.request_id,
-                        self.identity.device_id.clone(),
-                        self.identity.device_model.clone(),
-                        self.identity.friendly_name.clone(),
-                    );
-                    self.send_to(conn_id, RECEIVER_0, &source, ns::DISCOVERY, &response)
-                        .await;
-                }
-            }
-            ns::MULTIZONE => {
-                if let Ok(request) = serde_json::from_value::<MultizoneGetStatusRequest>(payload) {
-                    let response = MultizoneStatusResponse::empty(request.request_id);
-                    self.send_to(conn_id, RECEIVER_0, &source, ns::MULTIZONE, &response)
-                        .await;
-                }
-            }
-            ns::SETUP => {
-                if let Ok(request) = serde_json::from_value::<SetupRequest>(payload) {
-                    let response = SetupResponse::ok(
-                        request.request_id,
-                        self.identity.friendly_name.clone(),
-                        self.identity.ssdp_udn.clone(),
-                    );
-                    self.send_to(conn_id, RECEIVER_0, &source, ns::SETUP, &response)
-                        .await;
-                }
-            }
-            other => tracing::warn!(namespace = %other, "unhandled platform namespace"),
-        }
-    }
-
-    async fn handle_receiver(&mut self, conn_id: u64, source: &str, payload: serde_json::Value) {
-        let request = match serde_json::from_value::<ReceiverRequest>(payload.clone()) {
-            Ok(request) => request,
-            Err(_) => {
-                let response = InvalidRequestResponse::new(
-                    extract_request_id(&payload),
-                    "Invalid receiver request",
-                );
-                self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
-                    .await;
-                return;
-            }
-        };
-
-        match request {
-            ReceiverRequest::GetStatus(r) => {
-                let response = self.receiver_status(r.request_id);
-                self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
-                    .await;
-            }
-            ReceiverRequest::GetAppAvailability(r) => {
-                let response =
-                    vibecast_messages::AppAvailabilityResponse::available(r.request_id, &r.app_id);
-                self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
-                    .await;
-            }
-            ReceiverRequest::Launch(r) => self.handle_launch(conn_id, source, r).await,
-            ReceiverRequest::Stop(r) => {
-                self.stop_session(&r.session_id).await;
-                let response = self.receiver_status(r.request_id);
-                self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
-            }
-            ReceiverRequest::SetVolume(r) => {
-                self.volume.apply_update(&r.volume);
-                let response = self.receiver_status(r.request_id);
-                self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
-            }
-        }
-    }
-
-    async fn handle_launch(&mut self, conn_id: u64, source: &str, request: LaunchRequest) {
-        tracing::info!(
-            app_id = %request.app_id,
-            request_id = request.request_id,
-            "LAUNCH request"
-        );
-        let Some(registered) = self.registry.get(&request.app_id) else {
-            tracing::warn!(app_id = %request.app_id, "LAUNCH_ERROR: app not registered");
-            let response =
-                LaunchErrorResponse::new(request.request_id, "Application not available");
-            self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
-                .await;
-            return;
-        };
+    async fn launch(
+        &mut self,
+        request: &LaunchRequest,
+        channel: Channel,
+        volume: Volume,
+    ) -> Result<Application, SessionError> {
+        let registered = self
+            .registry
+            .get(&request.app_id)
+            .ok_or(SessionError::Rejected)?;
         let manifest = &registered.manifest;
-        let settings = match self.player_settings.reader(manifest.app_key).await {
-            Ok(settings) => settings,
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    app_id = %request.app_id,
-                    app_key = %manifest.app_key,
-                    "LAUNCH_ERROR: app settings unavailable"
-                );
-                let response =
-                    LaunchErrorResponse::new(request.request_id, "Application launch failed");
-                self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
-                    .await;
-                return;
-            }
-        };
-
-        // Like a Chromecast, re-launching the running app joins it instead of
-        // restarting it, so a reconnecting sender resumes the same session.
-        if self
-            .sessions
-            .values()
-            .any(|session| session.app_id == request.app_id)
-        {
-            tracing::info!(app_id = %request.app_id, "app already running; joining session");
-            let response = self.receiver_status(request.request_id);
-            self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
-            return;
-        }
-
-        // LAUNCH replaces the current app: stop existing sessions first.
-        for session_id in self.sessions.keys().cloned().collect::<Vec<_>>() {
-            self.stop_session(&session_id).await;
-        }
-
-        let session_id = Uuid::new_v4().to_string();
+        let settings = self
+            .player_settings
+            .reader(manifest.app_key)
+            .await
+            .map_err(|_| SessionError::Rejected)?;
+        let session_id = channel.id.clone();
         let (credentials, credentials_type) = request.resolved_credentials();
         let app_key = manifest.app_key;
         let data_dir = self.data_dir.join("apps").join(app_key);
@@ -596,11 +337,8 @@ impl DeviceHub {
             }
             Err(error) => {
                 tracing::warn!(%error, app_id = %request.app_id, "app launch failed");
-                let response =
-                    LaunchErrorResponse::new(request.request_id, "Application launch failed");
-                self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
-                    .await;
-                return;
+
+                return Err(SessionError::Rejected);
             }
         };
 
@@ -616,32 +354,79 @@ impl DeviceHub {
         // Per-session callback task: app callbacks run here, in order, so a slow
         // app never blocks the hub mailbox.
         let (jobs_tx, jobs_rx) = mpsc::channel(32);
-        tokio::spawn(run_app_session(app.clone(), jobs_rx));
+        let worker = tokio::spawn(run_app_session(app.clone(), jobs_rx));
 
         let session = Session {
-            app_id: request.app_id.clone(),
+            channel,
+            playing: false,
             app_key: app_key.to_string(),
-            display_name: manifest.display_name.to_string(),
-            icon_url: manifest.icon_url.map(str::to_string),
-            status_text: manifest.display_name.to_string(),
-            namespaces,
             app,
             ctx,
-            coordinator: Coordinator::new(self.volume.clone()),
+            coordinator: Coordinator::new(volume),
             jobs: jobs_tx,
+            worker,
         };
         self.sessions.insert(session_id, session);
-
-        let response = self.receiver_status(request.request_id);
-        self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+        Ok(Application {
+            display_name: manifest.display_name.into(),
+            icon_url: manifest.icon_url.map(str::to_string),
+            namespaces,
+        })
     }
 
+    async fn event(&mut self, id: &str, event: Event) {
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        match event {
+            Event::Connected(sender) => {
+                let _ = session
+                    .channel
+                    .reply(&sender, ns::MEDIA, &session.coordinator.status_response(0))
+                    .await;
+                let ctx = self.callback_context(session, Some(sender.clone()));
+                let _ = session
+                    .jobs
+                    .send(AppJob::SenderConnected {
+                        ctx,
+                        sender_id: sender.id,
+                    })
+                    .await;
+            }
+            Event::Message {
+                sender,
+                namespace,
+                data,
+            } if namespace == ns::MEDIA => {
+                self.handle_media(id, sender, data).await;
+            }
+            Event::Message {
+                sender,
+                namespace,
+                data,
+            } => {
+                let ctx = self.callback_context(session, Some(sender));
+                let _ = session
+                    .jobs
+                    .send(AppJob::Message {
+                        ctx,
+                        namespace,
+                        data,
+                    })
+                    .await;
+            }
+            Event::Disconnected(_) => {}
+            Event::Stopped => self.stop_session(id).await,
+        }
+    }
+}
+impl DeviceHub {
     async fn stop_session(&mut self, session_id: &str) {
         let Some(session) = self.sessions.remove(session_id) else {
             return;
         };
         tracing::info!(session_id = %session_id, app_key = %session.app_key, "stopping session");
-        if session.coordinator.playback_media.is_some() {
+        if session.playing {
             self.player
                 .send(PlayerCommand::Stop {
                     session_id: session_id.to_string(),
@@ -649,209 +434,54 @@ impl DeviceHub {
                 .await;
         }
         self.unregister_proxies(session_id);
-        // Build the teardown context while this session's subscribers are still
-        // registered, so on_stop can broadcast a final message. Enqueue it as the
-        // session's final job; dropping `session` then closes its task once the
-        // job has drained.
+        // Drain callbacks while the old session can still broadcast its last update.
         let ctx = self.callback_context(&session, None);
-        let _ = session.jobs.send(AppJob::Stop { ctx }).await;
-        self.subscriptions
-            .retain(|_, transport| transport != session_id);
+        let mut worker = session.worker;
+        let drain = async {
+            let _ = session.jobs.send(AppJob::Stop { ctx }).await;
+            let _ = (&mut worker).await;
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(3), drain)
+            .await
+            .is_err()
+        {
+            worker.abort();
+        }
     }
 
-    fn receiver_status(&self, request_id: i64) -> ReceiverStatusResponse {
-        let applications: Vec<ApplicationStatus> = self
-            .sessions
-            .iter()
-            .map(|(session_id, session)| {
-                let sender_connected = self
-                    .subscriptions
-                    .values()
-                    .any(|transport| transport == session_id);
-                ApplicationStatus {
-                    app_id: session.app_id.clone(),
-                    display_name: session.display_name.clone(),
-                    session_id: session_id.clone(),
-                    transport_id: session_id.clone(),
-                    status_text: session.status_text.clone(),
-                    namespaces: session
-                        .namespaces
-                        .iter()
-                        .map(|name| CastNamespace { name: name.clone() })
-                        .collect(),
-                    is_idle_screen: false,
-                    app_type: Some("WEB".to_string()),
-                    icon_url: session.icon_url.clone(),
-                    launched_from_cloud: Some(false),
-                    sender_connected: Some(sender_connected),
-                    universal_app_id: Some(session.app_id.clone()),
-                }
-            })
-            .collect();
-        ReceiverStatusResponse::new(
-            request_id,
-            ReceiverStatus {
-                applications,
-                volume: self.volume.clone(),
-                is_active_input: Some(true),
-                is_stand_by: Some(false),
-            },
-        )
-    }
-
-    // -- app session transports --------------------------------------------
-
-    async fn handle_session_message(&mut self, handle: &ConnectionHandle, message: CastMessage) {
-        let Some(payload) = parse_payload(&message) else {
+    async fn handle_media(&mut self, id: &str, sender: Sender, data: Value) {
+        let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
-        let conn_id = handle.id();
-        let transport = message.destination_id.clone();
-        let source = message.source_id.clone();
-
-        match message.namespace.as_str() {
-            ns::CONNECTION => match serde_json::from_value::<ConnectionMessage>(payload) {
-                Ok(ConnectionMessage::Connect(_)) => {
-                    self.subscriptions
-                        .insert((conn_id, source.clone()), transport.clone());
-                    let (ctx, response, jobs) = match self.sessions.get(&transport) {
-                        Some(session) => (
-                            self.callback_context(session, Some((conn_id, source.clone()))),
-                            session.coordinator.status_response(0),
-                            session.jobs.clone(),
-                        ),
-                        None => return,
-                    };
-                    self.send_to(conn_id, &transport, &source, ns::MEDIA, &response)
-                        .await;
-                    let _ = jobs
-                        .send(AppJob::SenderConnected {
-                            ctx,
-                            sender_id: source,
-                        })
-                        .await;
-                }
-                _ => {
-                    self.subscriptions.remove(&(conn_id, source));
-                }
-            },
-            ns::MEDIA => {
-                self.handle_media(conn_id, &transport, &source, payload)
+        let Some(cmd) = session
+            .coordinator
+            .handle(&session.channel, &sender, data)
+            .await
+        else {
+            return;
+        };
+        match cmd {
+            Command::Load(load) => {
+                self.media_load(sender.connection, id, &sender.id, load)
                     .await
             }
-            other => {
-                let (ctx, jobs) = match self.sessions.get(&transport) {
-                    Some(session) => (
-                        self.callback_context(session, Some((conn_id, source.clone()))),
-                        session.jobs.clone(),
-                    ),
-                    None => return,
-                };
-                let _ = jobs
-                    .send(AppJob::Message {
-                        ctx,
-                        namespace: other.to_string(),
-                        data: payload,
-                    })
-                    .await;
-            }
-        }
-    }
-
-    async fn handle_media(
-        &mut self,
-        conn_id: u64,
-        transport: &str,
-        source: &str,
-        payload: serde_json::Value,
-    ) {
-        let request = match serde_json::from_value::<MediaRequest>(payload.clone()) {
-            Ok(request) => request,
-            Err(_) => {
-                let response = MediaInvalidRequestResponse::new(
-                    extract_request_id(&payload),
-                    "Invalid media request",
-                );
-                self.send_to(conn_id, transport, source, ns::MEDIA, &response)
-                    .await;
-                return;
-            }
-        };
-
-        match request {
-            MediaRequest::Load(load) => self.media_load(conn_id, transport, source, load).await,
-            MediaRequest::Play(r) => {
-                tracing::debug!(session_id = %transport, request_id = r.request_id, "PLAY");
-                self.play(transport, r.request_id).await;
-            }
-            MediaRequest::Pause(r) => {
-                tracing::debug!(session_id = %transport, request_id = r.request_id, "PAUSE");
-                self.pause(transport, r.request_id).await;
-            }
-            MediaRequest::Seek(r) => {
-                let position = r.current_time;
-                tracing::debug!(session_id = %transport, request_id = r.request_id, position, "SEEK");
-                self.seek(transport, r.request_id, position).await;
-            }
-            MediaRequest::Stop(r) => {
-                tracing::debug!(session_id = %transport, request_id = r.request_id, "STOP");
-                self.stop_playback(transport, r.request_id).await;
-            }
-            MediaRequest::SetVolume(r) => {
-                let (level, muted) = match self.sessions.get_mut(transport) {
-                    Some(session) => {
-                        session.coordinator.volume.apply_update(&r.volume);
-                        (
-                            session.coordinator.volume.level,
-                            session.coordinator.volume.muted,
-                        )
-                    }
-                    None => return,
-                };
-                let response = match self.sessions.get(transport) {
-                    Some(session) => session.coordinator.status_response(r.request_id),
-                    None => return,
-                };
-                self.broadcast(transport, ns::MEDIA, &response).await;
+            Command::Play(r) => self.play(id, r).await,
+            Command::Pause(r) => self.pause(id, r).await,
+            Command::Seek(r, time) => self.seek(id, r, time).await,
+            Command::Stop(r) => self.stop_playback(id, r).await,
+            Command::Volume(_) => {
+                let volume = &session.coordinator.volume;
                 self.player
                     .send(PlayerCommand::Volume {
-                        session_id: transport.to_string(),
-                        level,
-                        muted,
+                        session_id: id.into(),
+                        level: volume.level,
+                        muted: volume.muted,
                     })
                     .await;
-                self.notify_app(transport).await;
-            }
-            MediaRequest::GetStatus(r) => {
-                if let Some(session) = self.sessions.get(transport) {
-                    let response = session.coordinator.status_response(r.request_id);
-                    self.send_to(conn_id, transport, source, ns::MEDIA, &response)
-                        .await;
-                }
-            }
-            MediaRequest::QueueGetItemIds(r) => {
-                let item_ids = match self.sessions.get(transport) {
-                    Some(session)
-                        if session.coordinator.current_media.is_some()
-                            && session.coordinator.player_state != PlayerState::Idle =>
-                    {
-                        vec![session.coordinator.media_session_id]
-                    }
-                    _ => Vec::new(),
-                };
-                let response = QueueItemIdsResponse::new(r.request_id, item_ids);
-                self.send_to(conn_id, transport, source, ns::MEDIA, &response)
-                    .await;
-            }
-            MediaRequest::QueueLoad(r) => {
-                let response =
-                    vibecast_messages::MediaStatusResponse::new(r.request_id, Vec::new());
-                self.send_to(conn_id, transport, source, ns::MEDIA, &response)
-                    .await;
+                self.notify_app(id).await;
             }
         }
     }
-
     /// Apply a coordinator mutation and broadcast the resulting status. The
     /// caller then drives the player and notifies the app.
     async fn transition(
@@ -924,6 +554,8 @@ impl DeviceHub {
             })
             .await;
         if let Some(session) = self.sessions.get_mut(session_id) {
+            session.playing = false;
+            session.coordinator.media_session_id += 1;
             session.coordinator.clear_media();
         }
         self.unregister_proxies(session_id);
@@ -937,29 +569,7 @@ impl DeviceHub {
         source: &str,
         load: Box<LoadRequest>,
     ) {
-        tracing::info!(
-            session_id = %transport,
-            request_id = load.request_id,
-            content_id = %load.media.content_id,
-            stream_type = ?load.media.stream_type,
-            "LOAD"
-        );
-        // Phase 1: broadcast IDLE + LOADING with the request's media info.
-        let response = match self.sessions.get_mut(transport) {
-            Some(session) => {
-                let coordinator = &mut session.coordinator;
-                coordinator.media_session_id += 1;
-                let loading = loading_media_info(&load);
-                coordinator.current_media = Some(loading.clone());
-                coordinator.player_state = PlayerState::Idle;
-                coordinator.idle_reason = None;
-                coordinator.current_time = 0.0;
-                coordinator.loading_response(load.request_id, &loading)
-            }
-            None => return,
-        };
-        self.broadcast(transport, ns::MEDIA, &response).await;
-
+        let generation = self.sessions[transport].coordinator.media_session_id;
         // Phase 2: resolve media off the mailbox and feed the result back. The
         // context is broadcast-capable so apps can push custom messages while
         // resolving (e.g. TV4's legacy snapshot).
@@ -975,6 +585,7 @@ impl DeviceHub {
             let result = app.resolve_media(&ctx, &load).await;
             let _ = self_tx
                 .send(HubEvent::MediaResolved(MediaResolved {
+                    generation,
                     session_id,
                     request_id,
                     connection_id: conn_id,
@@ -987,13 +598,18 @@ impl DeviceHub {
 
     async fn on_media_resolved(&mut self, resolved: MediaResolved) {
         let MediaResolved {
+            generation,
             session_id,
             request_id,
             connection_id,
             sender_id,
             result,
         } = resolved;
-        if !self.sessions.contains_key(&session_id) {
+        if self
+            .sessions
+            .get(&session_id)
+            .is_none_or(|s| s.coordinator.media_session_id != generation)
+        {
             tracing::debug!(session_id = %session_id, "media resolved for stopped session; dropping");
             return; // session stopped while resolving
         }
@@ -1071,7 +687,7 @@ impl DeviceHub {
             Some(session) => {
                 let coordinator = &mut session.coordinator;
                 let info = media_info(&media);
-                coordinator.playback_media = Some(media.clone());
+                session.playing = true;
                 coordinator.current_media = Some(info.clone());
                 coordinator.current_time = media.start_time;
                 let loading = coordinator.loading_response(request_id, &info);
@@ -1147,6 +763,7 @@ impl DeviceHub {
             Some(session) => {
                 let coordinator = &mut session.coordinator;
                 coordinator.set_idle(Some(IdleReason::Error));
+                session.playing = false;
                 coordinator.clear_media();
                 (
                     LoadFailedResponse::new(request_id, failure.reason()),
@@ -1230,18 +847,8 @@ impl DeviceHub {
         let response = match self.sessions.get_mut(session_id) {
             Some(session) => {
                 let coordinator = &mut session.coordinator;
-                coordinator.player_state = player_state;
-                coordinator.current_time = current_time;
-                coordinator.idle_reason = idle_reason;
-                if let Some(duration) = duration {
-                    if let Some(media) = &mut coordinator.current_media {
-                        media.duration = Some(duration);
-                    }
-                    if let Some(media) = &mut coordinator.playback_media {
-                        media.duration = Some(duration);
-                    }
-                }
-                coordinator.status_response(0)
+
+                coordinator.report(player_state, current_time, duration, idle_reason, 0)
             }
             None => return,
         };
@@ -1254,34 +861,11 @@ impl DeviceHub {
 
     // -- helpers ------------------------------------------------------------
 
-    /// Current connection handles subscribed to a transport (for broadcasts).
-    fn subscriber_handles(&self, transport: &str) -> Vec<ConnectionHandle> {
-        let connection_ids: HashSet<u64> = self
-            .subscriptions
-            .iter()
-            .filter(|(_, target)| target.as_str() == transport)
-            .map(|((conn, _), _)| *conn)
-            .collect();
-        connection_ids
-            .iter()
-            .filter_map(|id| self.connections.get(id).cloned())
-            .collect()
-    }
-
-    /// Build a per-callback app context whose custom-message sender writes to
-    /// the bound sender (if any) or broadcasts to the transport's subscribers.
-    fn callback_context(&self, session: &Session, bound: Option<(u64, String)>) -> AppContext {
+    fn callback_context(&self, session: &Session, bound: Option<Sender>) -> AppContext {
         let transport_id = session.ctx.transport_id.clone();
-        let subscribers = self.subscriber_handles(&transport_id);
-        let bound = bound.and_then(|(conn_id, sender_id)| {
-            self.connections
-                .get(&conn_id)
-                .map(|handle| (handle.clone(), sender_id))
-        });
         let sender = Arc::new(HubSender {
-            transport_id: transport_id.clone(),
+            channel: session.channel.clone(),
             bound,
-            subscribers,
         });
         AppContext::new(
             session.ctx.session_id.clone(),
@@ -1324,39 +908,28 @@ impl DeviceHub {
     async fn send_to<T: Serialize>(
         &self,
         conn_id: u64,
-        source: &str,
+        id: &str,
         dest: &str,
         namespace: &str,
-        message: &T,
+        data: &T,
     ) {
-        let Some(handle) = self.connections.get(&conn_id) else {
-            return;
-        };
-        let Ok(value) = serde_json::to_value(message) else {
-            return;
-        };
-        let _ = handle.send_json(source, dest, namespace, &value).await;
-    }
-
-    async fn broadcast<T: Serialize>(&self, transport: &str, namespace: &str, message: &T) {
-        let Ok(value) = serde_json::to_value(message) else {
-            return;
-        };
-        let connection_ids: HashSet<u64> = self
-            .subscriptions
-            .iter()
-            .filter(|(_, target)| target.as_str() == transport)
-            .map(|((conn, _), _)| *conn)
-            .collect();
-        for conn_id in connection_ids {
-            if let Some(handle) = self.connections.get(&conn_id) {
-                let _ = handle.send_json(transport, "*", namespace, &value).await;
-            }
+        if let Some(s) = self.sessions.get(id) {
+            let _ = s
+                .channel
+                .reply(
+                    &Sender {
+                        connection: conn_id,
+                        id: dest.into(),
+                    },
+                    namespace,
+                    data,
+                )
+                .await;
         }
     }
-}
-
-fn parse_payload(message: &CastMessage) -> Option<serde_json::Value> {
-    let text = message.payload_utf8.as_deref()?;
-    serde_json::from_str(text).ok()
+    async fn broadcast<T: Serialize>(&self, id: &str, namespace: &str, data: &T) {
+        if let Some(s) = self.sessions.get(id) {
+            let _ = s.channel.broadcast(namespace, data).await;
+        }
+    }
 }

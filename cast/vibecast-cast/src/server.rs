@@ -49,15 +49,19 @@ impl CastServer {
     /// Each accepted connection is handled in its own task; a slow or failed
     /// TLS handshake never blocks the accept loop.
     pub async fn serve(&self, listener: TcpListener) -> std::io::Result<()> {
+        let mut connections = tokio::task::JoinSet::new();
         loop {
-            let (stream, peer) = listener.accept().await?;
+            let (stream, peer) = tokio::select! {
+                stream = listener.accept() => stream?,
+                _ = connections.join_next(), if !connections.is_empty() => continue,
+            };
             let acceptor = self.acceptor.clone();
             let auth = self.auth.load_full();
             let events = self.events.clone();
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let peer: Arc<str> = Arc::from(peer.to_string());
 
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 match acceptor.accept(stream).await {
                     Ok(tls) => run_connection(tls, id, peer, auth, events).await,
                     Err(err) => tracing::warn!(peer = %peer, error = %err, "TLS handshake failed"),

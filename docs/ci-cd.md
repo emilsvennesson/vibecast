@@ -1,106 +1,97 @@
-# CI/CD
+# CI and releases
 
-vibecast has two GitHub Actions workflows for validation and one for releasing,
-plus a scheduled security audit. PR validation and release publishing are kept
-in separate workflows so they never entangle.
+The [CI workflow](../.github/workflows/ci.yml) validates pull requests and
+pushes to main. The [release workflow](../.github/workflows/release.yml)
+manages two independent drafts in the same repository. Both call the
+[Cast consumer workflow](../.github/workflows/cast.yml). The weekly
+[audit](../.github/workflows/audit.yml) continues to check Cargo advisories and bans.
+Keep actions pinned to commit SHAs.
 
-## Workflows
+## Pull requests
 
-| Workflow | File | Triggers | Purpose |
+Keep **ci-success** as the only required check. It fails on errors,
+cancellations and skipped jobs whose filter matched.
+
+| Change | Checks |
+| --- | --- |
+| App or shared Rust code and Cargo files | Formatting, Clippy, nextest and doctests on Linux and macOS, Rust 1.91 build, cargo-deny, Android build and lint |
+| Cast library, example, Python, packaging or release configuration | External Rust builds with and without media, clean Python wheel installs on Linux x86_64 and Apple Silicon, loopback sender tests |
+| README, docs, Cast or workflow changes | Relative links, example snippets, package versions, release routing and wheel inventory |
+| Docker recipes | Local image build without pushing |
+
+Python-only edits skip Android. A shared Rust change runs both suites.
+The consumer job checks that the receiver can compile without media or
+vibecast and that the Android facade excludes the Rust mDNS responder.
+The test sender connects over TLS with ephemeral test certificates. Real
+device authentication, discovery on a LAN and streaming provider accounts
+require separate device checks.
+
+## Independent releases
+
+| Product | Tag | Changelog | Outputs |
 | --- | --- | --- | --- |
-| **CI** | `.github/workflows/ci.yml` | `pull_request`; `push` to `main` | Format, lint, test, MSRV, supply chain, Android, Docker recipe. Path-filtered. |
-| **Release** | `.github/workflows/release.yml` | `push` to `main` (via release-please) | Build + publish binaries, APK, container images, and the Homebrew formula. |
-| **Security audit** | `.github/workflows/audit.yml` | weekly `schedule`; `workflow_dispatch` | Re-run `cargo deny check advisories bans` independent of code changes. |
+| vibecast | `vX.Y.Z` | [App history](../CHANGELOG.md) | Linux and macOS binaries, APK, GHCR images and Homebrew |
+| Cast | `cast-vX.Y.Z` | [Library history](../cast/CHANGELOG.md) | Tagged Rust source and matching Linux x86_64 and macOS arm64 Python wheels |
 
-Actions are **pinned to commit SHAs** (with a `# vX.Y.Z` comment) and kept
-current by Dependabot (`.github/dependabot.yml`: cargo, github-actions, gradle).
+release-please opens separate PRs from Conventional Commits. The root
+component tracks product changes. Its exclusions cover Python bindings,
+the Python facade, examples and consumer tests. The Cast component
+tracks `cast/`. A shared receiver fix therefore qualifies for both PRs.
+Changes confined to the root dependency files trigger consumer CI but
+need a corresponding change under `cast/` to enter the library history.
 
-### CI details
+The app version drives workspace members that inherit it and Android
+`versionName`. Cast packages declare their own synchronized versions.
+The wheel takes its version from `cast-receiver-ffi`. The release job
+refreshes both Cargo lockfiles on each open release PR. After merging
+one, refresh the other against main and review both lockfiles before merging.
+The app consumes local library sources and attaches its source revision,
+so the app can ship before the next Cast tag.
 
-A `changes` job (`dorny/paths-filter`) computes three booleans that gate the
-rest, so unrelated edits skip irrelevant work:
+Use `fix(scope): ...` for fixes, `feat(scope): ...` for additions and
+`!` for breaking changes. On 0.x, fixes and features bump the patch
+and breaking changes bump the minor. Include migration instructions for
+incompatible Rust or Python APIs. Review the relevant changelog in each PR.
 
-- **rust** — `crates/**`, `Cargo.*`, `deny.toml`, `rustfmt.toml`,
-  `rust-toolchain.toml`, `.config/nextest.toml`.
-- **android** — `android/**`, `crates/**`, and `Cargo.*`. The Android app
-  bundles the whole workspace via the FFI cdylib, so any crate change can affect
-  it. Docs-only, Kodi-only, and other non-code changes skip Android. (We can't
-  cleanly exclude `vibecast-cli` here: dorny/paths-filter ORs its patterns, so a
-  `!exclude` would match nearly everything.)
-- **docker** — `Dockerfile`, `docker/**`, `.dockerignore` only (the release
-  image is built from prebuilt binaries; the Rust jobs already prove the code
-  compiles).
+## Promotion and recovery
 
-Jobs: `fmt-clippy`, `test` (matrix: ubuntu + macos; nextest + doctests, JUnit
-artifact), `msrv` (build on 1.87), `deny`, `android` (Gradle assemble + Android
-Lint + ktlint + detekt), `docker-build` (from-source image, amd64, no push).
+Merging a release PR creates a draft and a tag. Tags are visible before
+promotion. A Cast build tests the tagged checkout and installs each wheel
+outside the source tree. Publication requires both tested platforms,
+matching metadata, SHA-256 checksums and provenance. Cast releases leave
+GitHub Latest, Docker and Homebrew untouched. No job publishes to PyPI or crates.io.
 
-`ci-success` is an always-run aggregate gate that fails if any needed job
-failed/was cancelled (a legitimately *skipped* job counts as success).
-**Make `ci-success` the only required status check** in branch protection —
-this is what makes path-filtered skips safe (individually-required,
-path-filtered checks otherwise leave PRs stuck "waiting").
+The app job builds its own assets. Version and SHA container tags can
+already exist when another build fails. The moving image tags and GitHub
+Latest are updated only after all app builds succeed. Homebrew follows
+publication. These operations are sequential and can fail independently.
 
-Caching: `Swatinem/rust-cache` (saves only from `main`), `gradle/actions`.
+1. For a transient failure, inspect the tag, source SHA and draft. Rerun
+   the failed jobs in the original run so the release outputs and successful
+   artifacts still refer to the same commit.
+2. If a wheel or signed APK is missing, keep that draft private. Verify
+   the rebuilt artifact before retrying promotion. A partial upload can
+   be overwritten only while the release is a draft.
+3. If the image aliases already moved, confirm the image digest before
+   resuming. If only Homebrew failed, rerun just that job using the
+   published checksums. Never delete or retarget published tags.
+4. If the source needs fixing, land a new commit and cut a new version.
+   Keep the failed tag as the release history boundary. Check the pending
+   PR for the other product independently.
 
-## How releases work
+## Local consumer rehearsal
 
-Releasing is driven by [release-please](https://github.com/googleapis/release-please)
-and your Conventional Commits.
+Run in a fresh Python 3.11+ virtual environment. The build needs Rust,
+a C toolchain, CMake and OpenSSL. The test generates its own TLS material.
 
-1. Every push to `main` updates a **release PR** ("chore: release X.Y.Z") that
-   bumps versions + `CHANGELOG.md` from the commits since the last release.
-2. **Merging that PR** cuts a **draft** GitHub release + tag `vX.Y.Z`, which
-   triggers the build/publish jobs against the release commit.
-3. Artifacts build in parallel; `publish` attaches them and only then does the
-   **promote** step run (real releases only): tag the image `:latest` +
-   `:MAJOR.MINOR`, undraft the release + mark it latest. `homebrew` then updates
-   the tap. If any build fails, the release stays a hidden draft and neither
-   `:latest` nor the tap move — **no partial/inconsistent release is visible**.
-
-`force-tag-creation: true` in `release-please-config.json` matters here: GitHub
-creates tags for draft releases only at publish time ("lazy tags"), so without
-it release-please cannot see the just-cut release in the same run and opens a
-spurious duplicate release PR re-collecting the whole history
-([googleapis/release-please#1650](https://github.com/googleapis/release-please/issues/1650)).
-
-### Published artifacts
-
-- Linux binaries: `vibecast-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz`,
-  `vibecast-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz`
-- macOS binary (Apple Silicon): `vibecast-vX.Y.Z-aarch64-apple-darwin.tar.gz`
-- Android: `vibecast-vX.Y.Z.apk` (release-signed)
-- `vibecast-vX.Y.Z-SHA256SUMS.txt`
-- Container image: `ghcr.io/emilsvennesson/vibecast:{X.Y.Z, X.Y, sha-<sha>, latest}`
-  (multi-arch: `linux/amd64` + `linux/arm64`)
-- SLSA build-provenance attestations for binaries and the image.
-
-Artifacts are built once and reused: the container image copies the prebuilt
-Linux binaries (`docker/release.Dockerfile`) rather than recompiling.
-
-### Versioning
-
-One version drives everything, kept in sync by release-please:
-
-- `[workspace.package] version` in `Cargo.toml` — all crates inherit it via
-  `version.workspace = true`. release-please bumps it with a `toml` updater
-  (`jsonpath: $.workspace.package.version`).
-- `Cargo.lock` — the workspace-member entries are re-synced by
-  `cargo update --workspace` on the release PR branch (a step in the
-  `release-please` job). The `cargo-workspace` plugin can't be used because it
-  rejects `version.workspace = true`, so cargo itself is the source of truth.
-- Android `versionName` in `android/app/build.gradle.kts` — bumped by a
-  `generic` updater keyed on the `// x-release-please-version` annotation;
-  `versionCode` is derived from it (`MAJOR*10000 + MINOR*100 + PATCH`).
-
-Because all crates share one version, `release-type` is `simple` (not `rust`).
-Commit → bump mapping (Conventional Commits): `fix:` → patch, `feat:` → minor,
-`!`/`BREAKING CHANGE:` → major. While the version is `0.x`, everything shifts
-down one level (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`):
-breaking → minor, `feat:` → patch. Force a version with a `Release-As: X.Y.Z`
-commit footer. The initial release is pinned to `0.1.0` via `release-as` in the
-config; remove that key after `0.1.0` ships so subsequent versions compute from
-commits.
+```sh
+python -m pip install wheel==0.48.0
+python cast/tests/check.py
+python cast/python/build.py
+python -m pip install target/wheels/*.whl
+python -m pip install grpcio-tools==1.86.1
+bash cast/tests/run.sh
+```
 
 ## Required secrets & configuration
 
@@ -146,7 +137,7 @@ upgrades. Keep the `.jks` + passwords somewhere safe.
 | Lint | `cargo clippy --all-targets --all-features -- -D warnings` |
 | Tests | `cargo nextest run --all-features --profile ci` |
 | Doctests | `cargo test --doc --all-features` |
-| MSRV | `cargo +1.87 build --all-targets --all-features --locked` |
+| MSRV | `cargo +1.91 build --all-targets --all-features --locked` |
 | Supply chain | `cargo deny check` |
 | Android | `cd android && ./gradlew :app:assembleDebug lintDebug ktlintCheck detekt` |
 | Fix Kotlin style | `cd android && ./gradlew ktlintFormat` |
@@ -162,23 +153,3 @@ docker run --rm --network host \
   -v "$HOME/.vibecast:/data" \
   ghcr.io/emilsvennesson/vibecast:latest --data-dir /data
 ```
-
-## Retrying / tearing down a failed release
-
-A failed release never promotes: it stays a hidden **draft** and neither
-`:latest` nor the Homebrew tap move. To retry, delete the draft + tag and let
-release-please re-open the release PR — merging it rebuilds with the current
-workflow:
-
-```sh
-TAG=v0.1.0
-gh release delete "$TAG" --yes --cleanup-tag   # remove the draft release + tag
-# (optional) drop the version-tagged GHCR image that was pushed before the
-# failure; needs a token with delete:packages scope:
-gh api "/users/emilsvennesson/packages/container/vibecast/versions" \
-  --jq '.[] | select(.metadata.container.tags[]? | test("^'"${TAG#v}"'$|^sha-")) | .id'
-# gh api -X DELETE "/users/emilsvennesson/packages/container/vibecast/versions/<id>"
-```
-
-Then push (or re-run the `release-please` job) so it re-creates the release PR;
-merge it to rebuild.
