@@ -1,6 +1,7 @@
 //! Vibecast app, proxy and player adapter for the public Cast receiver.
 #![forbid(unsafe_code)]
 
+mod clock;
 mod coordinator;
 mod hub;
 

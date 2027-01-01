@@ -436,9 +436,8 @@ support and changes across periods.
   The Chrome and Kodi variants advance a 60-second HLS window by eight
   seconds during pause. They verify playback resumes inside the new window
   and seeks to zero clamp to its start. The Kodi test also observes a new
-  request for the earliest available segment. The bridge sends the Cast
-  presentation position and optional `windowStart` with SEEK. Kodi subtracts
-  the origin when seeking and adds it back to the resulting playback clock.
+  request for the earliest available segment. The receiver translates seeks
+  and reports between presentation seconds and the player's clock.
 
   Both players also exercise a 36-second local HLS EVENT playlist.
   They check that the default start is in the latter part of the stream
@@ -544,13 +543,18 @@ applies immediately. Otherwise the Cast duration is unknown until the
 presentation ends. For a finite duration the media element exposes a
 seekable range from zero to the duration. Physical seeks are still limited
 to retained fragments until the receiver can replenish missing ranges.
-Eviction triggers a load-scoped `window` message through the bridge
-with `windowStart` in presentation seconds. Players using absolute time
-can ignore it. The Kodi add-on keeps the old offset while buffered segments
-still use it, then chooses the closest match to the previous position from
-the last eight origins. It can also reconcile a clock change that preceded
-the notification by one report. This is a heuristic. A large local rewind during a
-pending clock change could look like a change of origin.
+
+Players use presentation seconds by default. A player with a playlist-relative
+clock sets `windowRelative: true` in state reports. It then uses raw seconds
+for `currentTime`, `bufferedUntil` and incoming seek positions. Explicit
+`liveSeekableRange` bounds are always presentation seconds. Upgrade the Kodi
+add-on together with the receiver for this change.
+
+The receiver reads the retained range on demand. When no player range is
+available, a decoder may still be playing earlier segments. The receiver
+compares the clock with the previous position before adopting a newer
+playlist origin. It allows one pending refresh. A local rewind during a
+refresh can be ambiguous, as can a decoder lagging by several playlists.
 
 `test mse-window` and `test mse-window-dash` generate 40 seconds at 24 Mb/s
 and force three evictions.

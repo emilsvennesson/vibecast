@@ -72,10 +72,6 @@ impl PlaybackController for HubPlaybackController {
             .await;
     }
 
-    async fn refresh_window(&self) {
-        self.send(AppPlaybackCommand::RefreshWindow).await;
-    }
-
     async fn update_metadata(&self, content_id: String, metadata: MediaMetadata) {
         self.send(AppPlaybackCommand::Metadata(content_id, metadata))
             .await;
@@ -202,7 +198,6 @@ fn receiver_error(failure: &MediaResolveError, request_id: i64) -> Option<Value>
 }
 
 enum AppPlaybackCommand {
-    RefreshWindow,
     Load(PlaybackMedia),
     Metadata(String, MediaMetadata),
     Information(Box<MediaInfo>, bool),
@@ -382,7 +377,6 @@ async fn run_app_session(
 }
 
 struct PlaybackRoutes {
-    buffer: Option<vibecast_sdk::MediaBuffer>,
     base: String,
     proxy: Arc<SessionProxy>,
 }
@@ -437,6 +431,7 @@ struct Session {
     preload_id: u64,
     preload: Option<Preload>,
     routes: Option<PlaybackRoutes>,
+    clock: crate::clock::PlayerClock,
     active_route: Option<Box<PlayerPreload>>,
     play_watched_break: bool,
     stitched: Option<stitched::Stitched>,
@@ -450,50 +445,8 @@ struct Session {
 }
 
 impl Session {
-    async fn notify_window(&self, player: &dyn Player, id: &str, window_start: f64) {
-        player
-            .send(PlayerCommand::Window {
-                session_id: id.into(),
-                load_id: self.coordinator.generation,
-                window_start,
-            })
-            .await;
-    }
-
-    async fn refresh_window(&mut self, player: &dyn Player, id: &str) {
-        let Some(routes) = &mut self.routes else {
-            return;
-        };
-        let Some(buffer) = routes.proxy.resource_buffer() else {
-            return;
-        };
-        let previous = routes.buffer.replace(buffer);
-        if buffer.start > previous.map_or(0.0, |b| b.start) {
-            self.notify_window(player, id, buffer.start).await;
-        }
-    }
-
-    async fn update_live_window(
-        &mut self,
-        player: &dyn Player,
-        id: &str,
-        reported: Option<cast_messages::LiveSeekableRange>,
-    ) {
-        let c = &mut self.coordinator;
-        let previous_start = c.live_seekable_range.map_or(0.0, |r| r.start);
-        let reported = reported.filter(|r| r.start >= 0.0 && r.start <= r.end && r.end.is_finite());
-        c.live_seekable_range = reported.or_else(|| {
-            if c.current_media.as_ref()?.stream_type != vibecast_sdk::StreamType::Live {
-                return None;
-            }
-            self.routes.as_ref()?.proxy.hls_range()
-        });
-        if let Some(window) = c
-            .live_seekable_range
-            .filter(|r| reported.is_none() && r.is_moving_window && r.start > previous_start)
-        {
-            self.notify_window(player, id, window.start).await;
-        }
+    fn buffer(&self) -> Option<vibecast_sdk::MediaBuffer> {
+        self.routes.as_ref()?.proxy.resource_buffer()
     }
 
     fn discard_preload(&mut self) {
@@ -853,6 +806,7 @@ impl Handler for DeviceHub {
             preload_id: 0,
             preload: None,
             routes: None,
+            clock: Default::default(),
             active_route: None,
             play_watched_break: false,
             stitched: None,
@@ -991,10 +945,6 @@ impl DeviceHub {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
-        // Appends can change the range between reports, particularly while paused.
-        if matches!(data["type"].as_str(), Some("SEEK" | "GET_STATUS" | "PLAY")) {
-            session.refresh_window(self.player.as_ref(), id).await;
-        }
         let envelope =
             matches!(data["type"].as_str(), Some("LOAD" | "QUEUE_LOAD")).then(|| data.clone());
         let Some(cmd) = session
@@ -1125,13 +1075,17 @@ impl DeviceHub {
         position: f64,
         resume: Option<bool>,
     ) {
-        let buffer = self
-            .sessions
-            .get(session_id)
-            .and_then(|s| s.routes.as_ref()?.buffer);
+        let Some(session) = self.sessions.get_mut(session_id) else {
+            return;
+        };
+        let buffer = session.buffer();
         // Until an app replenishes an evicted range, only retained fragments
         // can satisfy a local seek. Keep this constraint out of Cast live status.
         let position = buffer.map_or(position, |b| position.clamp(b.start, b.end));
+        let start = buffer
+            .map(|b| b.start)
+            .or_else(|| session.coordinator.live_seekable_range.map(|r| r.start));
+        let player_position = session.clock.seek(position, start);
         self.transition(session_id, request_id, |coordinator| {
             coordinator.buffered_until = None;
             coordinator.current_time = position;
@@ -1147,15 +1101,8 @@ impl DeviceHub {
         .await;
         self.player
             .send(PlayerCommand::Seek {
-                window_start: self
-                    .sessions
-                    .get(session_id)
-                    .and_then(|s| s.coordinator.live_seekable_range)
-                    .filter(|window| window.is_moving_window)
-                    .map(|window| window.start)
-                    .or_else(|| buffer.map(|b| b.start)),
                 session_id: session_id.to_string(),
-                position,
+                position: player_position,
             })
             .await;
         if let Some(play) = resume {
@@ -1330,11 +1277,6 @@ impl DeviceHub {
         };
 
         match command {
-            AppPlaybackCommand::RefreshWindow => {
-                session
-                    .refresh_window(self.player.as_ref(), &session_id)
-                    .await;
-            }
             AppPlaybackCommand::Load(media) if media.streams.is_empty() => {
                 tracing::warn!(%session_id, "app tried to load media without streams");
             }
@@ -1546,7 +1488,9 @@ impl DeviceHub {
                 self.attach_proxies(session_id, session_id, load_id, media)
             };
         payload.gapless = gapless;
-        self.sessions.get_mut(session_id).unwrap().routes = routes;
+        let session = self.sessions.get_mut(session_id).unwrap();
+        session.routes = routes;
+        session.clock = Default::default();
         payload.preload_id = preload_id;
         payload.load_id = Some(load_id);
 
@@ -1722,7 +1666,6 @@ impl DeviceHub {
         );
         let mut payload = to_payload(&media);
         let routes = manifest_base.map(|base| PlaybackRoutes {
-            buffer: None,
             base,
             proxy: proxy.clone(),
         });
@@ -1839,6 +1782,7 @@ impl DeviceHub {
             PlayerReport::State {
                 player_state,
                 current_time,
+                window_relative,
                 duration,
                 idle_reason,
                 live_seekable_range,
@@ -1846,6 +1790,32 @@ impl DeviceHub {
                 playback_rate_range,
                 ..
             } => {
+                // An expanding playlist can look live to the decoder even for VOD.
+                let buffer = session.buffer();
+                let reported = live_seekable_range
+                    .filter(|r| r.start >= 0.0 && r.start <= r.end && r.end.is_finite());
+                let c = &mut session.coordinator;
+                c.live_seekable_range = if buffer.is_some() {
+                    None
+                } else {
+                    reported.or_else(|| {
+                        if c.current_media.as_ref()?.stream_type != vibecast_sdk::StreamType::Live {
+                            return None;
+                        }
+                        session.routes.as_ref()?.proxy.hls_range()
+                    })
+                };
+                let start = buffer
+                    .map(|b| b.start)
+                    .or_else(|| c.live_seekable_range.map(|r| r.start));
+                let offset = session.clock.offset(
+                    window_relative,
+                    current_time,
+                    c.current_time,
+                    start,
+                    reported.map(|r| r.start),
+                );
+                let current_time = current_time + offset;
                 let finished =
                     player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Finished);
                 if (player_state == PlayerState::Playing || finished)
@@ -1863,22 +1833,12 @@ impl DeviceHub {
                     self.resolve_break(&session_id, 0).await;
                     return;
                 }
-                session.coordinator.buffered_until =
-                    buffered_until.filter(|t| t.is_finite() && *t >= current_time);
-                session
-                    .refresh_window(self.player.as_ref(), &session_id)
-                    .await;
-                // A player may see a growing HLS/MPD as live and report the
-                // current playlist length. Neither fact describes the VOD.
-                let generated = session.routes.as_ref().is_some_and(|r| r.buffer.is_some());
-                if !generated {
-                    session
-                        .update_live_window(self.player.as_ref(), &session_id, live_seekable_range)
-                        .await;
-                }
+                session.coordinator.buffered_until = buffered_until
+                    .map(|t| t + offset)
+                    .filter(|t| t.is_finite() && *t >= current_time);
                 let coordinator = &mut session.coordinator;
-                let duration =
-                    duration.filter(|_| !generated && coordinator.live_seekable_range.is_none());
+                let duration = duration
+                    .filter(|_| buffer.is_none() && coordinator.live_seekable_range.is_none());
                 if let Some([min, max]) = playback_rate_range {
                     coordinator.playback_rate_range =
                         (min > 0 && min <= 100 && max >= 100).then_some([min, max]);

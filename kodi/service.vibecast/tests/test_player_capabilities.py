@@ -231,65 +231,28 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual(len(player._active_media["streams"]), 1)
         player._player.play.assert_not_called()
 
-    def test_window_clock_changes_only_when_decoder_advances_to_new_playlist(self):
-        player = VibecastService.__new__(VibecastService)
-        player._state_lock = threading.RLock()
-        player._config = Mock(debug_logging=False)
-        player._active_session_id = "session"
-        player._active_media = {"loadId": 2}
-        player._av_started = True
-        player._window_start = 0
-        player._last_known_time = 10
-        player._player = Mock()
-        player._player.getTotalTime.return_value = 16
-
-        def update(load_id, start):
-            player._handle_command({"type": "window", "sessionId": "session",
-                                    "loadId": load_id, "windowStart": start})
-
-        def clock(raw):
-            player._player.getTime.return_value = raw
-            return player._player_metrics("PLAYING")[0]
-
-        update(2, 8)
-        self.assertEqual(clock(11), 11)
-        self.assertEqual(clock(15), 15)
-        self.assertEqual(clock(8), 16)
-        update(1, 16)
-        self.assertEqual(clock(6), 14)
-        update(2, 16)
-        self.assertEqual(clock(14), 22)
-        # Two playlist refreshes can arrive before the first clock change.
-        update(2, 24)
-        self.assertEqual(clock(7), 23)
-        self.assertEqual(clock(8), 24)
-        self.assertEqual(clock(1), 25)
-        # A decoder refresh can also precede the bridge message by a report.
-        self.assertEqual(clock(10), 34)
-        self.assertEqual(clock(3), 27)
-        update(2, 32)
-        self.assertEqual(clock(4), 36)
-        player._player.seekTime.assert_not_called()
-
-    def test_window_relative_seek_reports_presentation_time(self):
+    def test_window_relative_seek_and_state_use_raw_player_seconds(self):
         player = VibecastService.__new__(VibecastService)
         player._state_lock = threading.RLock()
         player._active_session_id = "session"
         player._active_media = {"streamType": "LIVE"}
         player._av_started = True
-        player._window_start = 0
         player._player = Mock()
+        player._last_known_duration = 60
         player._player.getTime.return_value = 3.5
         player._player.getTotalTime.return_value = 60
         player._send_payload = Mock()
-        player._handle_seek({"sessionId": "session", "position": 11, "windowStart": 8})
+        player._handle_seek({"sessionId": "session", "position": 3})
+        self.assertEqual(player._send_payload.call_args.args[0]["currentTime"], 3)
         with patch("service.time.monotonic", return_value=float("inf")):
             player._process_deferred_seek()
         player._player.seekTime.assert_called_once_with(3)
         for _ in range(2):
             player._report_state("session", "PAUSED", force=False)
         self.assertEqual(player._send_payload.call_count, 3)
-        self.assertEqual(player._send_payload.call_args.args[0]["currentTime"], 11.5)
+        state = player._send_payload.call_args.args[0]
+        self.assertTrue(state["windowRelative"])
+        self.assertEqual(state["currentTime"], 3.5)
 
     def test_resume_during_seek_debounce_preserves_the_pending_position(self):
         player = VibecastService.__new__(VibecastService)

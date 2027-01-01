@@ -15,7 +15,7 @@ from sender import IDS, launch, send, wait_for
 
 def generate(stack, origin, rolling):
     origin.rolling = rolling
-    origin.window_start = 0
+    origin.player_seek = None
     # Constant bitrate exercises real decoder input and crosses 64 MiB after 22 s.
     rate = ["-b:v", "24M", "-maxrate", "24M", "-bufsize", "24M",
             "-x264-params", "nal-hrd=cbr"] if rolling else []
@@ -115,20 +115,28 @@ def exercise(cast, origin, player):
         previous = 0
         for index, position in enumerate((10, 18, 26)):
             if not player:
+                origin.player_seek = None
                 mc.seek(position)
+                wait_for("player seek", lambda: origin.player_seek is not None)
+                expected = position - previous if origin.mse_dash else position
+                assert abs(origin.player_seek - expected) < 0.1, (origin.player_seek, expected)
+                wait_for("decoder sample", lambda: abs(mc.status.current_time - position - 0.25) < 0.1)
             wait_for(f"presentation time {position}", lambda: mc.status.current_time >= position, 18)
             first = 11 + index * 4
             start = feed(first, first + 2, index == 2)
             assert previous < start < mc.status.current_time, (previous, start, mc.status.current_time)
-            if not player:
-                wait_for("window update before next player report",
-                         lambda: abs(origin.window_start - start) < 0.1, 2)
             check_timeline(40)
             if index < 2:
                 feed(first + 2, first + 4)
             previous = start
         if not player:
             inspect_window(origin)
+            origin.player_seek = None
+            mc.seek(30)
+            wait_for("final player seek", lambda: origin.player_seek is not None)
+            expected = 30 - previous if origin.mse_dash else 30
+            assert abs(origin.player_seek - expected) < 0.1, (origin.player_seek, expected)
+            wait_for("presentation clock", lambda: abs(mc.status.current_time - 30.25) < 0.1)
             mc.stop()
             print("PASS rolling MSE, stable URLs, evicted segments and retained playback")
             return

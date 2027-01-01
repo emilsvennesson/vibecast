@@ -398,14 +398,12 @@ class VibecastService:
         self._expected_stop_load: int | None = None
 
         self._last_state_key: tuple[Any, ...] | None = None
-        self._window_start = 0.0
         self._last_known_time = 0.0
         self._last_known_duration: float | None = None
         self._next_state_report_at = 0.0
 
         self._deferred_seek_session_id: str | None = None
         self._deferred_seek_position: float | None = None
-        self._deferred_window_start = 0.0
         self._deferred_seek_apply_at: float | None = None
         self._deferred_seek_report_at: float | None = None
 
@@ -633,21 +631,6 @@ class VibecastService:
             return
         if command_type == "load":
             self._handle_load(payload)
-            return
-        if command_type == "window":
-            with self._state_lock:
-                media = self._active_media
-                if (media is not None and payload.get("sessionId") == self._active_session_id
-                        and payload.get("loadId") == media.get("loadId")):
-                    start = _coerce_float(payload.get("windowStart"), default=0.0)
-                    # The decoder can refresh before its next state report
-                    # triggers a window notification. Reconcile that sample too.
-                    drop = media.pop("clockDrop", 0.0)
-                    shift = start - self._window_start
-                    if shift > 0 and abs(drop - shift) < drop:
-                        self._window_start = start
-                        self._last_known_time += shift
-                    media["windowOrigins"] = (*media.get("windowOrigins", ())[-7:], start)
             return
         if command_type == "metadata":
             self._handle_metadata(payload)
@@ -923,7 +906,6 @@ class VibecastService:
 
             self._active_session_id = session_id
             self._active_media = media
-            self._window_start = 0.0
             self._av_started = False
             self._metadata_pending = False
             self._stream_queue = stream_queue
@@ -1036,13 +1018,7 @@ class VibecastService:
             self._last_known_time = position
             self._state_hint = PLAYER_STATE_BUFFERING
             self._deferred_seek_session_id = session_id
-            if self._active_media:
-                self._active_media.pop("clockDrop", None)
-            # InputStream Adaptive seeks from the start of the current window.
-            self._deferred_window_start = max(
-                0.0, _coerce_float(payload.get("windowStart"), default=0.0) or 0.0
-            )
-            self._deferred_seek_position = max(0.0, position - self._deferred_window_start)
+            self._deferred_seek_position = position
             self._deferred_seek_apply_at = now + SEEK_COMMAND_DEBOUNCE_SECONDS
             self._deferred_seek_report_at = now + SEEK_SETTLE_REPORT_SECONDS
 
@@ -1375,6 +1351,7 @@ class VibecastService:
             "sessionId": session_id,
             "playerState": player_state,
             "currentTime": current_time,
+            "windowRelative": True,
         }
         if (self._active_media or {}).get("tempoSupported"):
             payload["playbackRateRange"] = [80, 150]
@@ -1387,7 +1364,8 @@ class VibecastService:
 
     def _player_metrics(self, player_state: str) -> tuple[float, float | None]:
         # Kodi may still expose the previous file while its replacement opens.
-        if player_state == PLAYER_STATE_IDLE or not self._av_started:
+        if (player_state == PLAYER_STATE_IDLE or not self._av_started
+                or self._deferred_seek_position is not None):
             return self._last_known_time, self._last_known_duration
 
         if not self._player.isPlaying():
@@ -1395,17 +1373,7 @@ class VibecastService:
 
         current_time = self._safe_player_time()
         if current_time is not None:
-            # InputStream may keep the previous clock for already buffered
-            # segments. Switch origins only when the new one preserves continuity.
-            origins = (self._active_media or {}).get("windowOrigins", ())
-            expected_origin = self._last_known_time - current_time
-            for origin in origins:
-                if (origin > self._window_start and
-                        abs(expected_origin - origin) < abs(expected_origin - self._window_start)):
-                    self._window_start = origin
-            if self._active_media:
-                self._active_media["clockDrop"] = max(0.0, expected_origin - self._window_start)
-            self._last_known_time = current_time + self._window_start
+            self._last_known_time = current_time
 
         duration = self._safe_player_duration()
         if duration is not None and duration > 0:
@@ -1516,7 +1484,6 @@ class VibecastService:
             return
 
         if self._player.isPlaying():
-            self._window_start = self._deferred_window_start
             self._player.seekTime(position)
 
         with self._state_lock:

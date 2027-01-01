@@ -476,7 +476,7 @@
       metadata:{title:el.title || el.getAttribute("title")}};
     loading = true;
     enqueue({type:"load",presentation:id,data:{data:{media,currentTime:el.currentTime,autoplay:true}}});
-  }, () => enqueue({type:"window"}), (el,duration) => {
+  }, (el,duration) => {
     if (el === activeElement && media && media.duration !== duration) {
       player.setMediaInformation({...media,duration});
     }

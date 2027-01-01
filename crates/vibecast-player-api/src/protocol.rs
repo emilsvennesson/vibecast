@@ -205,21 +205,12 @@ pub enum PlayerCommand {
         /// Owning session id.
         session_id: String,
     },
-    /// Updated origin for a player that reports time relative to its playlist.
-    Window {
-        session_id: String,
-        load_id: i64,
-        window_start: f64,
-    },
     /// Seek to a position (seconds).
     Seek {
         /// Owning session id.
         session_id: String,
-        /// Target position on the presentation timeline in seconds.
+        /// Target seconds in the same clock as the player's state reports.
         position: f64,
-        /// Origin for players that seek relative to the sliding window.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        window_start: Option<f64>,
     },
     /// Stop playback and tear down.
     Stop {
@@ -249,7 +240,6 @@ impl PlayerCommand {
             | PlayerCommand::Tracks { session_id, .. }
             | PlayerCommand::Play { session_id }
             | PlayerCommand::Pause { session_id }
-            | PlayerCommand::Window { session_id, .. }
             | PlayerCommand::Seek { session_id, .. }
             | PlayerCommand::Stop { session_id }
             | PlayerCommand::Volume { session_id, .. } => session_id,
@@ -276,6 +266,10 @@ pub enum PlayerReport {
         /// Current position in seconds.
         #[serde(default)]
         current_time: f64,
+        /// Use seconds from the playlist start for currentTime, bufferedUntil
+        /// and seek commands. Live seekable bounds remain presentation times.
+        #[serde(default)]
+        window_relative: bool,
         /// Total duration in seconds, if known.
         #[serde(default)]
         duration: Option<f64>,
@@ -419,6 +413,10 @@ pub enum ClientMessage {
         player_state: PlayerState,
         #[serde(default)]
         current_time: f64,
+        /// Use seconds from the playlist start for currentTime, bufferedUntil
+        /// and seek commands. Live seekable bounds remain presentation times.
+        #[serde(default)]
+        window_relative: bool,
         #[serde(default)]
         duration: Option<f64>,
         #[serde(default)]
@@ -463,6 +461,7 @@ impl ClientMessage {
                 load_id,
                 player_state,
                 current_time,
+                window_relative,
                 duration,
                 idle_reason,
                 live_seekable_range,
@@ -473,6 +472,7 @@ impl ClientMessage {
                 load_id,
                 player_state,
                 current_time,
+                window_relative,
                 duration,
                 idle_reason,
                 live_seekable_range,

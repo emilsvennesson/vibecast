@@ -391,10 +391,6 @@ def respond(ws, origin):
                     "type": "state", "sessionId": cmd["sessionId"], "loadId": media["loadId"],
                     "playerState": state, "currentTime": 0, "duration": 60,
                 }))
-        elif action == "window" and origin.page == "/mse":
-            assert cmd["loadId"] == media["loadId"]
-            origin.window_start = cmd["windowStart"]
-            continue
         elif action == "tracks":
             for track in cmd.get("addedTracks", []):
                 assert not track["trackContentId"].startswith(root)
@@ -415,6 +411,10 @@ def respond(ws, origin):
             continue
         elif action == "seek":
             position = cmd["position"]
+            if origin.page == "/mse":
+                origin.player_seek = position
+                # Distinguish the decoder report from the optimistic SEEK reply.
+                position += 0.25
             if window and position == 150:
                 window["isLiveDone"] = True
             if not window and position >= 60:
@@ -433,6 +433,7 @@ def respond(ws, origin):
                     "loadId": media["loadId"],
                     "playerState": state,
                     "currentTime": position,
+                    "windowRelative": origin.page == "/mse" and origin.mse_dash,
                     **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
                     **({"idleReason": "FINISHED"} if state == "IDLE" and position >= 60 else {}),
                 }
