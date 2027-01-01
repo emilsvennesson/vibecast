@@ -158,6 +158,9 @@ class Origin(BaseHTTPRequestHandler):
                     "contentType": self.server.mime,
                 }
             ).encode()
+        elif getattr(self.server, "switch", False) and re.fullmatch(r"/resolution/\d+/\d+", self.path):
+            self.server.resolutions.append(tuple(map(int, self.path.split("/")[2:])))
+            body = b"{}"
         elif self.path in ("/subtitle-on", "/subtitle-off"):
             self.server.visibility.append(self.path)
             body = b"{}"
@@ -1685,7 +1688,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
-    if name in ("mse","mse-mux","mse-window","mse-seek"):
+    if name in ("mse", "mse-switch", "mse-mux", "mse-window", "mse-seek"):
         import mse
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1854,7 +1857,7 @@ def kodi_player(stack, bundle, bridge, origin):
         addons / "service.vibecast",
         ignore=shutil.ignore_patterns("__pycache__", "tests"),
     )
-    if origin and origin.page == "/tracks":
+    if origin and (origin.page == "/tracks" or getattr(origin, "switch", False)):
         import track_probe
         track_probe.kodi(addons, origin)
     manifest = resources / "system/addon-manifest.xml"
@@ -1920,10 +1923,11 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name in ("mse","mse-mux","mse-window","mse-seek"):
+        if name in ("mse", "mse-switch", "mse-mux", "mse-window", "mse-seek"):
             import mse
             origin.page = "/mse"
-            mse.generate(stack, origin, name in ("mse-window","mse-seek"), name == "mse-mux")
+            mse.generate(stack, origin, name in ("mse-window", "mse-seek"),
+                         name == "mse-mux", name == "mse-switch")
         elif name == "live" and (chrome or kodi):
             origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"

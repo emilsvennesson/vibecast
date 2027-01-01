@@ -13,7 +13,8 @@ from fixture import expect_error, media_request
 from sender import IDS, launch, send, wait_for
 
 
-def generate(stack, origin, rolling, muxed):
+def generate(stack, origin, rolling, muxed, switch):
+    origin.switch = switch
     origin.muxed = muxed
     origin.rolling = rolling
     origin.player_seek = None
@@ -52,8 +53,10 @@ def generate(stack, origin, rolling, muxed):
         # A second encoding with a different bitrate but the same AAC decoder config.
         high = root / "high"
         high.mkdir()
+        if switch:
+            command = [arg.replace("320x180", "640x360") for arg in command]
         subprocess.run([*command, "-b:a", "160k", *output[:-1], str(high / "media.mpd")], check=True)
-        for path in high.glob("*stream1*.m4s"):
+        for path in high.glob("*.m4s"):
             origin.fragments["high-" + path.name] = path.read_bytes()
 
 
@@ -126,7 +129,7 @@ def exercise(cast, origin, player, recover):
             request["refresh"] = True
             for i, track in enumerate(request["tracks"]):
                 track.insert(0, tracks[i][0])
-                if i == 1:
+                if i == 1 or origin.switch:
                     request["tracks"][i] = ["high-" + name for name in track]
         request["replace"] = not origin.rolling and start == 0
         request["clipEnd"] = clip_end
@@ -146,6 +149,10 @@ def exercise(cast, origin, player, recover):
     feed(0, 4)
     mc = cast.media_controller
     wait_for("initial playback", lambda: mc.status.player_state == "PLAYING", 18)
+    if origin.switch and hasattr(origin, "playback_info"):
+        initial = origin.playback_info()
+        assert (initial["width"], initial["height"]) == (320, 180), initial
+
     def check_timeline(duration):
         current = media_request(cast, "GET_STATUS")["status"][0]
         assert "liveSeekableRange" not in current, current.get("liveSeekableRange")
@@ -281,11 +288,18 @@ def exercise(cast, origin, player, recover):
             wait_for("playback across appended fragments", lambda: mc.status.current_time > 9, 20)
         if hasattr(origin, "playback_info"):
             decoded = origin.playback_info()
+            if origin.switch:
+                assert (decoded["width"], decoded["height"]) == (640, 360), decoded
             assert decoded["frames"] >= (850 if origin.rolling else 200) and decoded["audio"] > 0, decoded
         wait_for("natural end", lambda: mc.status.player_state == "IDLE"
                  and mc.status.idle_reason == "FINISHED", 15)
+        if origin.switch and hasattr(origin, "resolutions"):
+            assert origin.resolutions == [(320, 180), (640, 360)], origin.resolutions
         if origin.rolling:
             assert time.monotonic() - started >= 42
+    elif origin.switch:
+        inspect_switch(origin)
+        mc.stop()
     else:
         complete = inspect_mpd(origin, 12, True)
         if not origin.muxed:
@@ -335,6 +349,54 @@ def exercise(cast, origin, player, recover):
         mc.stop()
     print("PASS", "multiplexed" if origin.muxed else "separate",
           "fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
+
+
+def inspect_switch(origin):
+    with urlopen(origin.mpd_url, timeout=5) as response:
+        root = ElementTree.fromstring(response.read())
+    assert root.attrib["type"] == "static"
+    periods = root.findall("{*}Period")
+    assert len(periods) == 2
+    configs = []
+    audio = []
+    for i, period in enumerate(periods):
+        start = i * 6
+        assert float(period.attrib["start"][2:-1]) == start
+        assert float(period.attrib["duration"][2:-1]) == 6
+        reps = {r.attrib["id"]: r for r in period.findall(".//{*}Representation")}
+        assert set(reps) == {"audio", "video"}
+        for kind, rep in reps.items():
+            template = rep.find("{*}SegmentTemplate")
+            scale = int(template.attrib["timescale"])
+            assert int(template.attrib["presentationTimeOffset"]) == start * scale
+            segments = template.findall("{*}SegmentTimeline/{*}S")
+            assert int(segments[0].attrib["t"]) <= start * scale
+            assert int(segments[-1].attrib["t"]) + int(segments[-1].attrib["d"]) >= (start + 6) * scale
+            urls = [template.attrib["initialization"], *(template.attrib["media"].replace("$Time$", s.attrib["t"]) for s in segments)]
+            data = bytearray()
+            for name in urls:
+                with urlopen(urljoin(origin.mpd_url, name), timeout=5) as response:
+                    data.extend(response.read())
+            if kind == "audio":
+                packets = json.loads(subprocess.check_output([
+                    "ffprobe", "-v", "error", "-show_packets", "-show_entries",
+                    "packet=pts,duration", "-of", "json", "pipe:0",
+                ], input=data, timeout=20))["packets"]
+                audio.append([p["pts"] for p in packets])
+                continue
+            configs.append(urls[0])
+            frames = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_frames", "-show_entries",
+                "frame=width,height,pts_time", "-of", "json", "pipe:0",
+            ], input=data, timeout=20))["frames"]
+            assert len(frames) == 144
+            for n, frame in enumerate(frames):
+                assert (frame["width"], frame["height"]) == (320*(i+1), 180*(i+1))
+                assert abs(float(frame["pts_time"]) - start - n/24) < 1e-6
+    assert configs[0] != configs[1]
+    # Only the one AAC frame straddling six seconds occurs in both periods.
+    assert audio[0][-1] == audio[1][0] == 281 * 1024, (audio[0][-3:], audio[1][:3])
+    assert audio[0][:-1] + audio[1] == list(range(-1024, 12 * 48000, 1024))
 
 
 def count_frames(origin, mpd, starts=None):

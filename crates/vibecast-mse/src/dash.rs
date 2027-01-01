@@ -1,4 +1,4 @@
-//! One period, one representation per SourceBuffer. Address fragments by
+//! One period per decoder configuration. Address fragments by
 //! presentation time so removing a middle segment cannot redirect old URLs.
 use super::{Bytes, State, Track};
 use quick_xml::Writer;
@@ -56,30 +56,76 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
             .with_attribute(("type", "dynamic"))
             .with_attribute(("minimumUpdatePeriod", "PT1S"));
     }
-    mpd.write_inner_content(|w| {
-        let mut period = w
-            .create_element("Period")
-            .with_attributes([("id", "0"), ("start", "PT0S")]);
-        if state.ended {
-            period = period.with_attribute(("duration", duration.as_str()));
-        }
-        period.write_inner_content(|w| {
-            for (kind, track) in &state.tracks {
-                write_track(w, kind, track)?;
+    // Build periods from retained media, not from initialization arrival.
+    // Replacing, removing or reappending fragments can change the boundaries.
+    let mut starts = vec![0.];
+    if let Some(video) = state.tracks.get("video") {
+        let scale = f64::from(video.init.as_ref()?.scale);
+        for pair in video.segments.windows(2) {
+            if pair[0].0.init_id != pair[1].0.init_id {
+                starts.push(pair[1].0.start as f64 / scale);
             }
-            Ok(())
-        })?;
+        }
+    }
+    mpd.write_inner_content(|w| {
+        for (index, &start) in starts.iter().enumerate() {
+            let stop = starts.get(index + 1).copied();
+            let start_text = format!("PT{start}S");
+            let mut period = w
+                .create_element("Period")
+                .with_attribute(("id", start.to_string().as_str()))
+                .with_attribute(("start", start_text.as_str()));
+            if state.ended || stop.is_some() {
+                let length = stop.unwrap_or(end) - start;
+                period = period.with_attribute(("duration", format!("PT{length:.9}S").as_str()));
+            }
+            period.write_inner_content(|w| {
+                for (kind, track) in &state.tracks {
+                    write_track(w, kind, track, start, stop)?;
+                }
+                Ok(())
+            })?;
+        }
         Ok(())
     })
     .ok()?;
     Some(xml.into_inner().into())
 }
 
-fn write_track(xml: &mut Writer<Vec<u8>>, kind: &str, track: &Track) -> std::io::Result<()> {
-    // manifest() already verified every track has a nonempty range.
-    let init = track.init.as_ref().unwrap();
-    let scale = init.scale.to_string();
-    let (f, data) = &track.segments[0];
+fn write_track(
+    xml: &mut Writer<Vec<u8>>,
+    kind: &str,
+    track: &Track,
+    start: f64,
+    stop: Option<f64>,
+) -> std::io::Result<()> {
+    // A segment crossing a period boundary belongs to both periods.
+    // presentationTimeOffset keeps both copies on the same media clock.
+    let scale = track.init.as_ref().unwrap().scale;
+    let ticks = |seconds: f64| (seconds * f64::from(scale)).round() as u64;
+    let offset = ticks(start);
+    let first = track.segments.partition_point(|(f, _)| f.end <= offset);
+    let last = stop.map_or(track.segments.len(), |t| {
+        track.segments.partition_point(|(f, _)| f.start < ticks(t))
+    });
+    let limit = stop.map_or(u64::MAX, ticks);
+    let slice_audio = kind == "audio" && (offset > 0 || stop.is_some());
+    let media = if slice_audio {
+        format!("audio-$Time$-{offset}-{limit}.m4s")
+    } else {
+        format!("{kind}-$Time$.m4s")
+    };
+    let segments = &track.segments[first..last];
+    let Some((f, data)) = segments.first() else {
+        return Ok(());
+    };
+    let init = track.config(f.init_id).unwrap();
+    let initialization = if init.id == 0 {
+        format!("{kind}.mp4")
+    } else {
+        format!("{kind}-init{}.mp4", init.id)
+    };
+    let scale = scale.to_string();
     let bandwidth =
         (8.0 * data.len() as f64 * f64::from(init.scale) / (f.end - f.start) as f64).ceil() as u64;
     xml.create_element("AdaptationSet")
@@ -99,22 +145,17 @@ fn write_track(xml: &mut Writer<Vec<u8>>, kind: &str, track: &Track) -> std::io:
             rep.write_inner_content(|w| {
                 w.create_element("SegmentTemplate")
                     .with_attribute(("timescale", scale.as_str()))
-                    .with_attribute(("startNumber", track.sequence.to_string().as_str()))
-                    .with_attribute(("initialization", format!("{kind}.mp4").as_str()))
-                    .with_attribute(("media", format!("{kind}-$Time$.m4s").as_str()))
+                    .with_attribute((
+                        "startNumber",
+                        (track.sequence + first as u64).to_string().as_str(),
+                    ))
+                    .with_attribute(("presentationTimeOffset", offset.to_string().as_str()))
+                    .with_attribute(("initialization", initialization.as_str()))
+                    .with_attribute(("media", media.as_str()))
                     .write_inner_content(|w| {
                         w.create_element("SegmentTimeline")
                             .write_inner_content(|w| {
-                                for (f, _) in &track.segments {
-                                    w.create_element("S")
-                                        .with_attribute(("t", f.start.to_string().as_str()))
-                                        .with_attribute((
-                                            "d",
-                                            (f.end - f.start).to_string().as_str(),
-                                        ))
-                                        .write_empty()?;
-                                }
-                                Ok(())
+                                write_timeline(w, track, first..last, offset, limit, slice_audio)
                             })?;
                         Ok(())
                     })?;
@@ -122,5 +163,46 @@ fn write_track(xml: &mut Writer<Vec<u8>>, kind: &str, track: &Track) -> std::io:
             })?;
             Ok(())
         })?;
+    Ok(())
+}
+
+fn write_timeline(
+    w: &mut Writer<Vec<u8>>,
+    track: &Track,
+    range: std::ops::Range<usize>,
+    offset: u64,
+    limit: u64,
+    slice_audio: bool,
+) -> std::io::Result<()> {
+    let mut segment = |start: u64, end: u64| {
+        w.create_element("S")
+            .with_attribute(("t", start.to_string().as_str()))
+            .with_attribute(("d", (end - start).to_string().as_str()))
+            .write_empty()
+            .map(|_| ())
+    };
+    for index in range {
+        let f = &track.segments[index].0;
+        if !slice_audio || (f.start >= offset && f.end <= limit) {
+            segment(f.start, f.end)?;
+            continue;
+        }
+        let part = track
+            .audio_slice(index, offset, limit)
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        // A frame spanning the boundary can be buffered already. Give it
+        // a separate URL so the remaining audio is independently addressable.
+        let mut start = part.first.timestamp;
+        if start < offset {
+            let end = start
+                .saturating_add(u64::from(part.first.duration))
+                .min(part.end);
+            segment(start, end)?;
+            start = end;
+        }
+        if start < part.end {
+            segment(start, part.end)?;
+        }
+    }
     Ok(())
 }

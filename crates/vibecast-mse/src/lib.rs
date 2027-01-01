@@ -40,6 +40,7 @@ struct Track {
     pending: BytesMut,
     scanned: usize,
     init: Option<Init>,
+    previous: BTreeMap<u64, Init>,
     fragment: Option<Fragment>,
     need_sync: bool,
     segments: Vec<(Fragment, Bytes)>,
@@ -49,6 +50,7 @@ struct Track {
 
 #[derive(Clone)]
 struct Init {
+    id: u64,
     duration: f64,
     bytes: Bytes,
     defaults: Trex,
@@ -62,6 +64,7 @@ struct Init {
 
 #[derive(Clone)]
 struct Fragment {
+    init_id: u64,
     decode: u64,
     first_pts: u64,
     last_decode: (u64, u32),
@@ -148,6 +151,7 @@ impl Init {
             _ => return None,
         }
         Some(Self {
+            id: 0,
             description,
             media_time,
             delay,
@@ -160,14 +164,15 @@ impl Init {
         })
     }
 
-    // A single DASH representation keeps its published initialization
-    // bytes. Every subsequent fragment must still decode against them.
-    fn compatible(&self, next: &Self) -> bool {
-        self.description == next.description
-            && self.scale == next.scale
+    // A track keeps one clock across periods. A new AVC sample entry
+    // needs a separate initialization file, even for the same codec string.
+    fn accepts(&self, next: &Self) -> bool {
+        self.scale == next.scale
             && self.defaults == next.defaults
             && self.media_time == next.media_time
             && self.delay == next.delay
+            && (self.description == next.description
+                || (self.dimensions.is_some() && next.dimensions.is_some()))
     }
 
     fn fragment(&self, moof: &Moof, mut visit: impl FnMut(trim::Sample)) -> Option<Fragment> {
@@ -244,6 +249,7 @@ impl Init {
             }
         }
         (end > start).then_some(Fragment {
+            init_id: self.id,
             first_pts,
             decode,
             last_decode,
@@ -257,6 +263,44 @@ impl Init {
 }
 
 impl Track {
+    fn config(&self, id: u64) -> Option<&Init> {
+        self.init
+            .as_ref()
+            .filter(|init| init.id == id)
+            .or_else(|| self.previous.get(&id))
+    }
+
+    // The incoming bytes are already charged to the presentation.
+    fn initialize(&mut self, mut next: Init, used: &mut usize) {
+        self.need_sync = true;
+        if let Some(old) = self.init.take() {
+            if old.description == next.description {
+                *used -= next.bytes.len();
+                self.init = Some(old);
+                return;
+            }
+            next.id = old.id + 1;
+            self.previous.insert(old.id, old);
+            self.release_unused(used);
+        }
+        self.init = Some(next);
+    }
+
+    fn release_unused(&mut self, used: &mut usize) {
+        if self.previous.is_empty() {
+            return;
+        }
+        let live: std::collections::BTreeSet<_> =
+            self.segments.iter().map(|(f, _)| f.init_id).collect();
+        self.previous.retain(|id, init| {
+            if live.contains(id) {
+                return true;
+            }
+            *used -= init.bytes.len();
+            false
+        });
+    }
+
     // An append can stop inside any box or carry several complete fragments.
     // Publish only after the mdat for a parsed moof has arrived.
     fn append(
@@ -290,17 +334,11 @@ impl Track {
                 b"moov" if self.pending.get(4..8) == Some(b"ftyp") => {
                     let moov = Moov::decode(&mut atom).ok()?;
                     let mut init = Init::parse(kind, moov)?;
-                    if let Some(old) = &self.init {
-                        if !old.compatible(&init) {
-                            return None;
-                        }
-                        *used -= self.scanned;
-                        let _ = self.pending.split_to(self.scanned);
-                    } else {
-                        init.bytes = self.pending.split_to(self.scanned).freeze();
-                        self.init = Some(init);
+                    if self.init.as_ref().is_some_and(|old| !old.accepts(&init)) {
+                        return None;
                     }
-                    self.need_sync = true;
+                    init.bytes = self.pending.split_to(self.scanned).freeze();
+                    self.initialize(init, used);
                     timeline.pending_init = false;
                     self.scanned = 0;
                 }
@@ -328,7 +366,7 @@ impl Track {
                     let restart = next.begin(std::iter::once((&*self, &f)))?;
                     let prepared = self.prepare(f, bytes, window, next.offset, restart)?;
                     *used = prepared.edit.total(self, *used)?;
-                    self.commit(prepared, &mut next, restart);
+                    self.commit(prepared, &mut next, restart, used);
                     *timeline = next;
                 }
                 _ => return None,
@@ -336,7 +374,13 @@ impl Track {
         }
     }
 
-    fn commit(&mut self, prepared: trim::Prepared, timeline: &mut Timeline, restart: bool) {
+    fn commit(
+        &mut self,
+        prepared: trim::Prepared,
+        timeline: &mut Timeline,
+        restart: bool,
+        used: &mut usize,
+    ) {
         if restart {
             self.last_decode = None;
         }
@@ -351,8 +395,12 @@ impl Track {
         if self.target == 0 {
             self.target = (f.end - f.start).div_ceil(u64::from(self.init.as_ref().unwrap().scale));
         }
+        let replacing = !prepared.edit.range.is_empty();
         self.segments
             .splice(prepared.edit.range, prepared.edit.kept);
+        if replacing {
+            self.release_unused(used);
+        }
     }
 
     fn abort(&mut self) -> usize {
@@ -529,9 +577,11 @@ impl Presentation {
         if incoming > LIMIT - state.used + reclaimed {
             return None;
         }
-        for track in state.tracks.values_mut() {
+        let State { tracks, used, .. } = &mut *state;
+        for track in tracks.values_mut() {
             let count = track.removable(position, target);
             track.segments.drain(..count);
+            track.release_unused(used);
             track.sequence += count as u64;
         }
         state.used -= reclaimed;
@@ -611,6 +661,11 @@ impl Presentation {
             } else if let Some(track) = state.tracks.remove(kind) {
                 state.used -= track.pending.len()
                     + track.init.map_or(0, |i| i.bytes.len())
+                    + track
+                        .previous
+                        .values()
+                        .map(|i| i.bytes.len())
+                        .sum::<usize>()
                     + track.segments.iter().map(|(_, b)| b.len()).sum::<usize>();
             }
         }
@@ -718,8 +773,38 @@ impl Presentation {
             "video/mp4"
         };
         match ext {
-            "mp4" if stem == kind => Some((track.init.as_ref()?.bytes.clone(), mime)),
+            "mp4" => {
+                let id = if stem == kind {
+                    0
+                } else {
+                    idx.strip_prefix("init")?.parse().ok()?
+                };
+                Some((track.config(id)?.bytes.clone(), mime))
+            }
             "m4s" => {
+                if let Some((time, bounds)) = idx.split_once('-') {
+                    if kind != "audio" {
+                        return None;
+                    }
+                    let (start, end) = bounds.split_once('-')?;
+                    let time = time.parse::<u64>().ok()?;
+                    let index = track.segments.partition_point(|(f, _)| f.end <= time);
+                    let start = start.parse().ok()?;
+                    let limit = end.parse().ok()?;
+                    if start >= limit {
+                        return None;
+                    }
+                    let end = if time < start { start } else { limit };
+                    let (f, bytes) = track.segments.get(index)?;
+                    if f.start == time && f.end <= end {
+                        return Some((bytes.clone(), mime));
+                    }
+                    let slice = track.audio_slice(index, time, end)?;
+                    if slice.first.timestamp != time {
+                        return None;
+                    }
+                    return Some((slice.encode()?, mime));
+                }
                 let time = idx.parse::<u64>().ok()?;
                 let i = track
                     .segments
@@ -740,6 +825,7 @@ mod tests {
     fn track() -> Track {
         Track {
             init: Some(Init {
+                id: 0,
                 duration: f64::INFINITY,
                 description: Stsd::default(),
                 defaults: Trex {
@@ -975,6 +1061,46 @@ mod tests {
         assert_eq!(source.read("video-3073.m4s").unwrap().0, fragment(3073));
         assert!(source.read("video-6144.m4s").is_none());
         assert!(source.read("video-7168.m4s").unwrap().0.ends_with(b"cdef"));
+    }
+
+    #[test]
+    fn configuration_follows_retained_frames_through_trim_and_removal() {
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        init.dimensions = Some((320, 180));
+        let mut high = init.clone();
+        high.description
+            .codecs
+            .push(Codec::Avc1(Default::default()));
+        high.dimensions = Some((640, 360));
+        high.bytes = Bytes::from_static(b"second");
+        {
+            let mut state = source.0.lock().unwrap();
+            state.used = init.bytes.len();
+            state.tracks.insert("video".into(), video);
+        }
+        source.append("video", &fragment(0)).unwrap();
+        {
+            let mut state = source.0.lock().unwrap();
+            let State { tracks, used, .. } = &mut *state;
+            *used += high.bytes.len();
+            tracks.get_mut("video").unwrap().initialize(high, used);
+        }
+        assert!(source.remove("video", 0., 1.));
+        source.append("video", &fragment(3072)).unwrap();
+        assert_eq!(source.read("video.mp4").unwrap().0.as_ref(), b"init");
+        assert_eq!(
+            source.read("video-init1.mp4").unwrap().0.as_ref(),
+            b"second"
+        );
+        assert!(source.remove("video", 0., 3.));
+        assert!(source.read("video.mp4").is_none());
+        assert_eq!(source.retained_bytes(), 6 + fragment(3072).len());
+        source.remove_track("video");
+        assert_eq!(source.retained_bytes(), 0);
     }
 
     #[test]

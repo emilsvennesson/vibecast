@@ -528,21 +528,25 @@ timing, defaults and a media edit with an optional leading empty edit. A partial
 across appends. The receiver serves initialization
 files and complete fragments at opaque bridge URLs without transcoding.
 
-A repeated initialization segment must remain compatible with the
-published DASH initialization file. The receiver checks the sample
-description, timescale, edit timing, track ID and fragment defaults,
-allowing bitrate metadata to change. `SourceBuffer.changeType()` accepts
+A repeated initialization segment must keep the timescale, edit timing,
+track ID and fragment defaults. Bitrate metadata can change. New AVC
+sample descriptions can change video resolution. The AAC decoder
+configuration must stay the same. `SourceBuffer.changeType()` accepts
 supported fMP4 types with the same track layout, resets incomplete input
 and requires fresh initialization before media. It preserves the append
-window, mode and buffered samples. A decoder configuration change such
-as a new AVC parameter set still requires a new presentation.
+window, mode and buffered samples.
 
 The [DASH writer](../crates/vibecast-mse/src/dash.rs) uses
 [quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) to publish one MPD
-with a single period and one representation per track. Each SegmentTimeline
-uses the track's timescale and absolute timestamps. DASH `$Time$` URLs keep
-retained fragments stable when other fragments are removed or reinserted. The period keeps a whole-second availability
-origin across updates so converting between track clocks does not introduce
+with one representation per track in each period. A change of AVC sample
+description starts a new period at the first retained fragment using it.
+The previous initialization file remains available until its last fragment
+is removed. Each SegmentTimeline uses absolute track timestamps and
+`presentationTimeOffset` maps them to the period. When an AAC frame
+straddles a period boundary, both periods reference it. The next period
+addresses that frame separately so players can fetch the following audio
+independently. The MPD keeps a whole-second availability origin across
+updates so converting between track clocks does not introduce
 fractional ticks. At end of stream the MPD becomes static. When the last
 samples overlap, the [DASH period](https://dashif.org/Guidelines-TimingModel/)
 ends at the earliest track end. All sample starts remain inside the period
@@ -568,6 +572,12 @@ crossing either boundary and waits for a sync sample after a drop.
 `abort()` restores the default window. Clipping assumes one contiguous
 run of retained samples per fragment and clear tracks without sample
 group metadata at the cut.
+
+`test mse-switch` changes AVC resolution from 320×180 to 640×360 at
+six seconds. The sender checks both resolutions in Chrome and a disposable
+Kodi instance. FFmpeg verifies the timestamps and dimensions of all 288
+video frames and checks for missing or duplicated AAC packets across the
+two periods. This test does not measure rendered audio continuity.
 
 `test mse-mux` sends both tracks in one fragmented MP4. Chrome and desktop
 Kodi play a 12-second input clipped at 11.5 seconds. The simulated player
@@ -673,7 +683,7 @@ Android TV.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, sub-frame audio splices,
-  playing through unfilled gaps, representation changes, WebM and error recovery.
+  playing through unfilled gaps, track clock and audio configuration changes, WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide

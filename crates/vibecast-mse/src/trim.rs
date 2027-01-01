@@ -159,6 +159,41 @@ impl Track {
         })
     }
 
+    // Find complete samples intersecting a period without copying the
+    // payload during MPD refresh. Only encode the cut when it is requested.
+    pub(super) fn audio_slice(&self, index: usize, start: u64, end: u64) -> Option<AudioSlice<'_>> {
+        let (f, bytes) = self.segments.get(index)?;
+        if start >= end {
+            return None;
+        }
+        let init = self.config(f.init_id)?;
+        let (moof, payload) = parse(bytes)?;
+        let mut first = None;
+        let mut stop = None;
+        init.fragment(&moof, |sample| {
+            if sample.timestamp >= end {
+                stop.get_or_insert(sample);
+            } else if sample.timestamp.saturating_add(u64::from(sample.duration)) > start {
+                first.get_or_insert(sample);
+            }
+        })?;
+        let first = first?;
+        let limit = stop.map_or(payload.len(), |s| s.offset);
+        let count = stop.map_or(Some(usize::MAX), |s| s.index.checked_sub(first.index))?;
+        let end = stop.map_or(f.end, |s| s.timestamp);
+        if end <= first.timestamp {
+            return None;
+        }
+        Some(AudioSlice {
+            init,
+            moof,
+            payload: payload.get(first.offset..limit)?,
+            first,
+            count,
+            end,
+        })
+    }
+
     pub(super) fn remove(&mut self, start: f64, end: f64, used: &mut usize) -> Option<()> {
         let edit = self.cut(start, end, false)?;
         *used = edit.total(self, *used)?;
@@ -166,6 +201,7 @@ impl Track {
             self.sequence += edit.range.len().saturating_sub(edit.kept.len()) as u64;
         }
         self.segments.splice(edit.range, edit.kept);
+        self.release_unused(used);
         Some(())
     }
 
@@ -192,6 +228,7 @@ impl Track {
             if f.start as f64 / scale >= end && f.starts_with_sync {
                 break;
             }
+            let init = self.config(f.init_id)?;
             let (moof, payload) = parse(bytes)?;
             let mut cut = None;
             let mut resume = None;
@@ -238,6 +275,30 @@ impl Track {
             range: first..last,
             kept,
         })
+    }
+}
+
+pub(super) struct AudioSlice<'a> {
+    init: &'a Init,
+    moof: Moof,
+    payload: &'a [u8],
+    pub first: Sample,
+    count: usize,
+    pub end: u64,
+}
+
+impl AudioSlice<'_> {
+    pub fn encode(self) -> Option<Bytes> {
+        Some(
+            piece(
+                self.init,
+                &self.moof,
+                self.payload,
+                Some(self.first),
+                self.count,
+            )?
+            .1,
+        )
     }
 }
 

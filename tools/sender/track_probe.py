@@ -16,7 +16,7 @@ def chrome(profile, page):
 def playback(profile, page):
     return evaluate(profile, page, """(() => {
       const v=document.querySelector("video");
-      return {frames:v.getVideoPlaybackQuality().totalVideoFrames,
+      return {width:v.videoWidth,height:v.videoHeight,frames:v.getVideoPlaybackQuality().totalVideoFrames,
               audio:v.webkitAudioDecodedByteCount};
     })()""")
 
@@ -57,6 +57,28 @@ class ObservedService(VibecastService):
         self.seen = showing
         from urllib.request import urlopen
         urlopen(ORIGIN + ("/subtitle-on" if showing else "/subtitle-off"), timeout=2).close()
+
+if __name__ == "__main__":
+    ObservedService().run()
+'''
+    if getattr(origin, "switch", False):
+        origin.resolutions = []
+        observer = '''
+class ObservedService(VibecastService):
+    seen = None
+
+    def _tick(self):
+        super()._tick()
+        if not self._player.isPlayingVideo():
+            return
+        stream = self._execute_json_rpc("Player.GetProperties", {
+            "playerid": 1, "properties": ["currentvideostream"],
+        }).get("currentvideostream", {})
+        size = (stream.get("width", 0), stream.get("height", 0))
+        if size != self.seen and all(size):
+            self.seen = size
+            from urllib.request import urlopen
+            urlopen(ORIGIN + "/resolution/%d/%d" % size, timeout=2).close()
 
 if __name__ == "__main__":
     ObservedService().run()

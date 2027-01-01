@@ -1,6 +1,6 @@
 //! Split a multiplexed AVC/AAC SourceBuffer into the same elementary track
 //! storage used for separate buffers. All byte offsets refer to the input moof.
-use super::{trim::encode_fragment, BytesMut, Init, State, TimeRange, Track, LIMIT};
+use super::{trim::encode_fragment, BytesMut, Init, State, TimeRange, LIMIT};
 use mp4_atom::{Codec, Decode, Encode, Header, Moof, Moov};
 
 impl State {
@@ -47,7 +47,7 @@ impl State {
                         return None;
                     }
                     let mut tracks = std::collections::BTreeMap::new();
-                    let mut total = pending.len() - end;
+                    let mut total = self.used;
                     for trak in &moov.trak {
                         let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
                             [Codec::Mp4a(_)] => "audio",
@@ -66,31 +66,26 @@ impl State {
                         total += bytes.len();
                         let mut init = Init::parse(kind, single)?;
                         init.bytes = bytes.into();
-                        tracks.insert(
-                            kind.to_string(),
-                            Track {
-                                init: Some(init),
-                                ..Default::default()
-                            },
-                        );
+                        if self
+                            .tracks
+                            .get(kind)
+                            .and_then(|t| t.init.as_ref())
+                            .is_some_and(|old| !old.accepts(&init))
+                        {
+                            return None;
+                        }
+                        tracks.insert(kind.to_string(), init);
                     }
-                    if tracks.len() != 2 || total > LIMIT {
+                    if tracks.len() != 2 || total + pending.len() - end > LIMIT {
                         return None;
                     }
-                    if self.tracks.is_empty() {
-                        self.used = total - (pending.len() - end);
-                        self.tracks = tracks;
-                    } else {
-                        for (kind, track) in &tracks {
-                            let old = self.tracks.get(kind)?.init.as_ref()?;
-                            if !old.compatible(track.init.as_ref()?) {
-                                return None;
-                            }
-                        }
+                    for (kind, init) in tracks {
+                        self.tracks
+                            .entry(kind)
+                            .or_default()
+                            .initialize(init, &mut total);
                     }
-                    for track in self.tracks.values_mut() {
-                        track.need_sync = true;
-                    }
+                    self.used = total;
                     if let Some(t) = self.timelines.get_mut("mux") {
                         t.pending_init = false;
                     }
@@ -210,7 +205,7 @@ impl State {
         for (kind, prepared) in ready {
             self.tracks
                 .get_mut(&kind)?
-                .commit(prepared, &mut timeline, restart);
+                .commit(prepared, &mut timeline, restart, &mut total);
         }
         self.timelines.insert("mux".into(), timeline);
         self.used = total;
