@@ -1,35 +1,29 @@
-# Embedded Cast receiver
+# Google Cast receiver API
 
-Run one receiver per device identity. A Rust host implements `Handler`.
-Python uses a context manager backed by the same Rust receiver. Both examples
-accept the app ID `DASHBOARD` and namespace `urn:x-cast:example.dashboard`.
-A compatible sender must know that ID and namespace.
+Add a Google Cast receiver to a Rust or Python application. It runs in your
+process and handles network discovery, device authentication and Cast sessions.
+You don't need to run the vibecast server or connect over WebSocket.
 
-## Handling messages
+You choose which Cast app IDs to accept and which messages to handle.
+Media support is optional. If you already have a playback engine, you can
+use it to handle commands and send playback status back to the sender.
 
-For example, a sender launches `DASHBOARD` and sends `{"slide": 3}` on the
-`urn:x-cast:example.dashboard` namespace. Only that sender receives `{"shown": 3}`.
+| API | Rust | Python |
+| --- | --- | --- |
+| Accept launches, receive messages and send replies | [`cast-receiver`](cast-receiver/src/lib.rs) | [`cast_receiver`](python/cast_receiver/__init__.py) |
+| Handle playback commands and report status | [`cast-media`](cast-media/src/lib.rs) | [`cast_receiver.media`](python/cast_receiver/media.py) |
 
-**[Rust handler](examples/src/main.rs)**
+## Try the dashboard
 
-```rust
-let response = json!({"shown": data["slide"]});
-let _ = channel.reply(&sender, &namespace, &response).await;
-```
+The [Rust](examples/src/main.rs) and [Python](examples/dashboard.py) examples
+implement the same receiver. A sender launches the app ID `DASHBOARD` and
+sends `{"slide": 3}` on the `urn:x-cast:example.dashboard` namespace. The
+receiver replies to that sender with `{"shown": 3}`.
 
-**[Python event loop](examples/dashboard.py)**
-
-```python
-for event in receiver.events():
-    if event.kind == "message":
-        event.reply({"shown": event.data["slide"]})
-```
-
-## Before you start
-
-Provide your own [certificate manifest](../README.md#certificates). Use a stable,
-unique device ID and replace the example IP with your computer’s LAN address.
-Keep the manifest outside the checkout. Run these commands from the repository root.
+You'll need a sender that uses this app ID and namespace, plus your own
+[device certificates](../README.md#certificates). Run the commands from the
+repository root. Set `LOCAL_IP` to your computer's LAN address and choose a
+stable, unique ID for each receiver.
 
 ```sh
 export CERTS="$HOME/.vibecast/certs.json"
@@ -37,39 +31,30 @@ export LOCAL_IP=192.168.1.20
 export DEVICE_ID=610dbe31-9364-40ce-bf75-14d86298bba3
 ```
 
-## Rust
+Choose one of the examples below. Both print the Cast port and advertise
+**Dashboard** on the local network. For local testing, set
+`LOCAL_IP=127.0.0.1` to listen on loopback with discovery disabled.
 
-The [example](examples/src/main.rs) is a standalone Cargo project.
-The first command starts the dashboard. Stop it with Ctrl+C before trying
-the second command, which adds a [simulated player](examples/src/media.rs).
+### Rust
 
 ```sh
 cargo run --manifest-path cast/examples/Cargo.toml
-cargo run --manifest-path cast/examples/Cargo.toml --features media
 ```
 
-To embed locally, use the paths in the [example manifest](examples/Cargo.toml)
-relative to your own project. For a released version, replace each path with
-the repository Git URL and the same published tag. Here `cast-vX.Y.Z` is a placeholder.
+Implement [`Handler`](cast-receiver/src/router.rs) to select app IDs in
+`supports`, declare namespaces in `launch` and process messages in `event`.
+The [dashboard handler](examples/src/main.rs) uses the session's `Channel`
+to reply to the sender that requested the slide.
 
-```toml
-[dependencies]
-cast-receiver = { git = "https://github.com/emilsvennesson/vibecast", tag = "cast-vX.Y.Z", features = ["mdns"] }
-cast-media = { git = "https://github.com/emilsvennesson/vibecast", tag = "cast-vX.Y.Z", optional = true }
+```rust
+let response = json!({"shown": data["slide"]});
+let _ = channel.reply(&sender, &namespace, &response).await;
 ```
 
-Call `ReceiverParams::from_manifest`, then `cast_receiver::spawn(params, host)`.
-Rust mDNS is opt-in. If the host manages discovery, use the returned ports,
-instance name and TXT records. The manifest selects an active certificate at
-startup. Long-running hosts can drive rotation with the shared resolver and
-`rotation_handle()`. Call `shutdown().await` to drain sessions.
+### Python
 
-## Python
-
-Use Python 3.11 or later in a virtual environment. Install the wheel for
-your system from the [Cast release](CHANGELOG.md). Linux builds target
-x86_64 on the CI runner’s glibc baseline. macOS builds target Apple Silicon.
-For a source checkout, build with Rust and Python using the following commands.
+The wheel includes the native receiver. To build it from source, use Rust
+and Python 3.11 or later on Linux x86_64 or macOS Apple Silicon.
 
 ```sh
 python3 -m venv .venv
@@ -80,24 +65,69 @@ python -m pip install target/wheels/cast_receiver-*.whl
 python cast/examples/dashboard.py
 ```
 
-Run `python cast/examples/dashboard.py --media` to simulate playback.
-The wheel includes the native library. Each context serves one app ID.
-Use a separate context and device ID for each simultaneously advertised device.
-Restart the context to select a new certificate after rotation.
+The [Python example](examples/dashboard.py) opens a `Receiver` context for
+the dashboard app ID and namespace. Each message carries its own reply method.
 
-## Check the result
+```python
+for event in receiver.events():
+    if event.kind == "message":
+        event.reply({"shown": event.data["slide"]})
+```
 
-The example prints its Cast port and advertises **Dashboard**. With
-`LOCAL_IP=127.0.0.1` it binds only to loopback and skips advertising.
-Launch the dashboard, connect to its transport and send `{"slide":3}`.
-The sender should receive `{"shown":3}`. The media variant also sends
-`MEDIA_STATUS` on connection, accepts LOAD, PLAY, PAUSE, SEEK and STOP,
-and answers volume and status requests.
+## Add playback controls
 
-Rust callbacks run in order. Move long-running work off the receiver task.
-A cloned `Channel` can reply to one sender or broadcast to current subscribers.
-In Python, consume `events()` promptly. A stalled consumer can raise
-`ReceiverError.Overflow`. Use `event.report("PLAYING", position=0)` after a
-successful load and `event.report("IDLE", reason="ERROR")` for a failed load.
-Use `local=True` for unsolicited updates. Disconnected senders, expired
-sessions and superseded loads invalidate their corresponding replies.
+Restart either example with media support enabled.
+
+```sh
+# Rust
+cargo run --manifest-path cast/examples/Cargo.toml --features media
+
+# Python
+python cast/examples/dashboard.py --media
+```
+
+The examples simulate playback. Send `LOAD`, `PLAY`, `PAUSE`, `SEEK` or
+`STOP` and watch the receiver return `MEDIA_STATUS` updates.
+
+To control a real player, pass each command to your playback engine and
+report the resulting state. In Rust, the [media example](examples/src/media.rs)
+shows how to use `MediaSession`. In Python, set `media=True` on the receiver
+and call `event.report("PLAYING", position=0)` when playback starts or
+`event.report("IDLE", reason="ERROR")` if loading fails.
+
+## Use the API in your project
+
+The libraries have [their own releases](CHANGELOG.md). Use the same
+`cast-vX.Y.Z` release for all Rust dependencies and Python wheels.
+
+### Rust dependencies
+
+Use the [example manifest](examples/Cargo.toml) for local paths. For a Git
+dependency, replace `cast-vX.Y.Z` with a published tag. Omit `cast-media`
+if you only need custom messages.
+
+```toml
+[dependencies]
+cast-receiver = { git = "https://github.com/emilsvennesson/vibecast", tag = "cast-vX.Y.Z", features = ["mdns"] }
+cast-media = { git = "https://github.com/emilsvennesson/vibecast", tag = "cast-vX.Y.Z" }
+```
+
+Create the receiver with `ReceiverParams::from_manifest` and
+`cast_receiver::spawn(params, handler)`. Enable `advertise_mdns` for built-in
+discovery. If your platform handles discovery, use the returned ports,
+instance name and TXT records instead.
+
+Callbacks run in order. Clone the `Channel` to send replies or broadcast
+updates from a background task. Long-running receivers can rotate certificates
+using `rotation_handle()`. Call `shutdown().await` to drain active sessions.
+
+### Python wheels
+
+Download the wheel for your platform from the [Cast releases](https://github.com/emilsvennesson/vibecast/releases?q=cast-v)
+and install it in a virtual environment with `python -m pip install ./cast_receiver-*.whl`.
+Each `Receiver` context serves one app ID. Use a separate context and device
+ID for each receiver you want to advertise simultaneously.
+
+Read `events()` promptly to avoid `ReceiverError.Overflow`. Exiting the
+context stops the receiver. Reopen it to select a new certificate after
+rotation.

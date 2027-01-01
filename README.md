@@ -4,15 +4,29 @@
 [![Release](https://github.com/emilsvennesson/vibecast/actions/workflows/release.yml/badge.svg)](https://github.com/emilsvennesson/vibecast/actions/workflows/release.yml)
 
 vibecast is a native Google Cast receiver written in Rust. It lets you cast
-from apps like YouTube and Prime Video directly to Kodi or a browser, just
-as you would to a Chromecast. You don't need to modify the sender app.
+from apps like YouTube and Prime Video to any player that implements the
+[vibecast WebSocket protocol](crates/vibecast-player-api/src/protocol.rs).
+A Kodi add-on and a browser player are included.
 
-Each player tells vibecast which codecs, resolutions, HDR formats and DRM
-systems it supports. vibecast advertises each player separately over mDNS,
-handles the Cast session and sends the selected player a stream to play.
+Each connected player appears in the Cast menu as a separate device.
+When you select one, vibecast handles the Cast session and uses the player's
+reported capabilities to choose a stream. The player handles playback.
 
-```text
-Sender app  ── CastV2 ──▶  vibecast  ── WebSocket ──▶  Kodi or browser
+```mermaid
+flowchart LR
+    sender["Sender app<br/>(phone, browser)"]
+
+    subgraph vibecast
+        receiver["Cast receiver"]
+        apps["Apps"]
+        bridge["Player bridge"]
+        receiver --> apps --> bridge
+    end
+
+    sender -- "mDNS + CastV2" --> receiver
+    bridge -- "WebSocket" --> kodi["Kodi"]
+    bridge -- "WebSocket" --> browser["Browser"]
+    bridge -- "WebSocket" --> other["Other players"]
 ```
 
 ## Supported apps
@@ -24,49 +38,57 @@ Sender app  ── CastV2 ──▶  vibecast  ── WebSocket ──▶  Kodi 
 - Viaplay
 - DAZN
 
-## Platforms
-
-**Receiver (server)**
-
-- **Linux** (x86_64, aarch64) and **macOS** (Apple Silicon): the `vibecast`
-  binary, available through Homebrew, Docker, or release tarballs.
-- **Android TV**: an APK that runs the receiver as a foreground service,
-  alongside the device's built-in Cast receiver. It has no native player yet, so
-  playback goes through one of the players below. See
-  [`android/README.md`](android/README.md).
-
-**Players**
-
-- **Browser**: the receiver serves a Shaka Player page at `http://<host>:8010/`.
-  It's intended for development and testing.
-- **Kodi** (21.3+): the add-on in [`kodi/service.vibecast/`](kodi/service.vibecast/README.md)
-  plays streams with Kodi's own player and Widevine through inputstream.adaptive.
-
 ## Install
 
-Prebuilt binaries, the Android APK, and Docker images are published with each
-[release](https://github.com/emilsvennesson/vibecast/releases/latest).
+You need [device certificates](#certificates) from a real Cast device.
+They aren't included with vibecast.
+
+### Linux and macOS
+
+Download a [release](https://github.com/emilsvennesson/vibecast/releases/latest)
+for Linux (x86_64 or ARM64) or macOS (Apple Silicon), or use Homebrew.
 
 ```sh
-# Homebrew (macOS Apple Silicon + Linux)
 brew install emilsvennesson/vibecast/vibecast
+vibecast
+```
 
-# Docker (multi-arch). mDNS requires host networking.
+With Docker, use host networking for mDNS discovery and mount the directory
+containing `certs.json`.
+
+```sh
 docker run --rm --network host \
   -v "$HOME/.vibecast:/data" \
   ghcr.io/emilsvennesson/vibecast:latest --data-dir /data
-
-# From source
-cargo run -p vibecast-cli --release
 ```
 
-Set up your [device certificates](#certificates), start `vibecast`, then
-open the browser player or connect the Kodi add-on.
-The Cast device appears in your phone's Cast menu once a player is connected.
+To run from source, use `cargo run -p vibecast-cli --release`.
+
+### Android TV
+
+[Install the APK and provision certificates](android/README.md#install-and-provision-certificates).
+The receiver runs as a foreground service alongside Android TV's built-in
+Cast receiver. It still needs a connected player for playback.
+
+## Connect a player
+
+Start vibecast, then connect a player on the same network.
+
+- **Kodi 21.3+** — Install the [Kodi add-on](kodi/service.vibecast/README.md)
+  to play streams in Kodi with Widevine support through inputstream.adaptive.
+- **Browser** — Open `http://<host>:8010/` for the built-in Shaka Player.
+  It's intended for development and testing.
+- **Your own player** — Connect to `ws://<host>:8010/player`, register the
+  player's name and capabilities, then handle playback commands and report
+  state changes. See the [protocol](crates/vibecast-player-api/src/protocol.rs)
+  and [browser implementation](crates/vibecast-bridge/assets/player.js).
+
+Open a supported app on your phone, tap the Cast icon and select the player.
+It appears in the list only while connected to vibecast.
 
 ## Configuration
 
-All settings are optional. vibecast reads `~/.vibecast/config.toml`:
+vibecast reads optional settings from `~/.vibecast/config.toml`.
 
 ```toml
 [device]
@@ -81,13 +103,9 @@ Command-line flags override the config file: `--data-dir`, `--certs`,
 
 ## Certificates
 
-Senders require Cast device authentication: a certificate chain rooted in
-Google's Cast CA plus a signed auth response. Passing it requires device-auth
-material from a real Cast device, and **none is included in this repository or
-its releases**.
-
-Put the material in `certs.json` in the data directory (`~/.vibecast/certs.json`
-by default, or set a different path with `--certs`):
+Cast senders verify the receiver's identity using a certificate chain rooted
+in Google's Cast CA and a signed authentication response. Save your device
+credentials in `~/.vibecast/certs.json`, or specify another path with `--certs`.
 
 ```jsonc
 {
@@ -113,16 +131,15 @@ reject the device.
 On Android, copy the same file into the app's private storage with adb. See
 [`android/README.md`](android/README.md#install-and-provision-certificates).
 
-## Embed the Cast receiver
+## Cast receiver API
 
-You can use the same receiver in a Rust or Python project without running
-vibecast. Handle custom messages with `cast-receiver` or `cast_receiver`, or
-add playback controls with `cast-media` or `cast_receiver.media`.
+Use the [Cast receiver API](cast/README.md) to receive Cast messages in your
+own Rust or Python application without running the full vibecast server.
+For example, you can let a phone control a presentation or route Cast
+playback commands directly to your media player.
 
-The [embedding guide](cast/README.md) shows how to build a dashboard in
-[Rust](cast/examples/src/main.rs) or [Python](cast/examples/dashboard.py)
-and how to [connect a player](cast/examples/src/media.rs). The libraries have
-[their own releases](cast/CHANGELOG.md).
+The library handles discovery, authentication and sessions. Your application
+chooses which Cast app IDs to accept and how to respond to messages.
 
 ## Acknowledgments
 
