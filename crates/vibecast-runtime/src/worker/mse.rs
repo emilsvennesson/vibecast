@@ -35,12 +35,13 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     ctx.globals().set(
         "__openMedia",
         Function::new(ctx.clone(), move || {
+            let mut sources = owner.presentations.borrow_mut();
+            if sources.len() >= 32 {
+                return None;
+            }
             let id = uuid::Uuid::new_v4().to_string();
-            owner.presentation.replace(Some((
-                id.clone(),
-                Arc::new(vibecast_mse::Presentation::default()),
-            )));
-            id
+            sources.insert(id.clone(), Arc::new(vibecast_mse::Presentation::default()));
+            Some(id)
         })?,
     )?;
     let owner = host.clone();
@@ -48,18 +49,18 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         "__resetMedia",
         Function::new(ctx.clone(), move |id: String| {
             owner
-                .presentation
+                .presentations
                 .borrow()
-                .as_ref()
-                .is_some_and(|(key, source)| key == &id && source.reset())
+                .get(&id)
+                .is_some_and(|source| source.reset())
         })?,
     )?;
     let owner = host.clone();
     ctx.globals().set(
         "__mediaRanges",
         Function::new(ctx.clone(), move |id: String, kind: String| {
-            let active = owner.presentation.borrow();
-            let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
+            let sources = owner.presentations.borrow();
+            let source = sources.get(&id)?;
             Some(source.ranges(&kind))
         })?,
     )?;
@@ -70,10 +71,10 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
             ctx.clone(),
             move |id: String, kind: String, start: f64, end: f64| {
                 owner
-                    .presentation
+                    .presentations
                     .borrow()
-                    .as_ref()
-                    .is_some_and(|(key, source)| key == &id && source.remove(&kind, start, end))
+                    .get(&id)
+                    .is_some_and(|source| source.remove(&kind, start, end))
             },
         )?,
     )?;
@@ -83,9 +84,17 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         Function::new(
             ctx.clone(),
             move |id: String, incoming: usize, position: f64| {
-                let active = owner.presentation.borrow();
-                let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
-                source.make_room(incoming, position)
+                let sources = owner.presentations.borrow();
+                let source = sources.get(&id)?;
+                // Other elements share the receiver budget but cannot be evicted
+                // using this element's playback clock.
+                let reserved = sources
+                    .iter()
+                    .filter(|(key, _)| **key != id)
+                    .try_fold(incoming, |total, (_, other)| {
+                        total.checked_add(other.retained_bytes())
+                    })?;
+                source.make_room(reserved, position)
             },
         )?,
     )?;
@@ -95,8 +104,8 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         Function::new(
             ctx.clone(),
             move |id: String, kind: String, data: Option<String>| {
-                let active = owner.presentation.borrow();
-                let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
+                let sources = owner.presentations.borrow();
+                let source = sources.get(&id)?;
                 let Some(data) = data else {
                     source.abort(&kind);
                     return Some(true);
@@ -113,15 +122,11 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     ctx.globals().set(
         "__endMedia",
         Function::new(ctx.clone(), move |id: String, detach: bool| {
-            let mut active = owner.presentation.borrow_mut();
-            let Some((_, source)) = active.as_ref().filter(|(key, _)| key == &id) else {
-                return false;
-            };
+            let mut sources = owner.presentations.borrow_mut();
             if detach {
-                active.take();
-                true
+                sources.remove(&id).is_some()
             } else {
-                source.end()
+                sources.get(&id).is_some_and(|source| source.end())
             }
         })?,
     )?;

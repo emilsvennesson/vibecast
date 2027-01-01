@@ -127,6 +127,22 @@ context.addCustomMessageListener(namespace,async event=>{
         await append(buffer,bytes.subarray(5));
       }
     }
+    if (!event.data.last && !event.data.duration && event.data.tracks[1].length) {
+      step = "second media element";
+      const other = new MediaSource(), audio = document.createElement("audio");
+      const opened = new Promise(resolve=>other.onsourceopen=resolve);
+      audio.src = URL.createObjectURL(other);
+      await opened;
+      const secondary = other.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+      for (const name of event.data.tracks[1].slice(0,2))
+        await append(secondary,await (await fetch("/"+name)).arrayBuffer());
+      if (source.readyState !== "open" || secondary.buffered.end(0) >= buffers[1].buffered.end(0))
+        throw Error("shared source state");
+      URL.revokeObjectURL(audio.src);
+      audio.removeAttribute("src");
+      if (other.readyState !== "closed" || source.readyState !== "open")
+        throw Error("unrelated detach");
+    }
     if (event.data.roundtrip) {
       step = "remove";
       await removeMiddle();

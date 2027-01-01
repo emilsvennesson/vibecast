@@ -19,7 +19,7 @@ fn media_source() {
             .to_string(),
             cookies: Default::default(),
             xhr: Default::default(),
-            presentation: Default::default(),
+            presentations: Default::default(),
             client: Client::new(),
             handle: rt.handle().clone(),
             cancelled: Default::default(),

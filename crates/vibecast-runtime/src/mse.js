@@ -1,4 +1,4 @@
-// One attached media element per receiver. Native storage outlives the URL.
+// Object URL revocation does not detach an already attached source.
 globalThis.__installMediaSource = (canDisplayType, position, load, durationChanged) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
@@ -12,7 +12,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     end(i) { if (data[2*i+1] === undefined) throw new DOMException("Range index out of bounds","IndexSizeError"); return data[2*i+1]; },
   });
   const last = r => r.end(r.length-1);
-  let active;
+  const attached = new WeakMap();
+  let pending = 0;
   function start(source) {
     const el = source.element;
     if (!source.requested || source.sent || !el.buffered.length) return;
@@ -70,6 +71,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#removing = false;
       append(this.source.id,this.kind,null);
       this.#generation++;
+      pending -= this.#pending;
       this.#pending = 0;
       if (this.updating) {
         this.updating = false;
@@ -97,7 +99,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         throw new DOMException("Unsupported media configuration","NotSupportedError");
       if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw TypeError();
       const source = this.source;
-      const incoming = source.sourceBuffers.reduce((size,b) => size + b.#pending,data.byteLength);
+      const incoming = pending + data.byteLength;
       const evicted = data.byteLength <= 16*1024*1024 ? makeRoom(source.id,incoming,position(source.element)) : null;
       if (evicted == null) {
         throw new QuotaExceededError("Insufficient space for media");
@@ -107,6 +109,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
       const encoded = bytes.toBase64();
       this.#pending = bytes.byteLength;
+      pending += bytes.byteLength;
       this.#update(()=>append(source.id,this.kind,encoded));
     }
     #update(action) {
@@ -122,6 +125,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         if (generation !== this.#generation) return;
         const ok = action();
         this.#removing = false;
+        pending -= this.#pending;
         this.#pending = 0;
         this.updating = false;
         if (ok) {
@@ -171,34 +175,39 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   const set = proto.setAttribute, remove = proto.removeAttribute;
   function attach(el) {
     const source = lookup(el.src);
-    if (active?.element === el || source instanceof MediaSource) {
-      if (active) {
-        const old = active;
-        active = undefined;
-        if (old.readyState === "open") for (const buffer of old.sourceBuffers) buffer[cancel]();
-        old.sourceBuffers.length = 0;
-        end(old.id,true);
-        old.readyState = "closed";
-        old.element.duration = NaN;
-        old.element.buffered = old.element.seekable = ranges();
-        fire(old,"sourceclose");
-      }
-      if (!(source instanceof MediaSource)) return;
-      active = source;
-      source.id = open();
-      source.element = el;
+    const old = attached.get(el);
+    if (old) {
+      attached.delete(el);
+      old.readyState = "closed";
+      for (const buffer of old.sourceBuffers) buffer[cancel]();
+      old.sourceBuffers.length = 0;
+      end(old.id,true);
+      old.element = null;
       el.duration = NaN;
       el.buffered = el.seekable = ranges();
-      el.currentSrc = el.src;
-      source.requested = el.autoplay || el.hasAttribute("autoplay");
-      source.sent = false;
-      source.refill = null;
-      Promise.resolve().then(() => {
-        if (active !== source) return;
-        source.readyState = "open";
-        fire(source,"sourceopen");
-      });
+      Promise.resolve().then(()=>fire(old,"sourceclose"));
     }
+    if (!(source instanceof MediaSource)) return;
+    if (source.element) {
+      Promise.resolve().then(()=>fire(el,"error"));
+      return;
+    }
+    const id = open();
+    if (!id) throw new QuotaExceededError("Too many attached sources");
+    attached.set(el, source);
+    source.id = id;
+    source.element = el;
+    el.duration = NaN;
+    el.buffered = el.seekable = ranges();
+    el.currentSrc = el.src;
+    source.requested = el.autoplay || el.hasAttribute("autoplay");
+    source.sent = false;
+    source.refill = null;
+    Promise.resolve().then(() => {
+      if (attached.get(el) !== source || source.id !== id) return;
+      source.readyState = "open";
+      fire(source,"sourceopen");
+    });
   }
   proto.setAttribute = function(key,value) {
     set.call(this,key,value);
@@ -210,7 +219,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   };
   Object.assign(globalThis,{MediaSource,SourceBuffer});
   function seek(el, time, refill) {
-    if (!active || active.element !== el) return;
+    const active = attached.get(el);
+    if (!active) return;
     el._time = time;
     el.seeking = true;
     if (refill != null) {
@@ -231,7 +241,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     if (refill != null && !el.paused) fire(el,"waiting");
   }
   function play(el) {
-    if (active?.element !== el || active.sent) return false;
+    const active = attached.get(el);
+    if (!active || active.sent) return false;
     active.requested = true;
     el.paused = false;
     start(active);

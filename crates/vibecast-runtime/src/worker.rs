@@ -343,7 +343,7 @@ async fn prepare(
                 capabilities,
                 cookies,
                 xhr: Default::default(),
-                presentation: Default::default(),
+                presentations: Default::default(),
                 client,
                 handle,
                 cancelled,
@@ -445,11 +445,8 @@ async fn prepare(
                     {
                         if action["type"] == "load" {
                             if let Some(id) = action["presentation"].as_str() {
-                                let active = host.presentation.borrow();
-                                let (_, source) = active
-                                    .as_ref()
-                                    .filter(|(key, _)| key == id)
-                                    .ok_or(Error::Invalid)?;
+                                let sources = host.presentations.borrow();
+                                let source = sources.get(id).ok_or(Error::Invalid)?;
                                 loads.insert(
                                     i,
                                     vibecast_sdk::StreamSource::Files(vibecast_sdk::MediaFiles(
@@ -505,7 +502,8 @@ struct Host {
     capabilities: String,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
-    presentation: std::cell::RefCell<Option<(String, Arc<vibecast_mse::Presentation>)>>,
+    presentations:
+        std::cell::RefCell<std::collections::HashMap<String, Arc<vibecast_mse::Presentation>>>,
     client: Client,
     handle: tokio::runtime::Handle,
     cancelled: Arc<AtomicBool>,
@@ -613,7 +611,7 @@ fn navigate(
             capabilities: host.capabilities.clone(),
             cookies: host.cookies.clone(),
             xhr: Default::default(),
-            presentation: Default::default(),
+            presentations: Default::default(),
             client: host.client.clone(),
             handle: host.handle.clone(),
             cancelled: host.cancelled.clone(),

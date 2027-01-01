@@ -345,6 +345,11 @@ impl Presentation {
         true
     }
 
+    /// Payload bytes retained by this presentation, including partial boxes.
+    pub fn retained_bytes(&self) -> usize {
+        self.0.lock().map_or(LIMIT, |state| state.used)
+    }
+
     /// Check all queued appends before copying data from the JS heap. Both
     /// tracks advance together and a failed reservation keeps the old window.
     pub fn make_room(&self, incoming: usize, position: f64) -> Option<bool> {

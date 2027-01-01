@@ -506,7 +506,10 @@ against the receiver runtime. Run `python3 tools/wpt/mse.py` from the
 repository root to see failures and incomplete pages.
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
-accepts separate clear AVC and AAC-LC fMP4 tracks on one attached element.
+accepts separate clear AVC and AAC-LC fMP4 tracks. Each attached media
+element owns its presentation. Up to 32 sources can be attached per receiver
+with one active playback target. Detach unused sources by clearing the
+element's src. Revoking the object URL alone leaves its attachment intact.
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
 timing, defaults and single-entry edit lists. A partial box stays pending
@@ -528,7 +531,7 @@ header across appends and checks both track durations after encoder
 delay. The sender withholds the second half until a player reports PLAYING. The
 decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
-limits are 16 MiB per append, 64 MiB retained per presentation and 4,096
+limits are 16 MiB per append, 64 MiB shared across attached presentations and 4,096
 fragments per track. When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target
 duration as the safety margin behind the reported position, keeping at
