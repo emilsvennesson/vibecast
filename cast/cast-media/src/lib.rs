@@ -719,7 +719,7 @@ impl MediaSession {
             {
                 return Some(Command::SkipAd(id));
             }
-            R::Seek(_) | R::SetPlaybackRate(_) | R::EditTracksInfo(_)
+            R::Seek(_) | R::SetPlaybackRate(_) | R::EditTracksInfo(_) | R::EditAudioTracks(_)
                 if self.client_break.is_some() =>
             {
                 None
@@ -757,6 +757,12 @@ impl MediaSession {
                 if let Some(rate) = rate.filter(|r| self.supports_rate(*r)) {
                     self.playback_rate = rate;
                     return Some(Command::Rate(id));
+                }
+                None
+            }
+            R::EditAudioTracks(r) => {
+                if self.edit_audio_tracks(r).is_some() {
+                    return Some(Command::Tracks(id));
                 }
                 None
             }

@@ -755,9 +755,12 @@ def exercise_controls(cast, origin, player):
         ]
         assert len(audio) == 2
         other = next(i for i in audio if i not in snapshot["activeTrackIds"])
-        media_request(cast, "EDIT_TRACKS_INFO", activeTrackIds=[other, 17])
+        language = next(t["language"] for t in snapshot["media"]["tracks"] if t["trackId"] == other)
+        media_request(cast, "EDIT_AUDIO_TRACKS", language="zz", expect="INVALID_REQUEST")
+        media_request(cast, "EDIT_AUDIO_TRACKS", language=language.upper())
         wait_for("second audio stream", lambda: len(origin.audio_reads) == 2)
-        assert other in status()["activeTrackIds"]
+        assert set(status()["activeTrackIds"]) == {other, 17}
+        media_request(cast, "EDIT_TRACKS_INFO", activeTrackIds=[other, 17])
     if flags & 8192:
         assert snapshot["playbackRate"] == (1 if player == "Kodi" else 1.25)
         media_request(cast, "SET_PLAYBACK_RATE", playbackRate=1.5)

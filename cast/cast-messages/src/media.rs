@@ -306,6 +306,7 @@ pub enum MediaRequest {
     SetVolume(MediaSetVolumeRequest),
     SetPlaybackRate(RateRequest),
     EditTracksInfo(TrackRequest),
+    EditAudioTracks(TrackRequest),
     /// QUEUE_LOAD.
     QueueLoad(QueueLoadRequest),
     QueueInsert(Box<QueueRequest>),
@@ -336,7 +337,7 @@ impl MediaRequest {
             MediaRequest::Stop(r) => r.request_id,
             MediaRequest::SetVolume(r) => r.request_id,
             Self::SetPlaybackRate(r) => r.request_id,
-            Self::EditTracksInfo(r) => r.request_id,
+            Self::EditTracksInfo(r) | Self::EditAudioTracks(r) => r.request_id,
             MediaRequest::QueueLoad(r) => r.request_id,
             Self::QueueInsert(r)
             | Self::QueueUpdate(r)

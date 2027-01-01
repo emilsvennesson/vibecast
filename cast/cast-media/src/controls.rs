@@ -23,6 +23,36 @@ impl MediaSession {
         })
     }
 
+    pub(super) fn edit_audio_tracks(&mut self, r: TrackRequest) -> Option<()> {
+        if !self.track_control {
+            return None;
+        }
+        let tracks = &self.current_media.as_ref()?.tracks;
+        let mut audio = tracks.iter().filter(|t| t.kind == TrackType::Audio);
+        let selected = if let Some(language) = r.language {
+            audio.find(|t| {
+                t.language
+                    .as_ref()
+                    .is_some_and(|l| l.eq_ignore_ascii_case(&language))
+            })?
+        } else if let Some(ids) = r.active_track_ids {
+            let [id] = ids.as_slice() else { return None };
+            audio.find(|t| t.track_id == *id)?
+        } else {
+            audio
+                .clone()
+                .find(|t| t.roles.iter().any(|r| r == "main"))
+                .or_else(|| audio.next())?
+        };
+        self.active_track_ids.retain(|id| {
+            !tracks
+                .iter()
+                .any(|t| t.track_id == *id && t.kind == TrackType::Audio)
+        });
+        self.active_track_ids.push(selected.track_id);
+        Some(())
+    }
+
     pub(super) fn edit_tracks(&mut self, r: TrackRequest) -> Option<()> {
         let media = self.current_media.as_mut()?;
         if !self.track_control
@@ -99,6 +129,39 @@ mod tests {
     use super::*;
     use crate::{media_command, PlayerState, Volume};
     use serde_json::json;
+
+    #[test]
+    fn audio_edit_preserves_captions_and_language_overrides_id() {
+        let mut session = MediaSession::new(Volume::default());
+        session.track_control = true;
+        session.current_media = Some(
+            serde_json::from_value(json!({"contentId":"one","tracks":[
+                {"type":"TEXT","trackId":1,"language":"sv"},
+                {"type":"AUDIO","trackId":2,"language":"sv"},
+                {"type":"AUDIO","trackId":3,"language":"en","roles":["main"]}
+            ]}))
+            .unwrap(),
+        );
+        session.active_track_ids = vec![1, 3];
+        let edit = |ids: Vec<i64>, lang: Option<&str>| {
+            serde_json::from_value(json!({
+            "requestId":1,"mediaSessionId":1,"activeTrackIds":ids,"language":lang}))
+            .unwrap()
+        };
+        session
+            .edit_audio_tracks(edit(vec![3], Some("SV")))
+            .unwrap();
+        assert_eq!(session.active_track_ids, [1, 2]);
+        assert!(session.edit_audio_tracks(edit(vec![1], None)).is_none());
+        assert!(session.edit_audio_tracks(edit(vec![2, 3], None)).is_none());
+        assert_eq!(session.active_track_ids, [1, 2]);
+        session
+            .edit_audio_tracks(
+                serde_json::from_value(json!({"requestId":2,"mediaSessionId":1})).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(session.active_track_ids, [1, 3]);
+    }
 
     #[test]
     fn track_selection_rejects_conflicting_ids_and_keeps_original_urls() {
