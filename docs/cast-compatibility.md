@@ -319,6 +319,13 @@ threshold. A skip seeks to the end of that clip. The sender controls fixture
 checks rejection before eligibility and outside the break, the skip reply,
 and resumed playback on Chrome and Kodi.
 
+For **unexpanded embedded** breaks the host freezes content time at the
+break position and subtracts the ad intervals from the reported duration.
+Physical player clocks still advance. The controls fixture starts at a
+mid-roll after a pre-roll, skips between two clips and checks that playback
+resumes at the insertion point. It also checks absolute and relative seeks
+across the break. Receiver JS can read both clocks and the watched flag.
+
 Downloaded apps can construct breaks and clips, query the
 [BreakManager](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.breaks.BreakManager),
 add and remove expanded embedded breaks, and receive break and clip boundary
@@ -330,8 +337,7 @@ Still required by the [ad guide](https://developers.google.com/cast/docs/web_rec
 
 - Resolve and play client-side clips and VAST/VMAP requests. Implement
   creative information, tracking, interception and failure handling.
-- Convert content time to and from raw time for unexpanded embedded breaks.
-  Track watched state, enforce seek policy and handle replay.
+- Enforce watched-break replay and seek policy, including JS overrides.
 
 - **Proof** — Run pre-, mid- and post-roll with a failed clip, a seek over
   an unwatched break, a replay and skip attempts before and after the

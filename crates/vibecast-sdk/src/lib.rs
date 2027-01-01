@@ -357,6 +357,11 @@ pub trait AppSession: Send + Sync {
     /// Called when canonical playback state changes.
     async fn on_playback_update(&self, _ctx: &AppContext, _state: PlaybackState) {}
 
+    /// Playback update including the physical stream clock for receivers with embedded ads.
+    async fn on_timeline_update(&self, ctx: &AppContext, state: PlaybackState, _raw_time: f64) {
+        self.on_playback_update(ctx, state).await;
+    }
+
     /// Called before the session is torn down.
     async fn on_stop(&self, _ctx: &AppContext) {}
 }

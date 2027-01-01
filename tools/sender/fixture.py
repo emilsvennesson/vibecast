@@ -563,6 +563,55 @@ def exercise_controls(cast, origin, player):
         wait_for("playback after skip", lambda: 48.5 <= mc.status.current_time < 52)
     assert "breakStatus" not in status()
     media_request(cast, "SKIP_AD", "INVALID_REQUEST")
+    # Four seconds of pre-roll put the mid-roll at raw time 12. Both
+    # clips share content time 8 and the 60-second stream has 45s of content.
+    media_request(
+        cast, "LOAD", currentTime=8, autoplay=True,
+        media={
+            "contentUrl": origin.root + origin.media,
+            "contentType": origin.mime,
+            "metadata": {"title": "Embedded timeline"},
+            "breaks": [
+                {"id": "pre", "isEmbedded": True, "position": 0, "breakClipIds": ["intro"]},
+                {"id": "mid", "isEmbedded": True, "position": 8, "breakClipIds": ["one", "two"]},
+            ],
+            "breakClips": [
+                {"id": "intro", "duration": 4},
+                {"id": "one", "duration": 6, "whenSkippable": 0},
+                {"id": "two", "duration": 5, "whenSkippable": 0},
+            ],
+        },
+    )
+    def in_clip(name):
+        snapshot = status()
+        ad = snapshot.get("breakStatus", {})
+        return (
+            snapshot["playerState"] == "PLAYING"
+            and ad.get("breakClipId") == name
+            and (not player or ad["currentBreakClipTime"] > 0.3)
+        )
+    wait_for("first unexpanded ad", lambda: in_clip("one"), 30)
+    first = status()
+    assert first["currentTime"] == 8
+    assert abs(first["media"]["duration"] - 45) < 0.5
+    assert first["media"]["breaks"][1]["isWatched"]
+    media_request(cast, "SKIP_AD")
+    wait_for("second unexpanded ad", lambda: in_clip("two"))
+    second = status()
+    assert second["currentTime"] == 8
+    ad = second["breakStatus"]
+    assert abs(ad["currentBreakTime"] - ad["currentBreakClipTime"] - 6) < 0.001
+    resumed = media_request(cast, "SKIP_AD")["status"][0]
+    assert resumed["currentTime"] == 8 and "breakStatus" not in resumed
+    if player:
+        wait_for("content clock resumes", lambda: 8.5 < mc.status.current_time < 12)
+    media_request(cast, "SEEK", currentTime=21, resumeState="PLAYBACK_PAUSE")
+    if player:
+        time.sleep(1)
+    wait_for("seek beyond both breaks", lambda: abs(status()["currentTime"] - 21) < 0.5)
+    relative = media_request(cast, "SEEK", relativeTime=-16)["status"][0]
+    assert abs(relative["currentTime"] - 5) < 0.5
+    assert "breakStatus" not in relative
     if not player:
         media_request(cast, "SET_VOLUME", volume={"level": 0.4, "muted": True})
         media_request(cast, "SET_VOLUME", volume={"muted": False})

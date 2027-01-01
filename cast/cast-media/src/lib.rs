@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 use cast_receiver::{messages::*, namespace::MEDIA, Channel, Sender};
 mod ads;
+pub use ads::stream_time;
 mod controls;
 mod queue;
 use queue::{Action, Edit, Queue};
@@ -66,6 +67,7 @@ pub struct PreloadKey {
 pub struct MediaSession {
     pub media_session_id: i64,
     pub player_state: PlayerState,
+    /// Physical player clock, including embedded breaks.
     pub current_time: f64,
     pub idle_reason: Option<IdleReason>,
     pub current_media: Option<MediaInfo>,
@@ -243,7 +245,13 @@ impl MediaSession {
         };
         Some(MediaStatus {
             break_status: ad.map(|clip| clip.status),
-            live_seekable_range: self.live_seekable_range.filter(|_| is_active),
+            live_seekable_range: self.live_seekable_range.filter(|_| is_active).map(|range| {
+                LiveSeekableRange {
+                    start: self.content_time(range.start),
+                    end: self.content_time(range.end),
+                    ..range
+                }
+            }),
             media_session_id: self.media_session_id,
             media: if is_idle {
                 None
@@ -251,7 +259,7 @@ impl MediaSession {
                 self.current_media.clone()
             },
             player_state: self.player_state,
-            current_time: self.current_time,
+            current_time: self.content_time(self.current_time),
             supported_media_commands: commands,
             volume: Some(self.volume.clone()),
             idle_reason: self.idle_reason,
@@ -451,6 +459,7 @@ impl MediaSession {
             (Some(clip), _) => clip,
             (_, d) => d.filter(|d| *d > 0.0)?,
         };
+        let end = self.stream_time(end);
         // Use the receiver guide's default window when full buffering isn't observed.
         let ready = if lead > 0.0 {
             self.current_time + lead >= end
@@ -674,14 +683,17 @@ impl MediaSession {
             _ if self.current_media.is_none() => None,
             R::Play(_) => return Some(Command::Play(id)),
             R::Pause(_) => return Some(Command::Pause(id)),
-            R::SkipAd(_) => self.active_ad().and_then(|clip| clip.skip_to).map(|end| {
-                self.skipped_until = Some(end);
-                Action::Seek(end)
-            }),
+            R::SkipAd(_) => {
+                if let Some(end) = self.active_ad().and_then(|clip| clip.skip_to) {
+                    self.skipped_until = Some(end);
+                    return Some(Command::Seek(id, end, None));
+                }
+                None
+            }
             R::Seek(r) => {
                 let position = r
                     .relative_time
-                    .map(|t| (self.current_time + t).max(0.0))
+                    .map(|t| (self.content_time(self.current_time) + t).max(0.0))
                     .or(r.current_time);
                 let state = match r.resume_state.as_deref() {
                     Some("PLAYBACK_START") => Some(Some(true)),
@@ -694,11 +706,7 @@ impl MediaSession {
                     if !t.is_finite() || t < 0.0 {
                         return None;
                     }
-                    self.skipped_until = None;
-                    Some(Action::Seek(
-                        self.live_seekable_range
-                            .map_or(t, |range| t.clamp(range.start, range.end)),
-                    ))
+                    Some(Action::Seek(t))
                 })
             }
             R::SetPlaybackRate(r) => {
@@ -781,7 +789,14 @@ impl MediaSession {
                 self.cancel_pending(channel).await;
                 Some(Command::Stop(id))
             }
-            Some(Action::Seek(time)) => Some(Command::Seek(id, time, resume)),
+            Some(Action::Seek(time)) => {
+                self.skipped_until = None;
+                let raw = self.stream_time(time);
+                let target = self
+                    .live_seekable_range
+                    .map_or(raw, |range| raw.clamp(range.start, range.end));
+                Some(Command::Seek(id, target, resume))
+            }
             Some(Action::Tracks) => Some(Command::Tracks(id)),
             Some(Action::Status) => {
                 let _ = channel.broadcast(MEDIA, &self.status_response(id)).await;
@@ -832,6 +847,18 @@ impl MediaSession {
             self.skipped_until = None;
         }
         self.idle_reason = reason;
+        if state == PlayerState::Playing {
+            if let Some(ad) = self.active_ad() {
+                if let Some(media) = &mut self.current_media {
+                    let br = &mut media.ads.breaks[ad.index];
+                    if br["isWatched"] != true {
+                        br["isWatched"] = json!(true);
+                        self.sync_queue_metadata();
+                    }
+                }
+            }
+        }
+        let duration = duration.map(|d| self.content_time(d));
         if let (Some(media), Some(duration)) = (&mut self.current_media, duration) {
             media.duration = Some(duration);
         }
@@ -843,6 +870,46 @@ impl MediaSession {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn embedded_breaks_pause_content_time_without_stopping_the_clip_clock() {
+        let request = serde_json::from_value(json!({"requestId":1,"media":{
+            "contentId":"show","breaks":[
+                {"id":"mid","isEmbedded":true,"position":10,"breakClipIds":["a","b"]},
+                {"id":"expanded","isEmbedded":true,"expanded":true,"position":18,"breakClipIds":["b"]},
+                {"id":"pre","isEmbedded":true,"position":0,"breakClipIds":["b"]},
+                {"id":"post","isEmbedded":true,"position":30,"breakClipIds":["a"]}],
+            "breakClips":[{"id":"a","duration":5,"whenSkippable":1},{"id":"b","duration":3}]
+        }})).unwrap();
+        let mut session = MediaSession::new(Volume::default());
+        session.begin_item(&request);
+        let mut at = |time| {
+            json!(session.report(PlayerState::Playing, time, Some(46.), None, 0))["status"][0]
+                .clone()
+        };
+        assert_eq!(at(1.)["currentTime"], 0.);
+        assert_eq!(at(5.)["currentTime"], 2.);
+        let mid = at(15.);
+        assert_eq!(mid["currentTime"], 10.);
+        assert_eq!(mid["media"]["duration"], 30.);
+        assert_eq!(mid["breakStatus"]["currentBreakTime"], 2.);
+        assert_eq!(mid["media"]["breaks"][0]["isWatched"], true);
+        let second = at(19.);
+        assert_eq!(second["currentTime"], 10.);
+        assert_eq!(second["breakStatus"]["currentBreakClipTime"], 1.);
+        assert_eq!(second["breakStatus"]["currentBreakTime"], 6.);
+        assert!(at(21.)["breakStatus"].is_null());
+        let expanded = at(30.);
+        assert_eq!(expanded["currentTime"], 19.);
+        assert_eq!(expanded["breakStatus"]["breakId"], "expanded");
+        assert_eq!(at(44.)["currentTime"], 30.);
+        assert_eq!(at(44.)["breakStatus"]["breakId"], "post");
+        assert_eq!(at(46.)["currentTime"], 30.);
+        assert_eq!(session.stream_time(0.), 0.);
+        assert_eq!(session.stream_time(10.), 13.);
+        assert_eq!(session.stream_time(11.), 22.);
+        assert_eq!(session.stream_time(30.), 41.);
+    }
 
     #[test]
     fn embedded_expanded_clips_follow_player_clock_and_gate_skip() {

@@ -351,6 +351,7 @@
     getBreakClipCurrentTimeSec: () => ads.manager.getBreakClipCurrentTimeSec(),
     getBreakClipDurationSec: () => ads.manager.getBreakClipDurationSec(),
     getCurrentTimeSec: () => state.currentTime ?? 0,
+    getRawCurrentTimeSec: () => state.rawCurrentTime ?? 0,
     getDurationSec: () => state.duration ?? 0,
     getPlayerState: () => state.playerState ?? "IDLE",
     load: async data => {

@@ -230,6 +230,7 @@ enum AppJob {
     PlaybackUpdate {
         ctx: AppContext,
         state: PlaybackState,
+        raw_time: f64,
     },
     /// The session is being torn down (final job).
     Stop {
@@ -323,7 +324,11 @@ async fn run_app_session(
                     tracing::debug!(namespace = %namespace, "app left message unhandled");
                 }
             }
-            AppJob::PlaybackUpdate { ctx, state } => app.on_playback_update(&ctx, state).await,
+            AppJob::PlaybackUpdate {
+                ctx,
+                state,
+                raw_time,
+            } => app.on_timeline_update(&ctx, state, raw_time).await,
             AppJob::Stop { ctx } => {
                 app.on_stop(&ctx).await;
                 break;
@@ -1262,7 +1267,10 @@ impl DeviceHub {
             }
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
-            AppPlaybackCommand::Seek(position) => self.seek(&session_id, 0, position, None).await,
+            AppPlaybackCommand::Seek(position) => {
+                let raw = session.coordinator.stream_time(position);
+                self.seek(&session_id, 0, raw, None).await;
+            }
             AppPlaybackCommand::Stop => self.stop_playback(&session_id, 0).await,
         }
     }
@@ -1295,7 +1303,6 @@ impl DeviceHub {
             } else {
                 self.attach_proxies(session_id, session_id, load_id, media)
             };
-        payload.start_time = media.start_time;
         payload.gapless = gapless;
         payload.preload_id = preload_id;
         payload.load_id = Some(load_id);
@@ -1343,7 +1350,8 @@ impl DeviceHub {
                 session.playing = true;
                 coordinator.current_media = Some(info.clone());
                 coordinator.sync_queue_metadata();
-                coordinator.current_time = media.start_time;
+                payload.start_time = coordinator.stream_time(media.start_time);
+                coordinator.current_time = payload.start_time;
                 let loading = coordinator.loading_response(request_id, &info);
                 coordinator.player_state = PlayerState::Buffering;
                 coordinator.idle_reason = None;
@@ -1388,6 +1396,11 @@ impl DeviceHub {
         let route = format!("{session_id}-preload-{id}");
         let generation = self.sessions[session_id].coordinator.generation + 1;
         let (_, mut payload) = self.attach_proxies(session_id, &route, generation, media.clone());
+        if let Some(ads) = &media.ads {
+            payload.start_time = cast_media::stream_time(ads, media.start_time);
+        } else if let Some(next) = coordinator.preload_request() {
+            payload.start_time = cast_media::stream_time(&next.media.ads, media.start_time);
+        }
         // Direct segment retries would waste the prefetch on CORS-restricted origins.
         let first = payload.streams.first_mut()?;
         payload.gapless = gapless;
@@ -1590,22 +1603,12 @@ impl DeviceHub {
             }
             PlayerReport::Error { code, .. } => {
                 tracing::warn!(session = %session_id, %code, "player error");
-                let (current_time, duration) = match self.sessions.get(&session_id) {
-                    Some(session) => (
-                        session.coordinator.current_time,
-                        session
-                            .coordinator
-                            .current_media
-                            .as_ref()
-                            .and_then(|m| m.duration),
-                    ),
-                    None => return,
-                };
+                let current_time = session.coordinator.current_time;
                 self.apply_state(
                     &session_id,
                     PlayerState::Idle,
                     current_time,
-                    duration,
+                    None,
                     Some(IdleReason::Error),
                     false,
                 )
@@ -1694,7 +1697,7 @@ impl DeviceHub {
         let clipped = player_state == PlayerState::Playing
             && coordinator
                 .clip_end()
-                .is_some_and(|end| current_time >= end);
+                .is_some_and(|end| current_time >= coordinator.stream_time(end));
         let finished = clipped
             || (player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Finished));
         if finished {
@@ -1786,12 +1789,12 @@ impl DeviceHub {
     }
 
     async fn notify_app(&self, session_id: &str) {
-        let (jobs, ctx, state) = match self.sessions.get(session_id) {
+        let (jobs, ctx, state, raw_time) = match self.sessions.get(session_id) {
             Some(session) => {
                 let coordinator = &session.coordinator;
                 let state = PlaybackState {
                     player_state: coordinator.player_state,
-                    current_time: coordinator.current_time,
+                    current_time: coordinator.content_time(coordinator.current_time),
                     duration: coordinator.current_media.as_ref().and_then(|m| m.duration),
                     idle_reason: coordinator.idle_reason,
                 };
@@ -1799,11 +1802,18 @@ impl DeviceHub {
                     session.jobs.clone(),
                     Self::callback_context(session, None),
                     state,
+                    coordinator.current_time,
                 )
             }
             None => return,
         };
-        let _ = jobs.send(AppJob::PlaybackUpdate { ctx, state }).await;
+        let _ = jobs
+            .send(AppJob::PlaybackUpdate {
+                ctx,
+                state,
+                raw_time,
+            })
+            .await;
     }
 
     fn unregister_proxies(&mut self, session_id: &str) {

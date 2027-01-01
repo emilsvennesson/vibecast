@@ -43,7 +43,7 @@ pub struct Config {
 
 fn load_data(load: &LoadRequest) -> Value {
     json!({"type":"LOAD","requestId":load.request_id,"media":load.media,
-        "currentTime":load.current_time,"autoplay":load.autoplay,"customData":load.custom_data,
+        "currentTime":cast_media::stream_time(&load.media.ads,load.current_time),"autoplay":load.autoplay,"customData":load.custom_data,
         "activeTrackIds":load.active_track_ids, "playbackRate":load.playback_rate})
 }
 
@@ -130,6 +130,11 @@ impl Handler for Host {
                         Command::Load(load) => {
                             if data["type"] != "LOAD" || data["queueData"]["items"].is_array() {
                                 data = load_data(&load);
+                            } else if load.current_time != 0. {
+                                data["currentTime"] = json!(cast_media::stream_time(
+                                    &load.media.ads,
+                                    load.current_time
+                                ));
                             }
                             media.current_media = Some(load.media);
                         }

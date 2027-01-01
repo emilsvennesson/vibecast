@@ -619,7 +619,12 @@ impl AppSession for Session {
     }
 
     async fn on_playback_update(&self, ctx: &AppContext, state: PlaybackState) {
+        let raw_time = state.current_time;
+        self.on_timeline_update(ctx, state, raw_time).await;
+    }
+    async fn on_timeline_update(&self, ctx: &AppContext, state: PlaybackState, raw_time: f64) {
         let data = json!({
+            "rawCurrentTime":raw_time,
             "currentTime":state.current_time,
             "duration":state.duration,
             "idleReason":state.idle_reason, "playerState":state.player_state
@@ -1053,6 +1058,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply, Some(json!(["first",{"value":42}])));
+    }
+
+    #[tokio::test]
+    async fn embedded_ads_expose_separate_content_and_raw_clocks() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          p.setMessageInterceptor("LOAD", r=>{
+            if (r.media.contentId==="verify" && (p.getCurrentTimeSec()!==8 ||
+                p.getRawCurrentTimeSec()!==15 || p.getDurationSec()!==45 ||
+                !p.getBreakManager().getBreakById("mid").isWatched)) throw Error();
+            r.media.breaks=[{id:"mid",position:8,isEmbedded:true,breakClipIds:["one"]}];
+            r.media.breakClips=[{id:"one",duration:6}];
+            r.media.contentUrl="https://media.example/test";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        app.session
+            .resolve_media(&ctx, &load("initial"))
+            .await
+            .unwrap();
+        app.session
+            .on_timeline_update(
+                &ctx,
+                PlaybackState {
+                    player_state: vibecast_sdk::PlayerState::Playing,
+                    current_time: 8.,
+                    duration: Some(45.),
+                    idle_reason: None,
+                },
+                15.,
+            )
+            .await;
+        app.session
+            .intercept_media(
+                &ctx,
+                None,
+                json!({"type":"MEDIA_STATUS","status":[{
+                    "mediaSessionId":1,"playerState":"PLAYING","currentTime":8.,
+                    "breakStatus":{"breakId":"mid","breakClipId":"one","currentBreakClipTime":3.}
+                }]}),
+            )
+            .await
+            .unwrap();
+        app.session
+            .resolve_media(&ctx, &load("verify"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

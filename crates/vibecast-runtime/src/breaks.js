@@ -60,6 +60,10 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
   }
   async function status(entry, requestId) {
     const next = entry.breakStatus;
+    if (next && entry.playerState === "PLAYING") {
+      const current = manager.getBreakById(next.breakId);
+      if (current) current.isWatched = true;
+    }
     const previous = active;
     const sameBreak = previous && next && previous.breakId === next.breakId;
     const sameClip = sameBreak && previous.breakClipId === next.breakClipId;
