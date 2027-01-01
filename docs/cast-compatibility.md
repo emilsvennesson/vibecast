@@ -539,8 +539,24 @@ separately from the decoder buffer and the duration. Buffered presentations
 do not advertise a Cast live window. A finite duration set by the receiver
 applies immediately. Otherwise the Cast duration is unknown until the
 presentation ends. For a finite duration the media element exposes a
-seekable range from zero to the duration. Physical seeks are still limited
-to retained fragments until the receiver can replenish missing ranges.
+seekable range from zero to the duration.
+
+Seeking within the retained range uses a player seek. For a missing range
+vibecast retires the old fragment URLs and tells the app the requested time
+through the media element's `seeking` event. The app must fetch and append
+the missing fragments. The buffer keeps its initialization data and releases
+the old media. Once all tracks cover the target, the player opens a fresh MPD
+under the same Cast media session.
+
+If the decoder's first playing or paused position differs from the requested
+start by more than one second, the receiver retries the seek once. It waits
+for a position within that tolerance before firing `seeked`. A newer seek or
+STOP supersedes the request. The 30-second timeout covers both appends and
+decoder startup.
+
+This is a single contiguous buffer. A refill discards the previous range
+and requires the same track configuration. It does not merge disjoint
+ranges or recover bytes without help from the app.
 
 Players use presentation seconds by default. A player with a playlist-relative
 clock sets `windowRelative: true` in state reports. It then uses raw seconds
@@ -561,8 +577,14 @@ requires playback to reach 36 seconds, a seek back to 30 seconds, replay
 past 37 seconds and natural completion after at least 42 seconds elapsed.
 Chrome also reports decoded video frames and audio bytes.
 
+`test mse-seek` repeats the evictions and seeks back to four seconds. The
+app supplies media starting at two seconds. The test checks the event
+sequence, resumed position, Cast media identity and duration. The simulated
+player also checks that a pause survives a superseding seek and that the
+previous MPD expires.
+
 Shaka in Chrome and Kodi 22 with InputStream Adaptive 22.3.25 completed
-both DASH workloads on macOS. In earlier comparisons Kodi intermittently
+all three DASH workloads on macOS. In earlier comparisons Kodi intermittently
 stalled at the end of generated HLS streams, so the receiver now generates
 only DASH. The tests cover separate clear AVC and AAC tracks. They do
 not measure gapless audio at the output or establish compatibility on
@@ -571,7 +593,7 @@ Android TV.
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on explicit range removal, timestamp offsets, append windows, seek recovery,
+  work on explicit range removal, timestamp offsets, append windows,
   gaps, representation changes, WebM and error recovery. Only continuous
   segments with one track per buffer are supported. Measure latency,
   sustained sync and memory on Android TV.

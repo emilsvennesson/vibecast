@@ -63,12 +63,11 @@ struct HubPlaybackController {
 impl PlaybackController for HubPlaybackController {
     async fn load(&self, mut media: PlaybackMedia) {
         vast::schedule(&mut media).await;
-        let _ = self
-            .tx
-            .send(HubEvent::AppPlayback(AppPlaybackEvent {
-                session_id: self.session_id.clone(),
-                command: AppPlaybackCommand::Load(media),
-            }))
+        self.send(AppPlaybackCommand::Load(media, None)).await;
+    }
+
+    async fn resume_seek(&self, generation: i64, media: PlaybackMedia) {
+        self.send(AppPlaybackCommand::Load(media, Some(generation)))
             .await;
     }
 
@@ -145,6 +144,7 @@ struct QueueBoundary {
 }
 
 enum HubEvent {
+    RefillExpired(String, i64),
     BreakResolved(String, stitched::Resolution),
     Prepared(String, u64, Box<PlaybackMedia>),
     QueuePage(
@@ -198,7 +198,7 @@ fn receiver_error(failure: &MediaResolveError, request_id: i64) -> Option<Value>
 }
 
 enum AppPlaybackCommand {
-    Load(PlaybackMedia),
+    Load(PlaybackMedia, Option<i64>),
     Metadata(String, MediaMetadata),
     Information(Box<MediaInfo>, bool),
     Status(StatusDelivery),
@@ -250,6 +250,7 @@ enum AppJob {
         namespace: String,
         data: Value,
     },
+    Seek(f64, Option<i64>),
     /// Canonical playback state changed.
     PlaybackUpdate {
         ctx: AppContext,
@@ -363,6 +364,7 @@ async fn run_app_session(
                     tracing::debug!(namespace = %namespace, "app left message unhandled");
                 }
             }
+            AppJob::Seek(position, refill) => app.on_seek(&ctx, position, refill).await,
             AppJob::PlaybackUpdate {
                 ctx,
                 state,
@@ -421,6 +423,13 @@ struct Preload {
     media: Option<Box<PlaybackMedia>>,
 }
 
+/// Keep a missing-range seek pending until the decoder reaches the target.
+struct Refill {
+    autoplay: bool,
+    decoder_start: Option<f64>,
+    retried: bool,
+}
+
 /// A running app session registered as a Cast transport (id == transport id).
 struct Session {
     channel: Channel,
@@ -432,6 +441,7 @@ struct Session {
     preload: Option<Preload>,
     routes: Option<PlaybackRoutes>,
     clock: crate::clock::PlayerClock,
+    refill: Option<Refill>,
     active_route: Option<Box<PlayerPreload>>,
     play_watched_break: bool,
     stitched: Option<stitched::Stitched>,
@@ -489,6 +499,7 @@ impl Session {
     }
 
     async fn cancel_load(&mut self) {
+        self.refill = None;
         self.discard_preload();
         if let Some(task) = self.resolving.take() {
             task.abort();
@@ -630,6 +641,21 @@ impl Handler for DeviceHub {
                 }
                 self.handle_media(&session_id, sender, data, breaks.as_deref())
                     .await;
+            }
+            HubEvent::RefillExpired(id, generation) => {
+                if self
+                    .sessions
+                    .get(&id)
+                    .is_some_and(|s| s.refill.is_some() && s.coordinator.generation == generation)
+                {
+                    self.player
+                        .send(PlayerCommand::Stop {
+                            session_id: id.clone(),
+                        })
+                        .await;
+                    self.fail_load(&id, 0, "", 0, &MediaResolveError::internal("SEEK_TIMEOUT"))
+                        .await;
+                }
             }
             HubEvent::BreakResolved(id, resolution) => {
                 if let Some(request) = self
@@ -807,6 +833,7 @@ impl Handler for DeviceHub {
             preload: None,
             routes: None,
             clock: Default::default(),
+            refill: None,
             active_route: None,
             play_watched_break: false,
             stitched: None,
@@ -960,8 +987,8 @@ impl DeviceHub {
                 self.media_load(sender.connection, id, &sender.id, load, envelope)
                     .await
             }
-            Command::Play(r) => self.play(id, r).await,
-            Command::Pause(r) => self.pause(id, r).await,
+            Command::Play(r) => self.set_playing(id, r, true).await,
+            Command::Pause(r) => self.set_playing(id, r, false).await,
             Command::SkipAd(r) => {
                 session.track_skip();
                 self.next_clip(id, r).await
@@ -1030,42 +1057,49 @@ impl DeviceHub {
         self.broadcast(transport, ns::MEDIA, &response).await;
     }
 
-    async fn play(&mut self, session_id: &str, request_id: i64) {
-        if let Some(session) = self.sessions.get(session_id) {
-            let c = &session.coordinator;
-            if let Some(range) = c.live_seekable_range {
-                if c.player_state == PlayerState::Paused && c.current_time < range.start {
-                    self.seek(session_id, request_id, range.start, Some(true))
-                        .await;
-                    return;
-                }
-            }
-        }
-        self.transition(session_id, request_id, |coordinator| {
-            coordinator.player_state = PlayerState::Playing;
-            coordinator.idle_reason = None;
-        })
-        .await;
+    async fn send_play_state(&self, id: &str, play: bool) {
+        let session_id = id.to_owned();
         self.player
-            .send(PlayerCommand::Play {
-                session_id: session_id.to_string(),
+            .send(if play {
+                PlayerCommand::Play { session_id }
+            } else {
+                PlayerCommand::Pause { session_id }
             })
             .await;
-        self.notify_app(session_id).await;
     }
 
-    async fn pause(&mut self, session_id: &str, request_id: i64) {
-        self.transition(session_id, request_id, |coordinator| {
-            coordinator.player_state = PlayerState::Paused;
-            coordinator.idle_reason = None;
+    async fn set_playing(&mut self, id: &str, request_id: i64, play: bool) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        if let Some(refill) = &mut session.refill {
+            // Remember changes while fetching. Only command an open decoder.
+            refill.autoplay = play;
+            let status = session.coordinator.status_response(request_id);
+            if session.playing {
+                self.send_play_state(id, play).await;
+            }
+            self.broadcast(id, ns::MEDIA, &status).await;
+            return;
+        }
+        let c = &session.coordinator;
+        if play && c.player_state == PlayerState::Paused {
+            if let Some(range) = c.live_seekable_range.filter(|r| c.current_time < r.start) {
+                self.seek(id, request_id, range.start, Some(true)).await;
+                return;
+            }
+        }
+        self.transition(id, request_id, |c| {
+            c.player_state = if play {
+                PlayerState::Playing
+            } else {
+                PlayerState::Paused
+            };
+            c.idle_reason = None;
         })
         .await;
-        self.player
-            .send(PlayerCommand::Pause {
-                session_id: session_id.to_string(),
-            })
-            .await;
-        self.notify_app(session_id).await;
+        self.send_play_state(id, play).await;
+        self.notify_app(id).await;
     }
 
     async fn seek(
@@ -1079,9 +1113,57 @@ impl DeviceHub {
             return;
         };
         let buffer = session.buffer();
-        // Until an app replenishes an evicted range, only retained fragments
-        // can satisfy a local seek. Keep this constraint out of Cast live status.
-        let position = buffer.map_or(position, |b| position.clamp(b.start, b.end));
+        let position = if buffer.is_some() || session.refill.is_some() {
+            session
+                .coordinator
+                .current_media
+                .as_ref()
+                .and_then(|m| m.duration)
+                .map_or(position, |duration| position.min(duration))
+        } else {
+            position
+        };
+        if session.refill.is_some()
+            || buffer.is_some_and(|b| position < b.start || position > b.end)
+        {
+            let play = resume
+                .or_else(|| session.refill.as_ref().map(|r| r.autoplay))
+                .unwrap_or(session.coordinator.player_state != PlayerState::Paused);
+            session.cancel_load().await;
+            session.playing = false;
+            session.refill = Some(Refill {
+                autoplay: play,
+                decoder_start: None,
+                retried: false,
+            });
+            session.coordinator.generation += 1;
+            let generation = session.coordinator.generation;
+            let tx = self.self_tx.clone();
+            let id = session_id.to_string();
+            session.resolving = Some(tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                let _ = tx.send(HubEvent::RefillExpired(id, generation)).await;
+            }));
+            self.unregister_proxies(session_id);
+            self.player
+                .send(PlayerCommand::Stop {
+                    session_id: session_id.into(),
+                })
+                .await;
+            self.transition(session_id, request_id, |c| {
+                c.current_time = position;
+                c.buffered_until = None;
+                c.player_state = PlayerState::Buffering;
+                c.idle_reason = None;
+            })
+            .await;
+            self.notify_app(session_id).await;
+            let _ = self.sessions[session_id]
+                .jobs
+                .send(AppJob::Seek(position, Some(generation)))
+                .await;
+            return;
+        }
         let start = buffer
             .map(|b| b.start)
             .or_else(|| session.coordinator.live_seekable_range.map(|r| r.start));
@@ -1106,19 +1188,15 @@ impl DeviceHub {
             })
             .await;
         if let Some(play) = resume {
-            self.player
-                .send(if play {
-                    PlayerCommand::Play {
-                        session_id: session_id.into(),
-                    }
-                } else {
-                    PlayerCommand::Pause {
-                        session_id: session_id.into(),
-                    }
-                })
-                .await;
+            self.send_play_state(session_id, play).await;
         }
         self.notify_app(session_id).await;
+        if buffer.is_some() {
+            let _ = self.sessions[session_id]
+                .jobs
+                .send(AppJob::Seek(position, None))
+                .await;
+        }
     }
 
     async fn stop_playback(&mut self, session_id: &str, request_id: i64) {
@@ -1170,6 +1248,7 @@ impl DeviceHub {
         let sender_id = source.to_string();
         let request_id = load.request_id;
         let session = self.sessions.get_mut(transport).unwrap();
+        session.refill = None;
         if let Some(previous) = session.resolving.take() {
             previous.abort();
         }
@@ -1277,10 +1356,44 @@ impl DeviceHub {
         };
 
         match command {
-            AppPlaybackCommand::Load(media) if media.streams.is_empty() => {
+            AppPlaybackCommand::Load(media, _) if media.streams.is_empty() => {
                 tracing::warn!(%session_id, "app tried to load media without streams");
             }
-            AppPlaybackCommand::Load(media) => {
+            AppPlaybackCommand::Load(mut media, Some(generation)) => {
+                let Some(refill) = &session.refill else {
+                    return;
+                };
+                if generation != session.coordinator.generation || session.playing {
+                    return;
+                }
+                // Only replace the physical decoder input. Keep Cast item,
+                // queue, metadata and timeline intact across the seek.
+                media.autoplay = refill.autoplay;
+                media.start_time = session.coordinator.current_time;
+                media.session_id.clone_from(&session_id);
+                let (_, mut payload, routes) =
+                    self.attach_proxies(&session_id, &session_id, generation, media);
+                let session = self.sessions.get_mut(&session_id).unwrap();
+                session.routes = routes;
+                session.playing = true;
+                payload.load_id = Some(generation);
+                payload.playback_rate = session.coordinator.playback_rate;
+                if session.coordinator.track_control
+                    && !session.coordinator.active_track_ids.is_empty()
+                {
+                    payload.active_track_ids = Some(session.coordinator.active_track_ids.clone());
+                }
+                let origin = session.buffer().map(|b| b.start);
+                payload.start_time = session.clock.seek(payload.start_time, origin);
+                session.refill.as_mut().unwrap().decoder_start = Some(payload.start_time);
+                self.player
+                    .send(PlayerCommand::Load {
+                        session_id,
+                        media: payload,
+                    })
+                    .await;
+            }
+            AppPlaybackCommand::Load(media, None) => {
                 session.queue_epoch += 1;
                 session.cancel_load().await;
                 session.coordinator.begin_app_load();
@@ -1441,8 +1554,8 @@ impl DeviceHub {
                 self.broadcast(&session_id, ns::MEDIA, &response).await;
             }
             AppPlaybackCommand::PlayWatchedBreak(enabled) => session.play_watched_break = enabled,
-            AppPlaybackCommand::Play => self.play(&session_id, 0).await,
-            AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
+            AppPlaybackCommand::Play => self.set_playing(&session_id, 0, true).await,
+            AppPlaybackCommand::Pause => self.set_playing(&session_id, 0, false).await,
             AppPlaybackCommand::Seek(position, breaks) => {
                 let raw = session
                     .coordinator
@@ -1737,6 +1850,7 @@ impl DeviceHub {
             Some(session) => {
                 let coordinator = &mut session.coordinator;
                 coordinator.set_idle(Some(IdleReason::Error));
+                session.refill = None;
                 session.playing = false;
                 coordinator.clear_media();
                 (
@@ -1790,6 +1904,32 @@ impl DeviceHub {
                 playback_rate_range,
                 ..
             } => {
+                if let Some(refill) = &mut session.refill {
+                    if player_state == PlayerState::Buffering {
+                        return;
+                    }
+                    // A load can apply the position before the stream is seekable.
+                    // Retry at most once on readiness. Ignore queued startup samples
+                    // until within one reporting interval of the requested position.
+                    if let Some(position) = refill.decoder_start.filter(|t| {
+                        player_state != PlayerState::Idle && (current_time - t).abs() > 1.0
+                    }) {
+                        if !refill.retried {
+                            refill.retried = true;
+                            self.player
+                                .send(PlayerCommand::Seek {
+                                    session_id,
+                                    position,
+                                })
+                                .await;
+                        }
+                        return;
+                    }
+                    session.refill = None;
+                    if let Some(timer) = session.resolving.take() {
+                        timer.abort();
+                    }
+                }
                 // An expanding playlist can look live to the decoder even for VOD.
                 let buffer = session.buffer();
                 let reported = live_seekable_range
@@ -2027,6 +2167,7 @@ impl DeviceHub {
                     .await;
             }
             session.playing = false;
+            session.refill = None;
             coordinator.report(
                 PlayerState::Idle,
                 current_time,

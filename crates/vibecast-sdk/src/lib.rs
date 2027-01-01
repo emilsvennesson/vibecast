@@ -396,6 +396,10 @@ pub trait AppSession: Send + Sync {
         self.on_playback_update(ctx, state).await;
     }
 
+    /// A seek in app-buffered media. When the target is missing, supply fresh
+    /// media with PlaybackController::resume_seek and the given generation.
+    async fn on_seek(&self, _ctx: &AppContext, _position: f64, _refill: Option<i64>) {}
+
     /// Called before the session is torn down.
     async fn on_stop(&self, _ctx: &AppContext) {}
 }

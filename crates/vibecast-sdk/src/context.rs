@@ -92,6 +92,8 @@ pub struct StatusDelivery {
 pub trait PlaybackController: Send + Sync {
     /// Replace the current media and start loading it.
     async fn load(&self, media: PlaybackMedia);
+    /// Replace the decoder input for a pending seek without starting a new Cast item.
+    async fn resume_seek(&self, _generation: i64, _media: PlaybackMedia) {}
     /// Enrich the active item without restarting playback. Missing fields are preserved.
     async fn update_metadata(&self, _content_id: String, _metadata: crate::MediaMetadata) {}
     /// Update the public media descriptor without changing the playback source.

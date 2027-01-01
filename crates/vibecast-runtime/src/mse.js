@@ -1,8 +1,8 @@
 // One attached media element per receiver. Native storage outlives the URL.
 globalThis.__installMediaSource = (canDisplayType, position, load, durationChanged) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
-  const makeRoom = __makeMediaRoom;
-  for (const key of ["__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
+  const makeRoom = __makeMediaRoom, reset = __resetMedia;
+  for (const key of ["__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
   const fire = (target,type) => target.dispatchEvent({type,target});
   const ranges = range => ({
     length:range ? 1 : 0,
@@ -13,8 +13,12 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   function start(source) {
     if (!source.requested || source.sent || !source.sourceBuffers.length ||
         source.sourceBuffers.some(b => !b.buffered.length)) return;
+    const el = source.element;
+    if (source.refill != null && (!el.buffered.length ||
+        el.buffered.start(0) > el.currentTime || el.buffered.end(0) <= el.currentTime)) return;
     source.sent = true;
-    load(source.element,source.id,source.duration);
+    load(el,source.id,source.duration,source.refill);
+    source.refill = null;
   }
   function setDuration(source, duration) {
     const el = source.element;
@@ -163,6 +167,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       el.currentSrc = el.src;
       source.requested = el.autoplay || el.hasAttribute("autoplay");
       source.sent = false;
+      source.refill = null;
       Promise.resolve().then(() => {
         if (active !== source) return;
         source.readyState = "open";
@@ -179,11 +184,33 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     if (key === "src") attach(this);
   };
   Object.assign(globalThis,{MediaSource,SourceBuffer});
-  return el => {
+  function seek(el, time, refill) {
+    if (!active || active.element !== el) return;
+    el._time = time;
+    el.seeking = true;
+    if (refill != null) {
+      const reopen = active.readyState === "ended";
+      active.readyState = "open";
+      active.sent = false;
+      active.refill = refill;
+      el.readyState = 1;
+      for (const buffer of active.sourceBuffers) {
+        if (buffer.updating) buffer.abort();
+        buffer.buffered = ranges(null);
+      }
+      el.buffered = ranges(null);
+      if (!reset(active.id)) throw Error("InvalidStateError");
+      if (reopen) fire(active,"sourceopen");
+    }
+    fire(el,"seeking");
+    if (refill != null && !el.paused) fire(el,"waiting");
+  }
+  function play(el) {
     if (active?.element !== el || active.sent) return false;
     active.requested = true;
     el.paused = false;
     start(active);
     return true;
-  };
+  }
+  return {play,seek};
 };

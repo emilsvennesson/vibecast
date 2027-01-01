@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from fixture import media_request
+from fixture import expect_error, media_request
 from sender import IDS, launch, send, wait_for
 
 
@@ -72,7 +72,7 @@ def probe(origin, url):
     inspect_mpd(origin, 6, False)
 
 
-def exercise(cast, origin, player):
+def exercise(cast, origin, player, recover):
     launch(cast, IDS["default"])
     tracks = [[f"init-stream{i}.m4s", *sorted(n for n in origin.fragments
                if n.startswith(f"chunk-stream{i}-"))] for i in [0, 1]]
@@ -122,6 +122,46 @@ def exercise(cast, origin, player):
             if index < 2:
                 feed(first + 2, first + 4)
             previous = start
+        if recover:
+            before = media_request(cast, "GET_STATUS")["status"][0]
+            channel = send(cast, "urn:x-cast:test.fragments", {"refill": [t[2:6] for t in tracks]})
+            try:
+                wait_for("receiver ready for seek", lambda: "armed" in channel.received)
+                mc.seek(4)
+                wait_for("seeking event for evicted media", lambda: "seeking" in channel.received, 5)
+                assert channel.received["seeking"]["time"] == 4
+                wait_for("refill and decoder restart", lambda: "seeked" in channel.received or
+                         "failure" in channel.received, 24)
+                assert "failure" not in channel.received, channel.received
+                assert channel.received["seeked"]["events"] == ["seeking","waiting","seeked"]
+                assert 3.8 <= channel.received["seeked"]["time"] < 6, channel.received["seeked"]
+                if player:
+                    wait_for("playback after refill", lambda: mc.status.player_state == "PLAYING"
+                             and 7 < mc.status.current_time < 10, 15)
+                else:
+                    assert origin.reloaded.endswith("index.mpd")
+                    with urlopen(urljoin(origin.reloaded, "video-1.m4s"), timeout=5) as reply:
+                        assert reply.read() == origin.fragments[tracks[0][3]]
+                after = media_request(cast, "GET_STATUS")["status"][0]
+                assert before["mediaSessionId"] == after["mediaSessionId"]
+                assert before["media"]["contentId"] == after["media"]["contentId"]
+                assert 3.9 <= after["currentTime"] < 10, after["currentTime"]
+                check_timeline(40)
+                if not player:
+                    expect_error(origin.mpd_url, 404)
+                    pending = media_request(cast, "SEEK", currentTime=1)["status"][0]
+                    assert pending["playerState"] == "BUFFERING" and pending["currentTime"] == 1
+                    previous_url = origin.reloaded
+                    media_request(cast, "PAUSE")
+                    media_request(cast, "SEEK", currentTime=4)
+                    wait_for("replacement seek stays paused", lambda: origin.reloaded != previous_url
+                             and mc.status.player_state == "PAUSED" and abs(mc.status.current_time - 4) < 0.1)
+                    expect_error(previous_url, 404)
+                mc.stop()
+                print("PASS seek into evicted media, receiver refill and stable Cast session", player or "simulated")
+                return
+            finally:
+                cast.unregister_handler(channel)
         if not player:
             inspect_window(origin)
             origin.player_seek = None

@@ -317,6 +317,27 @@ impl Presentation {
         }
     }
 
+    /// The old route has been retired. Keep the track configuration so the
+    /// app can resume appending media without repeating initialization data.
+    pub fn reset(&self) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        let mut used = 0;
+        for track in state.tracks.values_mut() {
+            let init = track.init.take();
+            used += init.as_ref().map_or(0, |i| i.bytes.len());
+            *track = Track {
+                init,
+                ..Default::default()
+            };
+        }
+        state.used = used;
+        state.ended = false;
+        state.availability_start = None;
+        true
+    }
+
     pub fn end(&self) -> bool {
         let Ok(mut state) = self.0.lock() else {
             return false;
@@ -565,6 +586,33 @@ mod tests {
         let range = source.buffered().unwrap();
         assert_eq!((range.start, range.end), (12., 18.));
         assert_eq!(source.read("audio-8.m4s").unwrap().0, fragment(8 * 3072));
+    }
+
+    #[test]
+    fn refill_reuses_initialization_and_releases_old_fragments_and_partial_boxes() {
+        let source = Presentation::default();
+        let mut audio = track();
+        audio.init.as_mut().unwrap().media_time = 0;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), audio);
+        source.append("audio", &fragment(30720)).unwrap();
+        assert!(source.end());
+        assert!(source.reset());
+        assert!(source.buffered().is_none());
+        assert!(source.read("audio-0.m4s").is_none());
+        assert!(source.read(source.entry()).is_none());
+        let next = fragment(3072);
+        source.append("audio", &next[..7]).unwrap();
+        assert!(source.reset());
+        assert_eq!(source.read("audio.mp4").unwrap().0.as_ref(), b"init");
+        source.append("audio", &next).unwrap();
+        assert_eq!(source.0.lock().unwrap().used, 4 + next.len());
+        assert_eq!(source.read("audio-0.m4s").unwrap().0, next);
+        assert!(source.end());
     }
 
     #[test]

@@ -168,6 +168,7 @@
   globalThis.Image = class Image extends Element { constructor() { super("img"); } };
   globalThis.HTMLMediaElement = class HTMLMediaElement extends Element {
     paused = true;
+    seeking = false;
     ended = false;
     readyState = 0;
     volume = 1;

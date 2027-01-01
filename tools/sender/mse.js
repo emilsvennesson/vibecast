@@ -19,6 +19,31 @@ context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if (event.data.refill) {
+      const events = [];
+      video.onwaiting = () => events.push("waiting");
+      video.onseeked = () => {
+        events.push("seeked");
+        if (video.seeking || video.buffered.start(0) > 4 || video.buffered.end(0) <= 4)
+          reply({type:"failure",step:"seek completion"});
+        else reply({type:"seeked", events,time:video.currentTime});
+      };
+      video.onseeking = async () => {
+        events.push("seeking");
+        reply({type:"seeking",time:video.currentTime});
+        if (video.currentTime === 1) return; // Hold the refill for a superseding seek.
+        try {
+          if (!video.seeking || video.buffered.length || source.duration !== 40)
+            throw Error("missing seek state");
+          for (const [i,buffer] of buffers.entries()) {
+            for (const name of event.data.refill[i])
+              await append(buffer,await (await fetch("/"+name)).arrayBuffer());
+          }
+        } catch(e) {reply({type:"failure",step:"refill",reason:e.message});}
+      };
+      reply({type:"armed"});
+      return;
+    }
     if (!source) {
       video = document.createElement("video");
       source = new MediaSource();

@@ -348,9 +348,12 @@ async fn apply(
                 }
             }
             Some("load") => {
-                player
-                    .load(media(ctx, data.clone(), None, loads.remove(&i), origin)?)
-                    .await
+                let media = media(ctx, data.clone(), None, loads.remove(&i), origin)?;
+                if let Some(generation) = action["refill"].as_i64() {
+                    player.resume_seek(generation, media).await;
+                } else {
+                    player.load(media).await;
+                }
             }
             Some("information") => {
                 if let Ok(mut info) =
@@ -724,6 +727,15 @@ impl AppSession for Session {
         } else {
             MessageDisposition::Unhandled
         }
+    }
+
+    async fn on_seek(&self, ctx: &AppContext, position: f64, refill: Option<i64>) {
+        let _ = self
+            .dispatch(
+                ctx,
+                json!({"type":"seek","position":position,"refill":refill}),
+            )
+            .await;
     }
 
     async fn on_playback_update(&self, ctx: &AppContext, state: PlaybackState) {

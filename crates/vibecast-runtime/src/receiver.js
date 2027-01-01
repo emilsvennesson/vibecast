@@ -465,8 +465,12 @@
   }
   let activeElement, elementMedia, statusContentId, nextLoad = 1;
   const proto = HTMLMediaElement.prototype;
-  const playSource = __installMediaSource(canDisplayType,
-    el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration) => {
+  const mediaSource = __installMediaSource(canDisplayType,
+    el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
+    if (refill != null) {
+      enqueue({type:"load",presentation:id,refill,data:{data:{media,currentTime:el.currentTime,autoplay:!el.paused}}});
+      return;
+    }
     activeElement = el;
     statusContentId = null;
     publicId = "media-element-" + nextLoad++;
@@ -499,7 +503,7 @@
     }
   };
   proto.play = async function() {
-    if (playSource(this)) return;
+    if (mediaSource.play(this)) return;
     const source = this.querySelector("source");
     const url = this.getAttribute("src") ? this.src : source?.src;
     if (!url || !/^(https?|blob):/.test(url)) throw Error("media URL required");
@@ -532,6 +536,7 @@
     if (state.duration != null) el.duration = state.duration;
     const status = state.playerState;
     if (status === "IDLE") {
+      el.seeking = false;
       activeElement = null;
       el.paused = true;
       el.ended = state.idleReason === "FINISHED";
@@ -545,8 +550,15 @@
       fire("loadedmetadata");
       fire("canplay");
     }
+    const sought = el.seeking;
+    if (sought) {
+      el.seeking = false;
+      el.readyState = 4;
+      fire("timeupdate");
+      fire("seeked");
+    }
     if (previous !== status) fire(el.paused ? "pause" : "playing");
-    fire("timeupdate");
+    if (!sought) fire("timeupdate");
   }
   const context = {
     canDisplayType, setLoggerLevel: noop,
@@ -860,6 +872,8 @@
       const callback = event.type === "SENDER_CONNECTED" ? "onSenderConnected" : "onSenderDisconnected";
       await manager[callback]?.(event);
       await system.fire(event.type, change);
+    } else if (event.type === "seek") {
+      mediaSource.seek(activeElement,event.position,event.refill);
     } else if (event.type === "state") {
       const previous = state;
       state = event.data;

@@ -349,7 +349,13 @@ def respond(ws, origin):
             if origin.page == "/mse":
                 import mse
                 assert cmd["media"]["streams"][0]["contentType"] == "application/dash+xml"
-                mse.probe(origin, url)
+                if hasattr(origin, "mpd_url"):
+                    assert origin.mpd_url != url
+                    assert media["loadId"] != cmd["media"]["loadId"]
+                    assert abs(cmd["media"]["startTime"] - 2) < 0.1, cmd["media"]["startTime"]
+                    origin.reloaded = url
+                else:
+                    mse.probe(origin, url)
             elif origin.page == "/blob":
                 assert re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/manifest/[^/]+/media/[a-f0-9]{32}",url)
                 origin.blob_url = url
@@ -1679,9 +1685,9 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
-    if name in ("mse","mse-window"):
+    if name in ("mse","mse-window","mse-seek"):
         import mse
-        return mse.exercise(cast, origin, player)
+        return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
         return exercise_blob(cast, origin)
     if name == "live":
@@ -1914,10 +1920,10 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name in ("mse","mse-window"):
+        if name in ("mse","mse-window","mse-seek"):
             import mse
             origin.page = "/mse"
-            mse.generate(stack, origin, name == "mse-window")
+            mse.generate(stack, origin, name != "mse")
         elif name == "live" and (chrome or kodi):
             origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"

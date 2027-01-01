@@ -773,6 +773,17 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         )?;
         let owner = host.clone();
         ctx.globals().set(
+            "__resetMedia",
+            Function::new(ctx.clone(), move |id: String| {
+                owner
+                    .presentation
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(key, source)| key == &id && source.reset())
+            })?,
+        )?;
+        let owner = host.clone();
+        ctx.globals().set(
             "__makeMediaRoom",
             Function::new(
                 ctx.clone(),
