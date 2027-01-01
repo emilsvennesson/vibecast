@@ -84,6 +84,28 @@ def register_frame_for(config):
 
 
 class StreamProtocolTests(unittest.TestCase):
+    def test_metadata_waits_for_active_item_and_does_not_restart_playback(self):
+        player = VibecastService.__new__(VibecastService)
+        player._state_lock = threading.RLock()
+        player._active_session_id = "session"
+        player._active_media = {"streams": [{"url": "https://example.test/movie"}]}
+        player._player = Mock()
+        player._av_started = False
+        player._pending_seek = 0
+        player._autoplay_enabled = True
+        player._report_state = Mock()
+        player._handle_metadata({"sessionId": "session", "title": "Movie"})
+        player._handle_metadata({"sessionId": "other", "title": "Stale"})
+        player._player.updateInfoTag.assert_not_called()
+        player.on_av_started()
+        item = player._player.getPlayingItem.return_value
+        item.getVideoInfoTag().setTitle.assert_called_once_with("Movie")
+        player._player.updateInfoTag.assert_called_once_with(item)
+        player._handle_metadata({"sessionId": "session", "subtitle": "Part II"})
+        item.getVideoInfoTag().setPlot.assert_called_once_with("Part II")
+        self.assertEqual(len(player._active_media["streams"]), 1)
+        player._player.play.assert_not_called()
+
     def test_resume_during_seek_debounce_preserves_the_pending_position(self):
         player = VibecastService.__new__(VibecastService)
         player._state_lock = threading.RLock()

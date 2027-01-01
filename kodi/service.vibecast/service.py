@@ -619,6 +619,9 @@ class VibecastService:
         if command_type == "load":
             self._handle_load(payload)
             return
+        if command_type == "metadata":
+            self._handle_metadata(payload)
+            return
         if command_type == "play":
             self._handle_play(payload)
             return
@@ -810,6 +813,8 @@ class VibecastService:
 
             self._active_session_id = session_id
             self._active_media = media
+            self._av_started = False
+            self._metadata_pending = False
             self._stream_queue = stream_queue
             self._state_hint = PLAYER_STATE_BUFFERING
             self._is_paused = False
@@ -840,6 +845,34 @@ class VibecastService:
             force=True,
         )
         self._clear_active_session(session_id)
+
+    def _handle_metadata(self, payload: dict[str, Any]) -> None:
+        with self._state_lock:
+            if self._active_media is None or payload.get("sessionId") != self._active_session_id:
+                return
+            for key in ("title", "subtitle", "images"):
+                if key in payload:
+                    self._active_media[key] = payload[key]
+            self._metadata_pending = True
+        self._refresh_metadata()
+
+    def _refresh_metadata(self) -> None:
+        with self._state_lock:
+            if not self._metadata_pending or not self._av_started or self._active_media is None:
+                return
+            self._metadata_pending = False
+            media = self._active_media.copy()
+
+        # Older Kodi versions lack getPlayingItem. Keep metadata for stream retries.
+        if not hasattr(self._player, "getPlayingItem"):
+            return
+        try:
+            item = self._player.getPlayingItem()
+            self._populate_metadata(item, media)
+            self._player.updateInfoTag(item)
+        except RuntimeError:
+            # Playback can end between receiving metadata and updating the item.
+            return
 
     def _handle_play(self, payload: dict[str, Any]) -> None:
         session_id = _coerce_str(payload.get("sessionId"))
@@ -1398,6 +1431,7 @@ class VibecastService:
     def on_av_started(self) -> None:
         with self._state_lock:
             session_id = self._active_session_id
+            self._av_started = True
             pending_seek = self._pending_seek
             autoplay_enabled = self._autoplay_enabled
             self._clear_deferred_seek_locked()
@@ -1408,6 +1442,7 @@ class VibecastService:
         if session_id is None:
             return
 
+        self._refresh_metadata()
         if pending_seek > 0 and self._player.isPlaying():
             self._player.seekTime(pending_seek)
 
