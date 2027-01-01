@@ -110,6 +110,7 @@ class StreamProtocolTests(unittest.TestCase):
         player = VibecastService.__new__(VibecastService)
         player._state_lock = threading.RLock()
         player._active_session_id = "session"
+        player._active_media = None
         player._is_paused = True
         player._player = Mock()
         player._report_state = Mock()
@@ -122,6 +123,37 @@ class StreamProtocolTests(unittest.TestCase):
             player._process_deferred_seek()
         player._player.seekTime.assert_called_once_with(15)
 
+
+    def test_track_selection_uses_cast_ids_and_per_item_tempo_support(self):
+        service = VibecastService.__new__(VibecastService)
+        service._state_lock = threading.RLock()
+        service._active_session_id = "session"
+        service._av_started = True
+        service._is_paused = False
+        service._config = config_with({})
+        service._player = Mock()
+        service._send_payload = Mock()
+        service._execute_json_rpc = Mock(side_effect=[
+            {"tempo": 1.0},
+            {"audiostreams": [{"index": 3, "language": "sv"}],
+             "currentaudiostream": {"index": 3}, "subtitles": None},
+            {"tempo": 1.25},
+        ])
+        media = {"loadId": 2, "tracks": [
+            {"trackId": 1, "type": "TEXT", "trackContentId": "https://example.test/a.vtt"}
+        ]}
+        service._active_media = media
+        service._discover_tracks(media)
+        self.assertEqual(media["activeTrackIds"], [2])
+        service._handle_command({"type": "tracks", "sessionId": "other", "activeTrackIds": [1]})
+        service._player.setSubtitles.assert_not_called()
+        service._handle_command({"type": "tracks", "sessionId": "session", "activeTrackIds": [1, 2]})
+        service._player.setAudioStream.assert_called_once_with(3)
+        service._player.setSubtitles.assert_called_once_with("https://example.test/a.vtt")
+        service._player.showSubtitles.assert_called_once_with(True)
+        self.assertEqual(service._send_payload.call_args.args[0]["loadId"], 2)
+        service._handle_command({"type": "rate", "sessionId": "session", "playbackRate": 1.25})
+        service._execute_json_rpc.assert_called_with("Player.SetTempo", {"playerid": 1, "tempo": 1.25})
 
     def test_signed_adaptive_urls_and_progressive_files(self):
         player = VibecastService.__new__(VibecastService)

@@ -29,7 +29,19 @@ pub async fn handle(media: &mut MediaSession, channel: &Channel, event: Event) {
                 }
                 Command::Play(id) => (id, PlayerState::Playing, media.current_time, None),
                 Command::Pause(id) => (id, PlayerState::Paused, media.current_time, None),
-                Command::Seek(id, time) => (id, media.player_state, time, None),
+                Command::Seek(id, time, resume) => (
+                    id,
+                    match resume {
+                        Some(true) => PlayerState::Playing,
+                        Some(false) => PlayerState::Paused,
+                        None => media.player_state,
+                    },
+                    time,
+                    None,
+                ),
+                Command::Tracks(id) | Command::Rate(id) => {
+                    (id, media.player_state, media.current_time, None)
+                }
                 Command::Stop(id) => (id, PlayerState::Idle, 0.0, Some(IdleReason::Cancelled)),
                 Command::Volume(_) => return,
             };

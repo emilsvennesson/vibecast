@@ -28,6 +28,8 @@ pub(crate) fn media_info(media: &PlaybackMedia) -> MediaInfo {
     MediaInfo {
         content_id,
         entity: None,
+        tracks: media.tracks.clone(),
+        text_track_style: media.text_track_style.clone(),
         content_type: primary
             .map(|stream| stream.content_type.clone())
             .unwrap_or_default(),

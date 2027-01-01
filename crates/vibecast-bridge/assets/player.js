@@ -226,6 +226,8 @@
         name: "Browser",
         capabilities: {
           platform: "browser",
+          playbackRateRange: [50, 200],
+          trackControl: true,
           drm: [{ system: "com.widevine.alpha" }, { system: "org.w3.clearkey" }],
           videoCodecs: detectVideoCodecs(),
           audioCodecs: ["aac", "opus"],
@@ -318,7 +320,12 @@
       playerState,
       currentTime,
     };
-    if (duration !== null) payload.duration = duration;
+    if (app.activeLoad?.ready && app.player?.isLive()) {
+      const {start, end} = app.player.seekRange();
+      if (Number.isFinite(start) && Number.isFinite(end)) {
+        payload.liveSeekableRange = {start, end, isMovingWindow: start > 0, isLiveDone: false};
+      }
+    } else if (duration !== null) payload.duration = duration;
     if (idleReason !== null) payload.idleReason = idleReason;
 
     wsSend(payload);
@@ -595,6 +602,109 @@
     return roles.length ? language + " (" + roles.join(", ") + ")" : language;
   }
 
+  // Map stable Cast IDs to Shaka's per-load variant and text track IDs.
+  async function prepareTracks(player, load) {
+    const supplied = load.media.tracks || [];
+    const tracks = new Map();
+    const used = new Set(supplied.map(track => track.trackId));
+    let nextId = 1;
+    function bind(type, source, requested) {
+      while (used.has(nextId)) nextId++;
+      const track = requested || {
+        type, trackId: nextId++, name: source.label || undefined,
+        language: source.language || "und", roles: source.roles || [],
+      };
+      tracks.set(track.trackId, { track, source });
+    }
+
+    const audio = new Map();
+    for (const variant of player.getVariantTracks()) {
+      if (variant.audioId != null || variant.audioCodec) audio.set(audioKey(variant), variant);
+    }
+    for (const source of audio.values()) {
+      const match = supplied.find(t => t.type === "AUDIO" && t.language === source.language &&
+        !tracks.has(t.trackId));
+      bind("AUDIO", source, match);
+    }
+    for (const source of player.getTextTracks()) {
+      const match = supplied.find(t => t.type === "TEXT" && !t.trackContentId &&
+        t.language === source.language && !tracks.has(t.trackId));
+      bind("TEXT", source, match);
+    }
+    for (const track of supplied) {
+      if (track.type !== "TEXT" || !track.trackContentId) continue;
+      if (load !== app.activeLoad) return;
+      try {
+        const source = await player.addTextTrackAsync(
+          track.trackContentId, track.language || "und",
+          track.subtype === "CAPTIONS" ? "captions" : "subtitles",
+          track.trackContentType || "text/vtt", "", track.name || "",
+        );
+        bind("TEXT", source, track);
+        // For progressive sources Shaka adds an HTML track. Chromium can
+        // leave it disabled even after selecting it through the player.
+        const native = Array.from(videoEl.querySelectorAll("track"))
+          .find(node => node.src === track.trackContentId);
+        if (native) tracks.get(track.trackId).native = native.track;
+      } catch {
+        pushLog("err", "Could not load a subtitle track");
+      }
+    }
+    load.tracks = tracks;
+  }
+
+  function reportTracks() {
+    const load = app.activeLoad;
+    if (!load?.ready || !load.tracks || !canSend()) return;
+    const variant = app.player.getVariantTracks().find(t => t.active);
+    const text = app.player.isTextTrackVisible() && app.player.getTextTracks().find(t => t.active);
+    const tracks = [];
+    const activeTrackIds = [];
+    for (const {track, source, native} of load.tracks.values()) {
+      tracks.push(track);
+      if (native ? native.mode === "showing" : track.type === "TEXT" ? text && source.id === text.id :
+          variant && audioKey(source) === audioKey(variant)) activeTrackIds.push(track.trackId);
+    }
+    const key = JSON.stringify(activeTrackIds);
+    if (load.lastTracks === key) return;
+    load.lastTracks = key;
+    app.ws.send(JSON.stringify({type: "tracks", sessionId: load.sessionId,
+      loadId: load.media.loadId, tracks, activeTrackIds}));
+  }
+
+  const captionStyle = document.createElement("style");
+  document.head.appendChild(captionStyle);
+  function applyTracks(load) {
+    const player = app.player;
+    const style = load.media.textTrackStyle || {};
+    const rules = [];
+    for (const [field, css] of [["foregroundColor", "color"], ["backgroundColor", "background-color"]]) {
+      if (/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(style[field])) rules.push(css + ":" + style[field]);
+    }
+    if (Number.isFinite(style.fontScale)) {
+      rules.push("font-size:" + Math.max(50, Math.min(300, style.fontScale * 100)) + "%");
+    }
+    captionStyle.textContent = "video::cue {" + rules.join(";") + "}";
+    if (!Array.isArray(load.media.activeTrackIds)) return;
+    const selected = load.media.activeTrackIds.map(id => load.tracks.get(id)).filter(Boolean);
+    const audio = selected.find(entry => entry.track.type === "AUDIO");
+    if (audio) {
+      const variants = player.getVariantTracks();
+      const current = variants.find(track => track.active);
+      const target = variants.find(track => audioKey(track) === audioKey(audio.source) &&
+        (!current || qualityKey(track) === qualityKey(current))) || audio.source;
+      player.selectAudioLanguage(target.language || "und", target.roles?.[0] || "");
+      player.selectVariantTrack(target, true, 2);
+    }
+    const text = selected.find(entry => entry.track.type === "TEXT");
+    player.setTextTrackVisibility(Boolean(text));
+    if (text) player.selectTextTrack(text.source);
+    for (const entry of load.tracks.values()) {
+      if (entry.native) entry.native.mode = entry === text ? "showing" : "disabled";
+    }
+    refreshTrackControls();
+  }
+
   function refreshTrackControls() {
     const player = app.player;
     if (player === null) return;
@@ -657,6 +767,7 @@
 
     trackControlsEl.hidden =
       qualityControlEl.hidden && audioControlEl.hidden && textControlEl.hidden;
+    reportTracks();
   }
 
   function resetTrackControls() {
@@ -977,7 +1088,9 @@
       const player = await ensurePlayer();
       if (app.activeLoad !== command) return;
       sendStateReport(command.sessionId, "BUFFERING", null, true);
-      const startTime = Number.isFinite(media.startTime) ? media.startTime : 0;
+      // A null start lets Shaka choose the live edge instead of the DVR window start.
+      const startTime = media.streamType === "LIVE" && !media.startTime ? null :
+        Number.isFinite(media.startTime) ? media.startTime : 0;
 
       pushLog("info", "Loading " + streams.length + " stream(s), startTime=" + startTime);
 
@@ -1045,7 +1158,12 @@
       }
 
       if (!loaded) throw new Error(lastErrorMessage);
+      await prepareTracks(player, command);
+      if (app.activeLoad !== command) return;
+      player.trickPlay(media.playbackRate || 1, false);
+      applyTracks(command);
       command.ready = true;
+      refreshTrackControls();
 
       if (media.autoplay === false) {
         videoEl.pause();
@@ -1102,6 +1220,19 @@
         });
         await handleLoad(command);
         break;
+      case "rate":
+        if (command.sessionId !== app.activeSessionId || !app.activeLoad) return;
+        app.activeLoad.media.playbackRate = command.playbackRate;
+        if (app.activeLoad.ready) app.player.trickPlay(command.playbackRate, false);
+        break;
+      case "tracks": {
+        const load = app.activeLoad;
+        if (command.sessionId !== app.activeSessionId || !load) return;
+        load.media.activeTrackIds = command.activeTrackIds;
+        load.media.textTrackStyle = command.textTrackStyle;
+        if (load.ready) applyTracks(load);
+        break;
+      }
       case "metadata": {
         if (command.sessionId !== app.activeSessionId || !app.activeLoad) return;
         const { title, subtitle, images } = command;

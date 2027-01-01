@@ -110,6 +110,9 @@ impl Resolution {
 /// translate these into their backend's own vocabulary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerCapabilities {
+    /// Supported playback rate bounds, in percent of normal playback.
+    pub playback_rate_range: Option<[u16; 2]>,
+    pub track_control: bool,
     /// The player's runtime platform.
     pub platform: Platform,
     /// DRM systems the player supports, with security levels.
@@ -165,6 +168,8 @@ impl Default for PlayerCapabilities {
     /// asserted. Used as a fallback until a player reports its real profile.
     fn default() -> Self {
         Self {
+            playback_rate_range: None,
+            track_control: false,
             platform: Platform::Other("unknown".to_string()),
             drm: Vec::new(),
             video_codecs: vec!["h264".to_string(), "hevc".to_string()],

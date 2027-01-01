@@ -71,6 +71,8 @@ pub struct MediaGetStatusRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadRequest {
+    pub active_track_ids: Option<Vec<i64>>,
+    pub playback_rate: Option<f64>,
     /// Request id.
     pub request_id: i64,
     /// Media descriptor to load.
@@ -132,8 +134,9 @@ pub struct SeekRequest {
     pub request_id: i64,
     /// Media session id.
     pub media_session_id: i64,
-    /// Target position in seconds.
-    pub current_time: f64,
+    /// Absolute position or offset from current playback in seconds.
+    pub current_time: Option<f64>,
+    pub relative_time: Option<f64>,
     /// Optional resume state.
     #[serde(default)]
     pub resume_state: Option<String>,
@@ -159,6 +162,26 @@ pub struct MediaSetVolumeRequest {
     pub media_session_id: i64,
     /// Volume fields to apply.
     pub volume: VolumeUpdate,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateRequest {
+    pub request_id: i64,
+    pub media_session_id: i64,
+    pub playback_rate: Option<f64>,
+    pub relative_playback_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackRequest {
+    pub request_id: i64,
+    pub media_session_id: i64,
+    pub active_track_ids: Option<Vec<i64>>,
+    pub text_track_style: Option<Value>,
+    pub enable_text_tracks: Option<bool>,
+    pub language: Option<String>,
 }
 
 /// Sender-supplied media and per-item playback options. IDs are assigned by the receiver.
@@ -187,6 +210,7 @@ pub struct QueueItem {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueLoadRequest {
+    pub playback_rate: Option<f64>,
     pub request_id: i64,
     pub items: Vec<QueueItem>,
     #[serde(default)]
@@ -252,6 +276,8 @@ pub enum MediaRequest {
     Stop(MediaStopRequest),
     /// SET_VOLUME.
     SetVolume(MediaSetVolumeRequest),
+    SetPlaybackRate(RateRequest),
+    EditTracksInfo(TrackRequest),
     /// QUEUE_LOAD.
     QueueLoad(QueueLoadRequest),
     QueueInsert(Box<QueueRequest>),
@@ -280,6 +306,8 @@ impl MediaRequest {
             MediaRequest::Seek(r) => r.request_id,
             MediaRequest::Stop(r) => r.request_id,
             MediaRequest::SetVolume(r) => r.request_id,
+            Self::SetPlaybackRate(r) => r.request_id,
+            Self::EditTracksInfo(r) => r.request_id,
             MediaRequest::QueueLoad(r) => r.request_id,
             Self::QueueInsert(r)
             | Self::QueueUpdate(r)
@@ -311,10 +339,24 @@ pub struct ExtendedStatus {
     pub media_session_id: Option<i64>,
 }
 
+/// DVR window in seconds on the same timeline as currentTime.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSeekableRange {
+    pub start: f64,
+    pub end: f64,
+    #[serde(default)]
+    pub is_moving_window: bool,
+    #[serde(default)]
+    pub is_live_done: bool,
+}
+
 /// A single media-session status entry within a MEDIA_STATUS response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_seekable_range: Option<LiveSeekableRange>,
     /// Media session id.
     pub media_session_id: i64,
     /// Current media (omitted while IDLE).
@@ -341,6 +383,8 @@ pub struct MediaStatus {
     /// Playback rate (1.0 playing, 0.0 otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_track_ids: Option<Vec<i64>>,
     /// Current queue item id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_item_id: Option<i64>,
@@ -539,6 +583,7 @@ mod tests {
     #[test]
     fn media_status_serializes_camel_case_and_omits_none() {
         let status = MediaStatus {
+            live_seekable_range: None,
             media_session_id: 2,
             media: None,
             player_state: PlayerState::Playing,
@@ -548,6 +593,7 @@ mod tests {
             idle_reason: None,
             custom_data: None,
             playback_rate: Some(1.0),
+            active_track_ids: None,
             current_item_id: Some(1),
             repeat_mode: Some(RepeatMode::RepeatOff),
             items: vec![],

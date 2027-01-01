@@ -93,6 +93,18 @@ impl Target {
 }
 
 impl Relay {
+    pub fn register_public(&self, raw: &str) -> Option<String> {
+        let url = Url::parse(raw).ok()?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return None;
+        }
+        let key = self.targets.lock().unwrap().insert(raw, HeaderMap::new());
+        Some(format!("media/{key}"))
+    }
+
     pub fn register(&self, raw: &str, route: &ManifestRoute) -> String {
         let Ok(url) = Url::parse(raw) else {
             return raw.to_owned();

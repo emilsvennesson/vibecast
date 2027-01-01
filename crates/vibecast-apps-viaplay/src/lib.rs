@@ -297,6 +297,8 @@ impl AppSession for ViaplaySession {
         );
 
         Ok(PlaybackMedia {
+            tracks: Vec::new(),
+            text_track_style: None,
             session_id: ctx.session_id.clone(),
             streams,
             stream_type: resolved_stream_type,
@@ -910,6 +912,8 @@ mod tests {
 
     fn load(custom_data: Option<Value>) -> LoadRequest {
         LoadRequest {
+            active_track_ids: None,
+            playback_rate: None,
             request_id: 1,
             media: MediaInfo {
                 content_id: "https://placeholder".into(),
@@ -923,6 +927,8 @@ mod tests {
                 duration: None,
                 custom_data: None,
                 entity: None,
+                tracks: Vec::new(),
+                text_track_style: None,
                 content_url: None,
                 media_category: None,
                 start_absolute_time: None,

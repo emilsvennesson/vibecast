@@ -195,6 +195,7 @@ async fn run_app_session(app: Arc<dyn AppSession>, mut jobs: mpsc::Receiver<AppJ
 struct Session {
     channel: Channel,
     playing: bool,
+    resolving: Option<tokio::task::JoinHandle<()>>,
     app_key: String,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
@@ -202,6 +203,15 @@ struct Session {
     /// Ordered mailbox for this session's app callbacks (run off the hub task).
     jobs: mpsc::Sender<AppJob>,
     worker: tokio::task::JoinHandle<()>,
+}
+
+impl Session {
+    async fn cancel_load(&mut self) {
+        if let Some(task) = self.resolving.take() {
+            task.abort();
+        }
+        self.coordinator.cancel_pending(&self.channel).await;
+    }
 }
 
 /// Construction parameters for the hub.
@@ -408,13 +418,17 @@ impl Handler for DeviceHub {
         let (jobs_tx, jobs_rx) = mpsc::channel(32);
         let worker = tokio::spawn(run_app_session(app.clone(), jobs_rx));
 
+        let mut coordinator = Coordinator::new(volume);
+        coordinator.playback_rate_range = self.capabilities.playback_rate_range;
+        coordinator.track_control = self.capabilities.track_control;
         let session = Session {
             channel,
             playing: false,
+            resolving: None,
             app_key: app_key.to_string(),
             app,
             ctx,
-            coordinator: Coordinator::new(volume),
+            coordinator,
             jobs: jobs_tx,
             worker,
         };
@@ -483,9 +497,10 @@ impl Handler for DeviceHub {
 }
 impl DeviceHub {
     async fn stop_session(&mut self, session_id: &str) {
-        let Some(session) = self.sessions.remove(session_id) else {
+        let Some(mut session) = self.sessions.remove(session_id) else {
             return;
         };
+        session.cancel_load().await;
         tracing::info!(session_id = %session_id, app_key = %session.app_key, "stopping session");
         if session.playing {
             self.player
@@ -528,7 +543,30 @@ impl DeviceHub {
             }
             Command::Play(r) => self.play(id, r).await,
             Command::Pause(r) => self.pause(id, r).await,
-            Command::Seek(r, time) => self.seek(id, r, time).await,
+            Command::Seek(r, time, resume) => {
+                self.seek(id, r, time, resume).await;
+            }
+            Command::Rate(r) | Command::Tracks(r) => {
+                let coordinator = &session.coordinator;
+                let command = if matches!(cmd, Command::Rate(_)) {
+                    PlayerCommand::Rate {
+                        session_id: id.into(),
+                        playback_rate: coordinator.playback_rate,
+                    }
+                } else {
+                    PlayerCommand::Tracks {
+                        session_id: id.into(),
+                        active_track_ids: coordinator.active_track_ids.clone(),
+                        text_track_style: coordinator
+                            .current_media
+                            .as_ref()
+                            .and_then(|media| media.text_track_style.clone()),
+                    }
+                };
+                let response = coordinator.status_response(r);
+                self.player.send(command).await;
+                self.broadcast(id, ns::MEDIA, &response).await;
+            }
             Command::Stop(r) => self.stop_playback(id, r).await,
             Command::Volume(_) => {
                 let volume = &session.coordinator.volume;
@@ -589,9 +627,22 @@ impl DeviceHub {
         self.notify_app(session_id).await;
     }
 
-    async fn seek(&mut self, session_id: &str, request_id: i64, position: f64) {
+    async fn seek(
+        &mut self,
+        session_id: &str,
+        request_id: i64,
+        position: f64,
+        resume: Option<bool>,
+    ) {
         self.transition(session_id, request_id, |coordinator| {
             coordinator.current_time = position;
+            if let Some(play) = resume {
+                coordinator.player_state = if play {
+                    PlayerState::Playing
+                } else {
+                    PlayerState::Paused
+                };
+            }
             coordinator.idle_reason = None;
         })
         .await;
@@ -601,12 +652,28 @@ impl DeviceHub {
                 position,
             })
             .await;
+        if let Some(play) = resume {
+            self.player
+                .send(if play {
+                    PlayerCommand::Play {
+                        session_id: session_id.into(),
+                    }
+                } else {
+                    PlayerCommand::Pause {
+                        session_id: session_id.into(),
+                    }
+                })
+                .await;
+        }
         self.notify_app(session_id).await;
     }
 
     async fn stop_playback(&mut self, session_id: &str, request_id: i64) {
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.cancel_load().await;
+        }
         self.transition(session_id, request_id, |coordinator| {
-            coordinator.loading = false;
+            coordinator.resolved();
             coordinator.set_idle(Some(IdleReason::Cancelled));
         })
         .await;
@@ -642,7 +709,11 @@ impl DeviceHub {
         let session_id = transport.to_string();
         let sender_id = source.to_string();
         let request_id = load.request_id;
-        tokio::spawn(async move {
+        let session = self.sessions.get_mut(transport).unwrap();
+        if let Some(previous) = session.resolving.take() {
+            previous.abort();
+        }
+        session.resolving = Some(tokio::spawn(async move {
             let result = app.resolve_media(&ctx, &load).await;
             let _ = self_tx
                 .send(HubEvent::MediaResolved(MediaResolved {
@@ -654,7 +725,7 @@ impl DeviceHub {
                     result,
                 }))
                 .await;
-        });
+        }));
     }
 
     async fn on_media_resolved(&mut self, resolved: MediaResolved) {
@@ -675,6 +746,7 @@ impl DeviceHub {
             return; // session stopped while resolving
         }
 
+        self.sessions.get_mut(&session_id).unwrap().resolving = None;
         let media = match result {
             Ok(media) => media,
             Err(failure) => {
@@ -709,6 +781,7 @@ impl DeviceHub {
                 tracing::warn!(%session_id, "app tried to load media without streams");
             }
             AppPlaybackCommand::Load(media) => {
+                session.cancel_load().await;
                 session.coordinator.begin_app_load();
                 self.start_resolved_media(&session_id, 0, media).await;
             }
@@ -750,7 +823,7 @@ impl DeviceHub {
             }
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
-            AppPlaybackCommand::Seek(position) => self.seek(&session_id, 0, position).await,
+            AppPlaybackCommand::Seek(position) => self.seek(&session_id, 0, position, None).await,
             AppPlaybackCommand::Stop => self.stop_playback(&session_id, 0).await,
         }
     }
@@ -762,7 +835,18 @@ impl DeviceHub {
         mut media: PlaybackMedia,
     ) {
         media.session_id = session_id.to_string();
-        let load_id = self.sessions[session_id].coordinator.generation;
+        let coordinator = &self.sessions[session_id].coordinator;
+        let load_id = coordinator.generation;
+        if let Some(original) = &coordinator.current_media {
+            if media.tracks.is_empty() {
+                media.tracks.clone_from(&original.tracks);
+            }
+            if media.text_track_style.is_none() {
+                media
+                    .text_track_style
+                    .clone_from(&original.text_track_style);
+            }
+        }
         let (media, mut payload) = self.attach_proxies(session_id, load_id, media);
         payload.load_id = Some(load_id);
 
@@ -781,8 +865,28 @@ impl DeviceHub {
                 let mut info = media_info(&media);
                 if let Some(original) = &coordinator.current_media {
                     info.entity.clone_from(&original.entity);
+                    info.start_absolute_time = original.start_absolute_time;
+                    if let Some(metadata) = &original.metadata {
+                        let mut merged = metadata.clone();
+                        if let Some(resolved) = info.metadata.take() {
+                            merged.title = resolved.title.or(merged.title);
+                            merged.subtitle = resolved.subtitle.or(merged.subtitle);
+                            if !resolved.images.is_empty() {
+                                merged.images = resolved.images;
+                            }
+                        }
+                        info.metadata = Some(merged);
+                    }
                 }
-                coordinator.loading = false;
+                coordinator.playback_rate_range = self.capabilities.playback_rate_range;
+                if coordinator.playback_rate_range.is_none() {
+                    coordinator.playback_rate = 1.0;
+                }
+                payload.playback_rate = coordinator.playback_rate;
+                if coordinator.track_control {
+                    payload.active_track_ids = coordinator.initial_tracks();
+                }
+                coordinator.resolved();
                 session.playing = true;
                 coordinator.current_media = Some(info.clone());
                 coordinator.current_time = media.start_time;
@@ -840,6 +944,16 @@ impl DeviceHub {
         );
         let mut payload = to_payload(&media);
         if let Some(base) = manifest_base {
+            // Sidecar captions are a separate origin and must never inherit the
+            // stream's authentication headers.
+            for track in &mut payload.tracks {
+                if track.kind == cast_messages::TrackType::Text {
+                    track.track_content_id = track.track_content_id.as_deref().and_then(|raw| {
+                        let path = proxy.relay.register_public(raw)?;
+                        Some(format!("{base}/{path}"))
+                    });
+                }
+            }
             for (index, stream) in payload.streams.iter_mut().enumerate() {
                 use vibecast_player_api::{manifest_route_suffix, ManifestKind, RouteId};
                 let id = RouteId::manifest(index);
@@ -906,7 +1020,7 @@ impl DeviceHub {
 
     async fn on_report(&mut self, report: PlayerReport) {
         let session_id = report.session_id().to_string();
-        let Some(session) = self.sessions.get(&session_id) else {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
         };
         if !session.playing
@@ -923,8 +1037,18 @@ impl DeviceHub {
                 current_time,
                 duration,
                 idle_reason,
+                live_seekable_range,
+                playback_rate_range,
                 ..
             } => {
+                let coordinator = &mut session.coordinator;
+                coordinator.live_seekable_range = live_seekable_range.filter(|range| {
+                    range.start >= 0.0 && range.start <= range.end && range.end.is_finite()
+                });
+                if let Some([min, max]) = playback_rate_range {
+                    coordinator.playback_rate_range =
+                        (min > 0 && min <= 100 && max >= 100).then_some([min, max]);
+                }
                 tracing::debug!(
                     session_id = %session_id,
                     state = ?player_state,
@@ -942,8 +1066,18 @@ impl DeviceHub {
                 )
                 .await;
             }
-            PlayerReport::Error { code, message, .. } => {
-                tracing::warn!(session = %session_id, %code, %message, "player error");
+            PlayerReport::Tracks {
+                tracks,
+                active_track_ids,
+                ..
+            } => {
+                if session.coordinator.report_tracks(tracks, active_track_ids) {
+                    let status = session.coordinator.status_response(0);
+                    self.broadcast(&session_id, ns::MEDIA, &status).await;
+                }
+            }
+            PlayerReport::Error { code, .. } => {
+                tracing::warn!(session = %session_id, %code, "player error");
                 let (current_time, duration) = match self.sessions.get(&session_id) {
                     Some(session) => (
                         session.coordinator.current_time,
@@ -979,6 +1113,9 @@ impl DeviceHub {
             return;
         };
         let coordinator = &mut session.coordinator;
+        if player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Error) {
+            coordinator.fail_pending(&session.channel).await;
+        }
         let clipped = player_state == PlayerState::Playing
             && coordinator
                 .clip_end()

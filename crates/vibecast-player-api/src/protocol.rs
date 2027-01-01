@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use cast_messages::{IdleReason, MediaImage, PlayerState, StreamType};
+use cast_messages::{IdleReason, LiveSeekableRange, MediaImage, PlayerState, StreamType, Track};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use vibecast_settings::SettingValue;
@@ -65,6 +65,14 @@ pub struct PlaybackStreamPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackMediaPayload {
+    #[serde(default = "normal_rate")]
+    pub playback_rate: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_track_ids: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_track_style: Option<Value>,
     /// Echo in player reports to discard events from a previous queue item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_id: Option<i64>,
@@ -99,6 +107,10 @@ pub struct PlaybackMediaPayload {
 impl Default for PlaybackMediaPayload {
     fn default() -> Self {
         Self {
+            playback_rate: 1.0,
+            tracks: Vec::new(),
+            active_track_ids: None,
+            text_track_style: None,
             load_id: None,
             streams: Vec::new(),
             stream_type: StreamType::default(),
@@ -111,6 +123,10 @@ impl Default for PlaybackMediaPayload {
             custom_data: empty_object(),
         }
     }
+}
+
+fn normal_rate() -> f64 {
+    1.0
 }
 
 fn default_true() -> bool {
@@ -146,6 +162,17 @@ pub enum PlayerCommand {
         subtitle: Option<String>,
         /// Poster / artwork images.
         images: Vec<MediaImage>,
+    },
+    /// Update speed without restarting playback.
+    Rate {
+        session_id: String,
+        playback_rate: f64,
+    },
+    /// Select audio and subtitle tracks on the active item.
+    Tracks {
+        session_id: String,
+        active_track_ids: Vec<i64>,
+        text_track_style: Option<Value>,
     },
     /// Resume playback.
     Play {
@@ -187,6 +214,8 @@ impl PlayerCommand {
         match self {
             PlayerCommand::Load { session_id, .. }
             | PlayerCommand::Metadata { session_id, .. }
+            | PlayerCommand::Rate { session_id, .. }
+            | PlayerCommand::Tracks { session_id, .. }
             | PlayerCommand::Play { session_id }
             | PlayerCommand::Pause { session_id }
             | PlayerCommand::Seek { session_id, .. }
@@ -221,6 +250,17 @@ pub enum PlayerReport {
         /// Reason for entering IDLE, if applicable.
         #[serde(default)]
         idle_reason: Option<IdleReason>,
+        #[serde(default)]
+        live_seekable_range: Option<LiveSeekableRange>,
+        #[serde(default)]
+        playback_rate_range: Option<[u16; 2]>,
+    },
+    /// Actual tracks discovered by the player after loading the stream.
+    Tracks {
+        session_id: String,
+        load_id: i64,
+        tracks: Vec<Track>,
+        active_track_ids: Vec<i64>,
     },
     /// Player error.
     Error {
@@ -238,6 +278,7 @@ pub enum PlayerReport {
 impl PlayerReport {
     pub fn load_id(&self) -> Option<i64> {
         match self {
+            Self::Tracks { load_id, .. } => Some(*load_id),
             Self::State { load_id, .. } | Self::Error { load_id, .. } => *load_id,
         }
     }
@@ -246,9 +287,9 @@ impl PlayerReport {
     #[must_use]
     pub fn session_id(&self) -> &str {
         match self {
-            PlayerReport::State { session_id, .. } | PlayerReport::Error { session_id, .. } => {
-                session_id
-            }
+            PlayerReport::Tracks { session_id, .. }
+            | PlayerReport::State { session_id, .. }
+            | PlayerReport::Error { session_id, .. } => session_id,
         }
     }
 }
@@ -267,6 +308,8 @@ pub struct PlayerRegistration {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PlayerCapabilitiesPayload {
+    pub playback_rate_range: Option<[u16; 2]>,
+    pub track_control: bool,
     pub platform: Option<String>,
     pub drm: Vec<DrmCapabilityPayload>,
     pub video_codecs: Vec<String>,
@@ -343,6 +386,17 @@ pub enum ClientMessage {
         duration: Option<f64>,
         #[serde(default)]
         idle_reason: Option<IdleReason>,
+        #[serde(default)]
+        live_seekable_range: Option<LiveSeekableRange>,
+        #[serde(default)]
+        playback_rate_range: Option<[u16; 2]>,
+    },
+    #[serde(rename = "tracks")]
+    Tracks {
+        session_id: String,
+        load_id: i64,
+        tracks: Vec<Track>,
+        active_track_ids: Vec<i64>,
     },
     #[serde(rename = "error")]
     Error {
@@ -371,6 +425,8 @@ impl ClientMessage {
                 current_time,
                 duration,
                 idle_reason,
+                live_seekable_range,
+                playback_rate_range,
             } => Some(PlayerReport::State {
                 session_id,
                 load_id,
@@ -378,6 +434,8 @@ impl ClientMessage {
                 current_time,
                 duration,
                 idle_reason,
+                live_seekable_range,
+                playback_rate_range,
             }),
             Self::Error {
                 session_id,
@@ -389,6 +447,17 @@ impl ClientMessage {
                 load_id,
                 code,
                 message,
+            }),
+            Self::Tracks {
+                session_id,
+                load_id,
+                tracks,
+                active_track_ids,
+            } => Some(PlayerReport::Tracks {
+                session_id,
+                load_id,
+                tracks,
+                active_track_ids,
             }),
             Self::Register { .. } | Self::SettingsUpdate { .. } => None,
         }
@@ -537,7 +606,7 @@ mod tests {
                 assert_eq!(player_state, PlayerState::Playing);
                 assert_eq!(current_time, 21.5);
             }
-            PlayerReport::Error { .. } => panic!("expected state report"),
+            _ => panic!("expected state report"),
         }
     }
 

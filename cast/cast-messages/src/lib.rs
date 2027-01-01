@@ -24,15 +24,16 @@ mod tests;
 
 pub use common::{
     ApplicationStatus, CastNamespace, IdleReason, MediaCategory, MediaImage, MediaInfo,
-    MediaMetadata, PlayerState, ReceiverStatus, StreamType, Volume, VolumeUpdate,
+    MediaMetadata, PlayerState, ReceiverStatus, StreamType, Track, TrackType, Volume, VolumeUpdate,
 };
 pub use connection::{CloseRequest, ConnectRequest, ConnectionMessage, SenderInfo};
 pub use discovery::{DeviceInfoResponse, GetDeviceInfoRequest};
 pub use media::{
-    media_command, ExtendedStatus, LoadFailedResponse, LoadRequest, MediaGetStatusRequest,
-    MediaInvalidRequestResponse, MediaRequest, MediaSetVolumeRequest, MediaStatus,
-    MediaStatusResponse, MediaStopRequest, PauseRequest, PlayRequest, QueueGetItemIdsRequest,
-    QueueItem, QueueItemIdsResponse, QueueLoadRequest, QueueRequest, RepeatMode, SeekRequest,
+    media_command, ExtendedStatus, LiveSeekableRange, LoadFailedResponse, LoadRequest,
+    MediaGetStatusRequest, MediaInvalidRequestResponse, MediaRequest, MediaSetVolumeRequest,
+    MediaStatus, MediaStatusResponse, MediaStopRequest, PauseRequest, PlayRequest,
+    QueueGetItemIdsRequest, QueueItem, QueueItemIdsResponse, QueueLoadRequest, QueueRequest,
+    RateRequest, RepeatMode, SeekRequest, TrackRequest,
 };
 pub use multizone::{MultizoneGetStatusRequest, MultizoneStatus, MultizoneStatusResponse};
 pub use patch::Patch;

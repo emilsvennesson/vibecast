@@ -204,6 +204,8 @@ fn playback(
     result.autoplay = load.autoplay;
     result.duration = item.duration;
     result.custom_data = item.custom_data;
+    result.tracks = item.tracks;
+    result.text_track_style = item.text_track_style;
     // An interceptor can replace the sender's MediaInfo with just a stream.
     for meta in item
         .metadata
@@ -213,7 +215,7 @@ fn playback(
         result.title = result.title.or_else(|| display_text(meta.title.as_deref()));
         result.subtitle = result
             .subtitle
-            .or_else(|| display_text(meta.subtitle.as_deref()));
+            .or_else(|| display_text(meta.subtitle.as_deref().or(meta.artist.as_deref())));
         if result.images.is_empty() {
             result.images.clone_from(&meta.images);
         }
@@ -306,10 +308,16 @@ impl AppSession for Session {
         ctx: &AppContext,
         r: &LoadRequest,
     ) -> Result<PlaybackMedia, MediaResolveError> {
-        let data = json!({
+        let mut data = json!({
             "type":"LOAD", "requestId":r.request_id, "media":r.media,
             "currentTime":r.current_time, "autoplay":r.autoplay, "customData":r.custom_data
         });
+        if let Some(rate) = r.playback_rate {
+            data["playbackRate"] = json!(rate);
+        }
+        if let Some(ids) = &r.active_track_ids {
+            data["activeTrackIds"] = json!(ids);
+        }
         let result = self
             .dispatch(ctx, json!({"type":"LOAD","data":data}))
             .await?;

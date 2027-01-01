@@ -298,6 +298,8 @@ impl PlayerManager {
 fn player_capabilities(payload: PlayerCapabilitiesPayload) -> PlayerCapabilities {
     let default = PlayerCapabilities::default();
     PlayerCapabilities {
+        playback_rate_range: payload.playback_rate_range,
+        track_control: payload.track_control,
         platform: payload.platform.map_or(default.platform, parse_platform),
         drm: payload
             .drm

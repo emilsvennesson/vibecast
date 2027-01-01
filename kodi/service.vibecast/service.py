@@ -500,6 +500,7 @@ class VibecastService:
             "hdrFormats": ["hdr10"] if cfg.hdr_enabled else [],
             "frameRates": [24, 25, 30, 50, 60],
             "subtitleFormats": ["ttml", "vtt"],
+            "trackControl": True,
         }
         if cfg.hdcp_level:
             capabilities["hdcpLevel"] = cfg.hdcp_level
@@ -621,6 +622,17 @@ class VibecastService:
             return
         if command_type == "metadata":
             self._handle_metadata(payload)
+            return
+        if command_type in ("tracks", "rate"):
+            with self._state_lock:
+                media = self._active_media
+                if media is None or payload.get("sessionId") != self._active_session_id:
+                    return
+                key = "activeTrackIds" if command_type == "tracks" else "playbackRate"
+                media[key] = payload[key]
+                if not self._av_started:
+                    return
+            self._apply_controls(media, command_type)
             return
         if command_type == "play":
             self._handle_play(payload)
@@ -1235,6 +1247,8 @@ class VibecastService:
             "playerState": player_state,
             "currentTime": current_time,
         }
+        if (self._active_media or {}).get("tempoSupported"):
+            payload["playbackRateRange"] = [80, 150]
         if duration is not None:
             payload["duration"] = duration
         if idle_reason is not None:
@@ -1288,14 +1302,15 @@ class VibecastService:
             return False
         return True
 
-    def _execute_json_rpc(self, method: str, params: dict[str, Any]) -> None:
+    def _execute_json_rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         payload = {
             "jsonrpc": "2.0",
             "id": 1,
             "method": method,
             "params": params,
         }
-        xbmc.executeJSONRPC(json.dumps(payload))
+        result = json.loads(xbmc.executeJSONRPC(json.dumps(payload))).get("result")
+        return result if isinstance(result, dict) else {}
 
     def _rewrite_if_loopback(self, url: str) -> str:
         if not self._config.rewrite_loopback_urls:
@@ -1430,6 +1445,79 @@ class VibecastService:
         self._next_state_report_at = now + STATE_REPORT_INTERVAL_SECONDS
         self._report_current_state(force=False)
 
+    def _discover_tracks(self, media: dict[str, Any]) -> None:
+        tracks = list(media.get("tracks", []))
+        used = {track["trackId"] for track in tracks}
+        self._stream_indices: dict[int, int] = {}
+        selected = []
+        # SetTempo can exist even when the stream or Kodi settings disable
+        # tempo control. Probe normal speed on this newly started item.
+        result = self._execute_json_rpc("Player.SetTempo", {
+            "playerid": 1 if self._player.isPlayingVideo() else 0, "tempo": 1.0,
+        })
+        media["tempoSupported"] = "tempo" in result
+        props = self._execute_json_rpc("Player.GetProperties", {
+            "playerid": 1 if self._player.isPlayingVideo() else 0,
+            "properties": ["audiostreams", "currentaudiostream", "subtitles",
+                           "currentsubtitle", "subtitleenabled"],
+        })
+        for kind, streams, current in (
+            ("AUDIO", "audiostreams", "currentaudiostream"),
+            ("TEXT", "subtitles", "currentsubtitle"),
+        ):
+            for stream in props.get(streams) or []:
+                language = stream.get("language") or "und"
+                track = next((t for t in tracks if t["type"] == kind
+                              and not t.get("trackContentId") and t.get("language") == language
+                              and t["trackId"] not in self._stream_indices), None)
+                if track is None:
+                    ident = 1
+                    while ident in used:
+                        ident += 1
+                    used.add(ident)
+                    track = {"type": kind, "trackId": ident, "language": language,
+                             "name": stream.get("name") or language}
+                    tracks.append(track)
+                self._stream_indices[track["trackId"]] = stream["index"]
+                if (kind == "AUDIO" or props.get("subtitleenabled")) and (
+                    (props.get(current) or {}).get("index") == stream["index"]
+                ):
+                    selected.append(track["trackId"])
+        media["tracks"] = tracks
+        media.setdefault("activeTrackIds", selected)
+
+    def _apply_controls(self, media: dict[str, Any], command: str | None = None) -> None:
+        if command == "rate" and media.get("tempoSupported") and not self._is_paused:
+            self._execute_json_rpc("Player.SetTempo", {
+                "playerid": 1 if self._player.isPlayingVideo() else 0,
+                "tempo": float(media["playbackRate"]),
+            })
+        if command == "rate" or not media.get("tracks"):
+            return
+        selected = media["activeTrackIds"]
+        subtitles = False
+        for track in media["tracks"]:
+            ident = track["trackId"]
+            if ident not in selected:
+                continue
+            index = self._stream_indices.get(ident)
+            if track["type"] == "AUDIO" and index is not None:
+                self._player.setAudioStream(index)
+            elif track["type"] == "TEXT":
+                url = track.get("trackContentId", "")
+                if index is not None:
+                    self._player.setSubtitleStream(index)
+                elif urlparse(url).scheme in ("http", "https"):
+                    self._player.setSubtitles(self._rewrite_if_loopback(url))
+                else:
+                    continue
+                subtitles = True
+        if self._player.isPlayingVideo():
+            self._player.showSubtitles(subtitles)
+        self._send_payload({"type": "tracks", "sessionId": self._active_session_id,
+                            "loadId": media["loadId"], "tracks": media["tracks"],
+                            "activeTrackIds": selected})
+
     def on_av_started(self) -> None:
         with self._state_lock:
             session_id = self._active_session_id
@@ -1445,6 +1533,10 @@ class VibecastService:
             return
 
         self._refresh_metadata()
+        media = self._active_media
+        if media and media.get("loadId") is not None:
+            self._discover_tracks(media)
+            self._apply_controls(media)
         if pending_seek > 0 and self._player.isPlaying():
             self._player.seekTime(pending_seek)
 
@@ -1472,6 +1564,8 @@ class VibecastService:
             self._state_hint = PLAYER_STATE_PLAYING
             self._is_paused = False
         if session_id is not None:
+            if self._active_media and self._active_media.get("tempoSupported"):
+                self._apply_controls(self._active_media, "rate")
             self._report_state(session_id, PLAYER_STATE_PLAYING, force=True)
 
     def on_playback_seek(self) -> None:

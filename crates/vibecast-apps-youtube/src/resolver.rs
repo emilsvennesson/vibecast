@@ -452,6 +452,8 @@ fn playback_media(
         .unwrap_or_default();
 
     Ok(PlaybackMedia {
+        tracks: Vec::new(),
+        text_track_style: None,
         session_id: String::new(),
         streams: vec![PlaybackStream::inline_manifest(
             manifest,

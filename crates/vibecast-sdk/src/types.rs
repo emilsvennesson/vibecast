@@ -143,6 +143,9 @@ impl PlaybackStream {
 /// Canonical media description returned by an app's `resolve_media`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackMedia {
+    /// Tracks supplied by the receiver, if it replaced the sender's list.
+    pub tracks: Vec<cast_messages::Track>,
+    pub text_track_style: Option<Value>,
     /// Owning session id.
     pub session_id: String,
     /// Stream candidates in preference order.
@@ -179,6 +182,8 @@ impl PlaybackMedia {
             session_id: session_id.into(),
             streams,
             stream_type,
+            tracks: Vec::new(),
+            text_track_style: None,
             content_id: None,
             title: None,
             subtitle: None,

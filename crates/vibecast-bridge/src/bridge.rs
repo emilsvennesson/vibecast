@@ -625,6 +625,7 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
                     Some(Ok(Message::Text(text))) => {
                         match serde_json::from_str::<ClientMessage>(text.as_str()) {
                             Ok(message @ ClientMessage::State { .. })
+                            | Ok(message @ ClientMessage::Tracks { .. })
                             | Ok(message @ ClientMessage::Error { .. }) => {
                                 if let Some(report) = message.into_report() {
                                     let _ = reports_tx.send(report).await;
@@ -1090,7 +1091,7 @@ mod tests {
                 assert_eq!(session_id, "s1");
                 assert_eq!(player_state, PlayerState::Playing);
             }
-            PlayerReport::Error { .. } => panic!("expected state report"),
+            _ => panic!("expected state report"),
         }
 
         // Closing the socket emits Disconnected.

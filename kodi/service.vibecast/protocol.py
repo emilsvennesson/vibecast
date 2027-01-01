@@ -6,7 +6,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 
-PLAYBACK_MESSAGE_TYPES = frozenset({"load", "metadata", "play", "pause", "seek", "stop", "volume"})
+PLAYBACK_MESSAGE_TYPES = frozenset({"load", "metadata", "play", "pause", "seek", "stop", "volume", "tracks", "rate"})
 SETTINGS_SNAPSHOT = "settingsSnapshot"
 SETTINGS_UPDATE_RESULT = "settingsUpdateResult"
 

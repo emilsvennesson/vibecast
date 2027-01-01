@@ -1,6 +1,7 @@
 //! Optional media commands and Cast playback status, independent of the player.
 #![forbid(unsafe_code)]
 use cast_receiver::{messages::*, namespace::MEDIA, Channel, Sender};
+mod controls;
 mod queue;
 use queue::{Action, Edit, Queue};
 use serde_json::{json, Value};
@@ -62,6 +63,12 @@ pub struct MediaSession {
     /// Changes on every physical load, including transitions inside one media session.
     pub generation: i64,
     pub loading: bool,
+    pending: Option<(Sender, i64)>,
+    pub live_seekable_range: Option<LiveSeekableRange>,
+    pub playback_rate: f64,
+    pub playback_rate_range: Option<[u16; 2]>,
+    pub track_control: bool,
+    pub active_track_ids: Vec<i64>,
 }
 
 impl MediaSession {
@@ -76,6 +83,12 @@ impl MediaSession {
             queue: Queue::default(),
             generation: 0,
             loading: false,
+            pending: None,
+            live_seekable_range: None,
+            playback_rate: 1.0,
+            playback_rate_range: None,
+            track_control: false,
+            active_track_ids: Vec::new(),
         }
     }
 
@@ -89,8 +102,12 @@ impl MediaSession {
     /// Clear the current media descriptors.
     pub fn clear_media(&mut self) {
         self.current_media = None;
+        self.live_seekable_range = None;
         self.queue = Queue::default();
-        self.loading = false;
+        self.active_track_ids.clear();
+        self.playback_rate = 1.0;
+        self.resolved();
+        self.pending = None;
         self.generation += 1;
     }
 
@@ -121,16 +138,29 @@ impl MediaSession {
             PlayerState::Playing | PlayerState::Paused | PlayerState::Buffering
         );
         let commands = if is_active {
-            media_command::ACTIVE | self.queue.flags()
+            let mut flags = media_command::ACTIVE | self.queue.flags();
+            if self.playback_rate_range.is_some() {
+                flags |= media_command::PLAYBACK_RATE;
+            }
+            if self.track_control
+                && self
+                    .current_media
+                    .as_ref()
+                    .is_some_and(|m| !m.tracks.is_empty())
+            {
+                flags |= media_command::EDIT_TRACKS;
+            }
+            flags
         } else {
             media_command::IDLE
         };
         let playback_rate = if self.player_state == PlayerState::Playing {
-            1.0
+            self.playback_rate
         } else {
             0.0
         };
         Some(MediaStatus {
+            live_seekable_range: self.live_seekable_range.filter(|_| is_active),
             media_session_id: self.media_session_id,
             media: if is_idle {
                 None
@@ -144,6 +174,8 @@ impl MediaSession {
             idle_reason: self.idle_reason,
             custom_data: None,
             playback_rate: Some(playback_rate),
+            active_track_ids: (is_active && self.track_control)
+                .then(|| self.active_track_ids.clone()),
             current_item_id: (!is_idle).then_some(self.queue.current.max(1)),
             repeat_mode: is_active.then_some(self.queue.repeat),
             items: if is_active {
@@ -160,6 +192,7 @@ impl MediaSession {
     /// Build an IDLE + LOADING extended status during media resolution.
     pub fn loading_response(&self, request_id: i64, media: &MediaInfo) -> MediaStatusResponse {
         let status = MediaStatus {
+            live_seekable_range: None,
             media_session_id: self.media_session_id,
             media: Some(media.clone()),
             player_state: PlayerState::Idle,
@@ -168,7 +201,8 @@ impl MediaSession {
             volume: Some(self.volume.clone()),
             idle_reason: None,
             custom_data: None,
-            playback_rate: Some(1.0),
+            playback_rate: Some(self.playback_rate),
+            active_track_ids: self.track_control.then(|| self.active_track_ids.clone()),
             current_item_id: Some(self.queue.current.max(1)),
             repeat_mode: Some(self.queue.repeat),
             items: self.status_items(),
@@ -195,6 +229,8 @@ pub fn loading_media_info(request: &LoadRequest) -> MediaInfo {
     MediaInfo {
         content_id: request.media.content_id.clone(),
         entity: request.media.entity.clone(),
+        tracks: request.media.tracks.clone(),
+        text_track_style: request.media.text_track_style.clone(),
         content_type,
         stream_type: StreamType::None,
         metadata: request.media.metadata.clone(),
@@ -202,8 +238,8 @@ pub fn loading_media_info(request: &LoadRequest) -> MediaInfo {
         custom_data: None,
         content_url: None,
         media_category: Some(MediaCategory::Video),
-        start_absolute_time: None,
-        is_live_media: None,
+        start_absolute_time: request.media.start_absolute_time,
+        is_live_media: request.media.is_live_media,
     }
 }
 
@@ -212,7 +248,9 @@ pub enum Command {
     Load(Box<LoadRequest>),
     Play(i64),
     Pause(i64),
-    Seek(i64, f64),
+    Seek(i64, f64, Option<bool>),
+    Rate(i64),
+    Tracks(i64),
     Stop(i64),
     Volume(i64),
 }
@@ -236,6 +274,25 @@ impl MediaSession {
             .then(|| json!({"repeatMode":self.queue.repeat, "sequenceNumber":self.queue.sequence}))
     }
 
+    pub fn initial_tracks(&self) -> Option<Vec<i64>> {
+        self.queue.active()?.active_track_ids.clone()
+    }
+
+    /// Notify the originating sender if another load or STOP took its place.
+    pub async fn cancel_pending(&mut self, channel: &Channel) {
+        if let Some((sender, request)) = self.pending.take() {
+            let _ = channel
+                .reply(
+                    &sender,
+                    MEDIA,
+                    &json!({
+                        "type": "LOAD_CANCELLED", "requestId": request
+                    }),
+                )
+                .await;
+        }
+    }
+
     pub fn begin_app_load(&mut self) {
         self.clear_media();
         self.media_session_id += 1;
@@ -244,6 +301,8 @@ impl MediaSession {
 
     fn begin_item(&mut self, load: &LoadRequest) {
         self.generation += 1;
+        self.active_track_ids = load.active_track_ids.clone().unwrap_or_default();
+        self.live_seekable_range = None;
         self.loading = true;
         self.set_idle(None);
         self.current_media = Some(loading_media_info(load));
@@ -255,6 +314,7 @@ impl MediaSession {
             return None;
         }
         let load = self.queue.advance()?;
+        self.pending = None;
         self.begin_item(&load);
         Some(Box::new(load))
     }
@@ -266,7 +326,13 @@ impl MediaSession {
     }
 
     fn queue_load(&mut self, request: QueueLoadRequest) -> Option<Action> {
-        let (queue, load) = Queue::from_load(request)?;
+        let rate = request.playback_rate.unwrap_or(1.0);
+        if rate != 1.0 && !self.supports_rate(rate) {
+            return None;
+        }
+        let (queue, mut load) = Queue::from_load(request)?;
+        load.playback_rate = Some(rate);
+        self.playback_rate = rate;
         self.queue = queue;
         self.media_session_id += 1;
         Some(Action::Load(Box::new(load)))
@@ -288,14 +354,18 @@ impl MediaSession {
                 queue.as_object_mut()?.remove("startTime");
                 queue["currentTime"] = time.clone();
             }
-            if let Some(autoplay) = data.get("autoplay").and_then(Value::as_bool) {
-                let index = queue["startIndex"].as_u64().unwrap_or_default() as usize;
-                if let Some(item) = queue["items"].get_mut(index).filter(|v| v.is_object()) {
-                    item["autoplay"] = json!(autoplay);
+            let index = queue["startIndex"].as_u64().unwrap_or_default() as usize;
+            if let Some(item) = queue["items"].get_mut(index).filter(|v| v.is_object()) {
+                for key in ["autoplay", "activeTrackIds"] {
+                    if !data[key].is_null() {
+                        item[key] = data[key].take();
+                    }
                 }
             }
-            if !data["customData"].is_null() {
-                queue["customData"] = data["customData"].take();
+            for key in ["customData", "playbackRate"] {
+                if !data[key].is_null() {
+                    queue[key] = data[key].take();
+                }
             }
             data = queue;
         }
@@ -332,9 +402,20 @@ impl MediaSession {
                 .await;
             return None;
         }
+        let mut resume = None;
         let mut change = None;
         let action = match request {
-            R::Load(mut load) if load.current_time >= 0.0 => {
+            R::Load(mut load)
+                if load.current_time >= 0.0
+                    && load
+                        .playback_rate
+                        .is_none_or(|rate| rate == 1.0 || self.supports_rate(rate))
+                    && controls::valid_tracks(
+                        &load.media.tracks,
+                        load.active_track_ids.as_deref().unwrap_or_default(),
+                    ) =>
+            {
+                self.playback_rate = load.playback_rate.unwrap_or(1.0);
                 tracing::debug!(
                     request_id = id,
                     has_id = !load.media.content_id.is_empty(),
@@ -375,9 +456,47 @@ impl MediaSession {
             _ if self.current_media.is_none() => None,
             R::Play(_) => return Some(Command::Play(id)),
             R::Pause(_) => return Some(Command::Pause(id)),
-            R::Seek(r) if r.current_time >= 0.0 => Some(Action::Seek(r.current_time)),
+            R::Seek(r) => {
+                let position = r
+                    .relative_time
+                    .map(|t| (self.current_time + t).max(0.0))
+                    .or(r.current_time);
+                let state = match r.resume_state.as_deref() {
+                    Some("PLAYBACK_START") => Some(Some(true)),
+                    Some("PLAYBACK_PAUSE") => Some(Some(false)),
+                    None => Some(None),
+                    _ => None,
+                };
+                state.zip(position).and_then(|(play, t)| {
+                    resume = play;
+                    if !t.is_finite() || t < 0.0 {
+                        return None;
+                    }
+                    Some(Action::Seek(
+                        self.live_seekable_range
+                            .map_or(t, |range| t.clamp(range.start, range.end)),
+                    ))
+                })
+            }
+            R::SetPlaybackRate(r) => {
+                let rate = r.playback_rate.or_else(|| {
+                    r.relative_playback_rate
+                        .map(|factor| factor * self.playback_rate)
+                });
+                if let Some(rate) = rate.filter(|r| self.supports_rate(*r)) {
+                    self.playback_rate = rate;
+                    return Some(Command::Rate(id));
+                }
+                None
+            }
+            R::EditTracksInfo(r) => {
+                if self.edit_tracks(r).is_some() {
+                    return Some(Command::Tracks(id));
+                }
+                None
+            }
             R::Stop(_) => Some(Action::Stop),
-            R::SetVolume(r) => {
+            R::SetVolume(r) if r.volume.level.set().is_none_or(|v| (0.0..=1.0).contains(v)) => {
                 self.volume.apply_update(&r.volume);
                 let _ = channel.broadcast(MEDIA, &self.status_response(id)).await;
                 return Some(Command::Volume(id));
@@ -407,7 +526,15 @@ impl MediaSession {
                     }
                     _ => Edit::Update,
                 };
+                let selection_changed = r.items.iter().any(|patch| {
+                    patch["itemId"] == self.queue.current && patch.get("activeTrackIds").is_some()
+                });
                 self.queue.edit(edit, *r).map(|(action, event)| {
+                    if selection_changed && self.track_control && matches!(action, Action::Status) {
+                        self.active_track_ids = self.initial_tracks().unwrap_or_default();
+                        change = event;
+                        return Action::Tracks;
+                    }
                     change = event;
                     action
                 })
@@ -420,12 +547,18 @@ impl MediaSession {
         }
         match action {
             Some(Action::Load(load)) => {
+                self.cancel_pending(channel).await;
+                self.pending = Some((sender.clone(), id));
                 self.begin_item(&load);
                 let _ = channel.broadcast(MEDIA, &self.status_response(id)).await;
                 Some(Command::Load(load))
             }
-            Some(Action::Stop) => Some(Command::Stop(id)),
-            Some(Action::Seek(time)) => Some(Command::Seek(id, time)),
+            Some(Action::Stop) => {
+                self.cancel_pending(channel).await;
+                Some(Command::Stop(id))
+            }
+            Some(Action::Seek(time)) => Some(Command::Seek(id, time, resume)),
+            Some(Action::Tracks) => Some(Command::Tracks(id)),
             Some(Action::Status) => {
                 let _ = channel.broadcast(MEDIA, &self.status_response(id)).await;
                 None
@@ -439,6 +572,24 @@ impl MediaSession {
         }
     }
 
+    /// The host has resolved the load and handed it to a player.
+    pub fn resolved(&mut self) {
+        self.loading = false;
+    }
+
+    /// Notify the original sender when decoding fails before playback begins.
+    pub async fn fail_pending(&mut self, channel: &Channel) {
+        if let Some((sender, request)) = self.pending.take() {
+            let _ = channel
+                .reply(
+                    &sender,
+                    MEDIA,
+                    &LoadFailedResponse::new(request, "LOAD_FAILED"),
+                )
+                .await;
+        }
+    }
+
     pub fn report(
         &mut self,
         state: PlayerState,
@@ -447,7 +598,10 @@ impl MediaSession {
         reason: Option<IdleReason>,
         request_id: i64,
     ) -> MediaStatusResponse {
-        self.loading = false;
+        self.resolved();
+        if state != PlayerState::Buffering {
+            self.pending = None;
+        }
         self.player_state = state;
         self.current_time = position;
         self.idle_reason = reason;

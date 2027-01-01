@@ -280,6 +280,8 @@ fn direct_media(ctx: &AppContext, request: &LoadRequest, content_id: &str) -> Pl
     let custom_data =
         merged_custom_data(&[request.custom_data.as_ref(), media.custom_data.as_ref()]);
     PlaybackMedia {
+        tracks: Vec::new(),
+        text_track_style: None,
         session_id: ctx.session_id.clone(),
         streams: vec![PlaybackStream {
             source: StreamSource::Url(url),
@@ -341,6 +343,8 @@ fn playback_media_from_resolved(
     }
 
     PlaybackMedia {
+        tracks: Vec::new(),
+        text_track_style: None,
         session_id: ctx.session_id.clone(),
         streams: vec![PlaybackStream {
             source: StreamSource::Url(resolved.manifest_url.clone()),
@@ -563,6 +567,8 @@ mod tests {
 
     fn load(content_id: &str, custom_data: Option<Value>) -> LoadRequest {
         LoadRequest {
+            active_track_ids: None,
+            playback_rate: None,
             request_id: 1,
             media: MediaInfo {
                 content_id: content_id.into(),
@@ -572,6 +578,8 @@ mod tests {
                 duration: None,
                 custom_data: None,
                 entity: None,
+                tracks: Vec::new(),
+                text_track_style: None,
                 content_url: None,
                 media_category: None,
                 start_absolute_time: None,

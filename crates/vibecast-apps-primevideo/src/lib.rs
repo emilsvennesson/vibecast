@@ -568,6 +568,8 @@ impl AppSession for PrimeSession {
         }
 
         Ok(PlaybackMedia {
+            tracks: Vec::new(),
+            text_track_style: None,
             session_id: ctx.session_id.clone(),
             streams,
             // Both live pipelines are live streams to the player.
@@ -1155,6 +1157,8 @@ mod tests {
     fn test_caps() -> PlayerCapabilities {
         use vibecast_sdk::{DrmCapability, DrmSecurityLevel, Platform, Resolution};
         PlayerCapabilities {
+            playback_rate_range: None,
+            track_control: false,
             platform: Platform::Android,
             drm: vec![DrmCapability::new(
                 DrmSystem::Widevine,
@@ -1183,6 +1187,8 @@ mod tests {
             duration: None,
             custom_data: None,
             entity: None,
+            tracks: Vec::new(),
+            text_track_style: None,
             content_url: None,
             media_category: None,
             start_absolute_time: None,
@@ -1729,6 +1735,8 @@ mod tests {
             .await;
 
         let request = LoadRequest {
+            active_track_ids: None,
+            playback_rate: None,
             request_id: 1,
             media: MediaInfo {
                 duration: Some(120.0),
@@ -1813,6 +1821,8 @@ mod tests {
         let ctx = context(Arc::new(RecordingSender::default()), reqwest::Client::new());
         let title_id = "amzn1.dv.gti.live-example";
         let request = LoadRequest {
+            active_track_ids: None,
+            playback_rate: None,
             request_id: 1,
             media: media(
                 title_id,
@@ -1894,6 +1904,8 @@ mod tests {
         let session = session(&server);
         let ctx = context(Arc::new(RecordingSender::default()), reqwest::Client::new());
         let request = LoadRequest {
+            active_track_ids: None,
+            playback_rate: None,
             request_id: 1,
             media: media("amzn1.dv.gti.linear-example", StreamType::Buffered, None),
             autoplay: true,
@@ -1959,6 +1971,8 @@ mod tests {
         let session = session(&server);
         let ctx = context(Arc::new(RecordingSender::default()), reqwest::Client::new());
         let request = LoadRequest {
+            active_track_ids: None,
+            playback_rate: None,
             request_id: 1,
             media: media("amzn1.dv.gti.sports", StreamType::Live, None),
             autoplay: true,
@@ -2039,6 +2053,8 @@ mod tests {
             .handle_preload_test("amzn1.dv.gti.example", "envelope-v1", Some("corr-1"), None)
             .await;
         let request = LoadRequest {
+            active_track_ids: None,
+            playback_rate: None,
             request_id: 1,
             media: media("amzn1.dv.gti.example", StreamType::Buffered, None),
             autoplay: true,
@@ -2088,6 +2104,8 @@ mod tests {
 
         let ctx = context(Arc::new(RecordingSender::default()), reqwest::Client::new());
         let request = LoadRequest {
+            active_track_ids: None,
+            playback_rate: None,
             request_id: 1,
             media: media("amzn1.dv.gti.example", StreamType::Buffered, None),
             autoplay: true,

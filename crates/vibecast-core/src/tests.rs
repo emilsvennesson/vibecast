@@ -137,6 +137,9 @@ impl AppSession for FakeSession {
         ctx: &AppContext,
         request: &LoadRequest,
     ) -> Result<PlaybackMedia, MediaResolveError> {
+        if request.media.content_id == "pending" {
+            return std::future::pending().await;
+        }
         if request.media.content_id == "fail" {
             return Err(MediaResolveError::content_unavailable("NO_CONTENT"));
         }
@@ -563,6 +566,8 @@ async fn primary_player_report_broadcasts_status() {
     harness
         .hub
         .send(PlayerReport::State {
+            live_seekable_range: None,
+            playback_rate_range: None,
             load_id: None,
             session_id: transport.clone(),
             player_state: PlayerState::Playing,
@@ -913,6 +918,26 @@ async fn replacing_a_playing_app_stops_its_player_and_unregisters_its_routes() {
     for _ in 0..3 {
         let _ = next_json(client).await;
     }
+    // Complete startup before switching applications. A switch during
+    // buffering would cancel the pending LOAD instead.
+    harness
+        .hub
+        .send(PlayerReport::State {
+            session_id: first.clone(),
+            load_id: Some(1),
+            player_state: PlayerState::Playing,
+            current_time: 1.0,
+            duration: None,
+            idle_reason: None,
+            playback_rate_range: None,
+            live_seekable_range: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        next_json(client).await["status"][0]["playerState"],
+        "PLAYING"
+    );
     send(
         client,
         ns::RECEIVER,
@@ -931,4 +956,134 @@ async fn replacing_a_playing_app_stops_its_player_and_unregisters_its_routes() {
     let routes = harness.proxy.events.lock().unwrap();
     assert!(routes.contains(&format!("-manifest:{first}")));
     assert!(routes.contains(&format!("-license:{first}")));
+}
+
+#[tokio::test]
+async fn superseding_unresolved_load_cancels_the_original_request() {
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let transport = launch(client).await;
+    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
+    next_json(client).await;
+    send(
+        client,
+        ns::MEDIA,
+        &transport,
+        r#"{"type":"LOAD","requestId":41,"media":{"contentId":"pending"}}"#,
+    )
+    .await;
+    assert_eq!(
+        next_json(client).await["status"][0]["extendedStatus"]["playerState"],
+        "LOADING"
+    );
+    send(
+        client,
+        ns::MEDIA,
+        &transport,
+        r#"{"type":"LOAD","requestId":42,"media":{"contentId":"replacement"}}"#,
+    )
+    .await;
+    let mut cancelled = false;
+    loop {
+        let reply = next_json(client).await;
+        if reply["type"] == "LOAD_CANCELLED" {
+            assert_eq!(reply["requestId"], 41);
+            cancelled = true;
+        } else if reply["status"][0]["playerState"] == "BUFFERING" {
+            assert_eq!(reply["requestId"], 42);
+            break;
+        }
+    }
+    assert!(cancelled);
+}
+
+#[tokio::test]
+async fn live_window_limits_relative_seeks_and_stale_reports_cannot_advance_a_queue() {
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let transport = launch(client).await;
+    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
+    next_json(client).await;
+    send(client, ns::MEDIA, &transport, r#"{"type":"QUEUE_LOAD","requestId":7,"items":[{"media":{"contentId":"first"}},{"media":{"contentId":"second","streamType":"LIVE"}}]}"#).await;
+    for _ in 0..3 {
+        next_json(client).await;
+    }
+    let report = |id, ended| PlayerReport::State {
+        load_id: Some(id),
+        session_id: transport.clone(),
+        player_state: if ended {
+            PlayerState::Idle
+        } else {
+            PlayerState::Playing
+        },
+        idle_reason: ended.then_some(cast_messages::IdleReason::Finished),
+        duration: None,
+        current_time: 108.0,
+        playback_rate_range: Some([80, 150]),
+        live_seekable_range: Some(cast_messages::LiveSeekableRange {
+            start: 100.0,
+            end: 120.0,
+            is_moving_window: true,
+            is_live_done: false,
+        }),
+    };
+    harness.hub.send(report(1, true)).await.unwrap();
+    for _ in 0..3 {
+        let status = next_json(client).await;
+        assert_eq!(status["status"][0]["currentItemId"], 2);
+    }
+    harness.hub.send(report(1, true)).await.unwrap();
+    harness.hub.send(report(2, false)).await.unwrap();
+    let status = next_json(client).await;
+    assert_eq!(status["status"][0]["liveSeekableRange"]["start"], 100.0);
+    assert_eq!(status["status"][0]["mediaSessionId"], 2);
+    send(
+        client,
+        ns::MEDIA,
+        &transport,
+        r#"{"type":"SEEK","requestId":8,"relativeTime":-40,"mediaSessionId":2}"#,
+    )
+    .await;
+    assert_eq!(next_json(client).await["status"][0]["currentTime"], 100.0);
+    send(
+        client,
+        ns::MEDIA,
+        &transport,
+        r#"{"type":"SET_PLAYBACK_RATE","requestId":9,"playbackRate":1.5,"mediaSessionId":2}"#,
+    )
+    .await;
+    assert_eq!(next_json(client).await["status"][0]["playbackRate"], 1.5);
+}
+
+#[tokio::test]
+async fn player_rejecting_initial_load_returns_correlated_failure() {
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let transport = launch(client).await;
+    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
+    next_json(client).await;
+    send(
+        client,
+        ns::MEDIA,
+        &transport,
+        r#"{"type":"LOAD","requestId":13,"media":{"contentId":"abc"}}"#,
+    )
+    .await;
+    for _ in 0..3 {
+        next_json(client).await;
+    }
+    harness
+        .hub
+        .send(PlayerReport::Error {
+            session_id: transport,
+            load_id: Some(1),
+            code: "PLAYBACK_LOAD_FAILED".into(),
+            message: "player rejected media".into(),
+        })
+        .await
+        .unwrap();
+    let failure = next_json(client).await;
+    assert_eq!(failure["type"], "LOAD_FAILED");
+    assert_eq!(failure["requestId"], 13);
+    assert_eq!(next_json(client).await["status"][0]["idleReason"], "ERROR");
 }

@@ -28,6 +28,7 @@ pub(super) enum Edit {
 pub(super) enum Action {
     Load(Box<LoadRequest>),
     Seek(f64),
+    Tracks,
     Stop,
     Status,
 }
@@ -75,7 +76,7 @@ impl Queue {
                 start_time: 0.0,
                 preload_time: 0.0,
                 playback_duration: None,
-                active_track_ids: None,
+                active_track_ids: load.active_track_ids.clone(),
                 custom_data: None,
             }],
             current: 1,
@@ -118,6 +119,8 @@ impl Queue {
             return None;
         }
         Some(LoadRequest {
+            active_track_ids: item.active_track_ids.clone(),
+            playback_rate: None,
             request_id,
             media: item.media.clone(),
             autoplay: item.autoplay,
@@ -359,7 +362,10 @@ impl Queue {
 }
 
 fn valid(item: &QueueItem) -> bool {
-    item.start_time >= 0.0
+    super::controls::valid_tracks(
+        &item.media.tracks,
+        item.active_track_ids.as_deref().unwrap_or_default(),
+    ) && item.start_time >= 0.0
         && item.preload_time >= 0.0
         && item.playback_duration.is_none_or(|s| s > 0.0)
 }

@@ -4,7 +4,7 @@ uniffi::setup_scaffolding!();
 use cast_media::{Command, MediaSession};
 use cast_receiver::{
     async_trait,
-    messages::{IdleReason, LaunchRequest, LoadFailedResponse, Volume},
+    messages::{IdleReason, LaunchRequest, LoadRequest, PlayerState, Volume},
     namespace::MEDIA,
     Application, Channel, DeviceIdentity, Event, Handler, ReceiverParams, RunningReceiver, Sender,
     SessionError,
@@ -41,8 +41,15 @@ pub struct Config {
     pub media: bool,
 }
 
+fn load_data(load: &LoadRequest) -> Value {
+    json!({"type":"LOAD","requestId":load.request_id,"media":load.media,
+        "currentTime":load.current_time,"autoplay":load.autoplay,"customData":load.custom_data,
+        "activeTrackIds":load.active_track_ids, "playbackRate":load.playback_rate})
+}
+
 struct Session {
     channel: Channel,
+    event_tx: mpsc::SyncSender<String>,
     media: Option<MediaSession>,
 }
 type Active = Arc<tokio::sync::Mutex<Option<Session>>>;
@@ -75,6 +82,7 @@ impl Handler for Host {
             .map_err(|_| SessionError::Busy)?;
         *self.active.lock().await = Some(Session {
             channel,
+            event_tx: self.events.clone(),
             media: self.config.media.then(|| MediaSession::new(volume)),
         });
         Ok(Application {
@@ -121,14 +129,14 @@ impl Handler for Host {
                     match cmd {
                         Command::Load(load) => {
                             if data["type"] != "LOAD" || data["queueData"]["items"].is_array() {
-                                data = json!({"type":"LOAD","requestId":load.request_id,"media":load.media,
-                                    "currentTime":load.current_time,"autoplay":load.autoplay,"customData":load.custom_data});
+                                data = load_data(&load);
                             }
                             media.current_media = Some(load.media);
                         }
                         Command::Stop(id) => data = json!({"type":"STOP","requestId":id}),
-                        Command::Seek(id, time) if data["type"] != "SEEK" => {
-                            data = json!({"type":"SEEK","requestId":id,"currentTime":time})
+                        Command::Seek(id, time, resume) => {
+                            data = json!({"type":"SEEK","requestId":id,"currentTime":time,
+                                "resumeState":resume.map(|play| if play {"PLAYBACK_START"} else {"PLAYBACK_PAUSE"})})
                         }
                         Command::Volume(_) => return,
                         _ => {}
@@ -282,27 +290,29 @@ impl Receiver {
                 .map_err(|_| ReceiverError::Invalid)?;
             let reason: Option<IdleReason> = serde_json::from_value(update["reason"].clone())
                 .map_err(|_| ReceiverError::Invalid)?;
-            if reason == Some(IdleReason::Error) && event["data"]["type"] == "LOAD" && request != 0
-            {
-                let sender = Sender {
-                    connection: event["connection"].as_u64().ok_or(ReceiverError::Invalid)?,
-                    id: event["sender"]
-                        .as_str()
-                        .ok_or(ReceiverError::Invalid)?
-                        .into(),
-                };
-                let _ = s
-                    .channel
-                    .reply(
-                        &sender,
-                        MEDIA,
-                        &LoadFailedResponse::new(request, "LOAD_FAILED"),
-                    )
-                    .await;
+            if reason == Some(IdleReason::Error) {
+                media.fail_pending(&s.channel).await;
+            }
+            let position = update["position"].as_f64().unwrap_or(media.current_time);
+            if state == PlayerState::Idle && reason == Some(IdleReason::Finished) {
+                if let Some(load) = media.advance() {
+                    let mut next = event.clone();
+                    next["generation"] = json!(media.generation);
+                    next["data"] = load_data(&load);
+                    media.current_media = Some(load.media);
+                    s.event_tx
+                        .try_send(next.to_string())
+                        .map_err(|_| ReceiverError::Overflow)?;
+                    return s
+                        .channel
+                        .broadcast(MEDIA, &media.status_response(0))
+                        .await
+                        .map_err(|_| ReceiverError::Closed);
+                }
             }
             let status = media.report(
                 state,
-                update["position"].as_f64().unwrap_or(media.current_time),
+                position,
                 update["duration"].as_f64(),
                 reason,
                 request,

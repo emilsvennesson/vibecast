@@ -227,6 +227,14 @@ pub struct MediaMetadata {
     /// Subtitle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
     /// Series title (TV).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub series_title: Option<String>,
@@ -241,6 +249,37 @@ pub struct MediaMetadata {
     pub images: Vec<MediaImage>,
 }
 
+/// Cast media track. The same IDs identify tracks in LOAD, EDIT_TRACKS_INFO and status.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub track_id: i64,
+    #[serde(rename = "type")]
+    pub kind: TrackType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_content_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_data: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum TrackType {
+    Audio,
+    Video,
+    Text,
+}
+
 /// Description of a media item in LOAD / MEDIA_STATUS messages.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -251,6 +290,10 @@ pub struct MediaInfo {
     /// Deep link for the receiver application to resolve into playable media.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entity: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_track_style: Option<Value>,
     /// MIME type.
     #[serde(default)]
     pub content_type: String,
