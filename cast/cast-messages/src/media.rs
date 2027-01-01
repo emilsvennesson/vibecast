@@ -199,8 +199,9 @@ pub struct QueueItem {
     pub autoplay: bool,
     #[serde(default)]
     pub start_time: f64,
-    #[serde(default)]
-    pub preload_time: f64,
+    /// Negative disables preload. Preserve the difference between omitted and explicit zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preload_time: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback_duration: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

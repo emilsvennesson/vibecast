@@ -82,7 +82,7 @@ impl Queue {
                 item_id: 1,
                 autoplay: load.autoplay,
                 start_time: 0.0,
-                preload_time: 0.0,
+                preload_time: None,
                 playback_duration: None,
                 active_track_ids: load.active_track_ids.clone(),
                 custom_data: None,
@@ -509,7 +509,6 @@ fn valid(item: &QueueItem) -> bool {
         &item.media.tracks,
         item.active_track_ids.as_deref().unwrap_or_default(),
     ) && item.start_time >= 0.0
-        && item.preload_time >= 0.0
         && item.playback_duration.is_none_or(|s| s > 0.0)
 }
 

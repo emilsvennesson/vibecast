@@ -557,7 +557,7 @@ def exercise_queue(cast, origin, player, cast_port):
         queueType="PLAYLIST",
         name="Fixture",
         containerMetadata={"title": "Collection"},
-        items=[item("One"), item("Two"), item("Three")],
+        items=[item("One"), item("Two", preloadTime=0), item("Three", preloadTime=-1)],
     )
     playing("Two")
     session = mc.status.media_session_id
@@ -571,6 +571,8 @@ def exercise_queue(cast, origin, player, cast_port):
             assert [i["itemId"] for i in status["items"]] == [first, second, third]
             assert all(("media" in i) == (not flags & 1) for i in status["items"])
     assert status["queueData"]["containerMetadata"]["title"] == "Collection"
+    assert [i.get("preloadTime") for i in status["items"]] == [None, 0, -1]
+    assert "preloadedItemId" not in status
     assert status["queueData"]["id"] == "playlist"
     shuffled = media_request(cast, "QUEUE_UPDATE", shuffle=True)["status"][0]
     assert shuffled["queueData"]["shuffle"] and shuffled["currentItemId"] == second
