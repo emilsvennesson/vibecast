@@ -222,7 +222,7 @@
     const previous = currentCommands();
     supported = mask;
     configured = true;
-    if (broadcast && previous !== currentCommands()) enqueue({type:"broadcastStatus"});
+    if (broadcast && previous !== currentCommands()) player.broadcastStatus();
   }
   function requiredCommands(data) {
     switch (data.type) {
@@ -288,6 +288,17 @@
     return senderId != null && denied(message) ? unsupported() : message;
   }
   const player = {
+    broadcastStatus(includeMedia = false, requestId = 0, customData = null, includeQueueItems = false) {
+      enqueue({type:"status",data:{requestId,includeMedia,customData,includeQueueItems}});
+    },
+    sendStatus(senderId, requestId, includeMedia = false, customData = null, includeQueueItems = false) {
+      if (!senders.has(senderId)) return;
+      enqueue({type:"status",data:{senderId,requestId,includeMedia,customData,includeQueueItems}});
+    },
+    sendError(senderId, requestId, type, reason, customData) {
+      if (!senders.has(senderId)) return;
+      enqueue({type:"error",senderId,requestId,data:{type,reason,customData}});
+    },
     getSupportedMediaCommands: () => started ? supported : 0,
     getCurrentSupportedMediaCommands: currentCommands,
     setSupportedMediaCommands: setCommands,

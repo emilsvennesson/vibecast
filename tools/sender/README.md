@@ -22,8 +22,8 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | --- | --- |
 | `test default` | Built-in Default Media Receiver (`CC1AD845`) loading a WAV from `contentId` |
 | `test default --dynamic` | Local JavaScript receiver loading a WAV from `contentUrl` alone and reporting an opaque content ID |
-| `test load` | Dynamic receiver requiring sender fields, credentials, queue context and omitted versus explicit zero time. A second sender checks status isolation and requests modified, suppressed and rejected seeks. |
-| `test queue` | Two senders editing a playlist, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
+| `test load` | Dynamic receiver requiring sender fields, credentials, queue context and omitted versus explicit zero time. Two senders check command changes, targeted and broadcast status, structured errors and modified, suppressed and rejected seeks. |
+| `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
 | `test controls` | External WebVTT subtitles, track edits, playback rate, absolute and relative seeks and error replies |
 | `test viaplay` | Bundled Viaplay (`6313CF39`), setup, session reply, service lookup and position messages |
 | `test viaplay --dynamic` | Same traffic against a synthetic module with an asynchronous catalog lookup |

@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import urlopen
 
+from pychromecast.controllers import BaseController
 from pychromecast.error import RequestFailed
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect as websocket
@@ -616,6 +617,32 @@ def exercise_queue(cast, origin, player, cast_port):
     )
 
 
+def exercise_delivery(cast, peer):
+    observed = []
+
+    class Observer(BaseController):
+        def receive_message(self, message, data):
+            for entry in data.get("status", [data]):
+                if delivery := (entry.get("customData") or {}).get("delivery"):
+                    observed.append(delivery)
+            return False
+
+    observer = Observer(MEDIA)
+    cast.register_handler(observer)
+    try:
+        private = media_request(peer, "GET_STATUS", customData={"delivery": "target"})["status"][0]
+        assert "media" not in private and "media" not in private["items"][0]
+        assert private["customData"]["delivery"] == "target"
+        error = media_request(peer, "GET_STATUS", "INVALID_REQUEST", customData={"delivery": "error"})
+        assert error["reason"] == "APP_ERROR" and error["customData"]["delivery"] == "error"
+        public = media_request(peer, "GET_STATUS", customData={"delivery": "all"})["status"][0]
+        assert "items" not in public and "media" in public
+        wait_for("receiver broadcast", lambda: "all" in observed)
+        assert observed == ["all"]
+    finally:
+        cast.unregister_handler(observer)
+
+
 def exercise_load(cast, origin, cast_port):
     launch(cast, IDS["default"])
     def check_error(reply):
@@ -692,6 +719,7 @@ def exercise_load(cast, origin, cast_port):
             current = status["status"][0]
             assert current["media"]["contentId"] == item
             if item == "first":
+                exercise_delivery(cast, peer)
                 assert current["customData"]["beforeStart"] == 0
                 assert current["customData"]["current"] == current["supportedMediaCommands"] == 1
                 assert current["customData"]["configured"] == 1

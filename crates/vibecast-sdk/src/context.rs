@@ -37,6 +37,18 @@ impl SenderChannel for NoopSenderChannel {
     async fn broadcast_custom(&self, _namespace: &str, _data: Value) {}
 }
 
+/// Per-message selection for a receiver-initiated MEDIA_STATUS.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusDelivery {
+    /// CAF sender identity, or None for an explicit broadcast.
+    pub sender_id: Option<String>,
+    pub request_id: i64,
+    pub include_media: bool,
+    pub include_queue_items: bool,
+    pub custom_data: Option<Value>,
+}
+
 /// Drives playback when an app receives commands outside the Cast media
 /// namespace, as YouTube does through its Lounge connection.
 #[async_trait]
@@ -51,8 +63,8 @@ pub trait PlaybackController: Send + Sync {
             self.update_metadata(info.content_id, metadata).await;
         }
     }
-    /// Notify all connected senders of changes to the current media status.
-    async fn broadcast_status(&self) {}
+    /// Deliver the current status to the selected sender or all connected senders.
+    async fn send_status(&self, _delivery: StatusDelivery) {}
     /// Resume playback.
     async fn play(&self);
     /// Pause playback.

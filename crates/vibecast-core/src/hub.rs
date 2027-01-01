@@ -18,7 +18,7 @@ use vibecast_player_api::{Player, PlayerCommand, PlayerReport, ProxyRegistrar};
 use vibecast_sdk::{
     AppContext, AppSession, LaunchCredentials, MediaResolveError, MessageDisposition,
     NoopSenderChannel, PlaybackController, PlaybackMedia, PlaybackState, PlayerCapabilities,
-    ReceiverContext, SenderChannel,
+    ReceiverContext, SenderChannel, StatusDelivery,
 };
 use vibecast_settings::PlayerSettings;
 
@@ -79,8 +79,8 @@ impl PlaybackController for HubPlaybackController {
             .await;
     }
 
-    async fn broadcast_status(&self) {
-        self.send(AppPlaybackCommand::BroadcastStatus).await;
+    async fn send_status(&self, delivery: StatusDelivery) {
+        self.send(AppPlaybackCommand::Status(delivery)).await;
     }
 
     async fn play(&self) {
@@ -142,7 +142,7 @@ enum AppPlaybackCommand {
     Load(PlaybackMedia),
     Metadata(String, MediaMetadata),
     Information(Box<MediaInfo>, bool),
-    BroadcastStatus,
+    Status(StatusDelivery),
     Play,
     Pause,
     Seek(f64),
@@ -973,9 +973,22 @@ impl DeviceHub {
                     self.broadcast(&session_id, ns::MEDIA, &status).await;
                 }
             }
-            AppPlaybackCommand::BroadcastStatus => {
-                let status = session.coordinator.status_response(0);
-                self.broadcast(&session_id, ns::MEDIA, &status).await;
+            AppPlaybackCommand::Status(delivery) => {
+                let status = session.coordinator.status_message(
+                    delivery.request_id,
+                    delivery.include_media,
+                    delivery.include_queue_items,
+                    delivery.custom_data,
+                );
+                if let Some(target) = delivery.sender_id {
+                    if let Some((sender, _)) =
+                        session.sender_ids.iter().find(|(_, id)| **id == target)
+                    {
+                        let _ = session.channel.reply(sender, ns::MEDIA, &status).await;
+                    }
+                } else {
+                    let _ = session.channel.broadcast(ns::MEDIA, &status).await;
+                }
             }
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,

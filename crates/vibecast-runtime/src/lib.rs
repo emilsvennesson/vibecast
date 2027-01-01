@@ -331,7 +331,24 @@ async fn apply(
                     }
                 }
             }
-            Some("broadcastStatus") => player.broadcast_status().await,
+            Some("status") => {
+                if let Ok(delivery) = serde_json::from_value(data.clone()) {
+                    player.send_status(delivery).await;
+                }
+            }
+            Some("error") => {
+                if let (Some(target), Some(id), Ok(error)) = (
+                    action["senderId"].as_str().and_then(|id| senders.get(id)),
+                    action["requestId"].as_i64(),
+                    serde_json::from_value::<vibecast_sdk::MediaErrorData>(data.clone()),
+                ) {
+                    let mut reply = json!(error);
+                    reply["requestId"] = json!(id);
+                    target
+                        .send_custom(cast_receiver::namespace::MEDIA, reply)
+                        .await;
+                }
+            }
             Some("play") => player.play().await,
             Some("pause") => player.pause().await,
             Some("stop") => player.stop().await,

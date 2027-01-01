@@ -88,6 +88,7 @@ mod types;
 pub use capabilities::{DrmCapability, DrmSecurityLevel, Platform, PlayerCapabilities, Resolution};
 pub use context::{
     AppContext, NoopSenderChannel, PlaybackController, ReceiverContext, SenderChannel,
+    StatusDelivery,
 };
 pub use error::{LaunchError, MediaErrorData, MediaErrorType, MediaResolveCode, MediaResolveError};
 pub use license::{LicenseForwarder, LicenseRequest, LicenseResponse, LicenseRoute};

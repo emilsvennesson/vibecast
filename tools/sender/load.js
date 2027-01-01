@@ -97,7 +97,21 @@ player.setMessageInterceptor("SEEK", async request => {
   await new Promise(resolve => setTimeout(resolve, 10));
   return {...request, requestId:-1, currentTime:12};
 });
+player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
+  switch (r.customData?.delivery) {
+    case "target":
+      player.sendStatus(senderId,r.requestId,false,{delivery:"target"},true);
+      break;
+    case "all":
+      player.broadcastStatus(true,r.requestId,{delivery:"all"});
+      break;
+    case "error":
+      player.sendError(senderId,r.requestId,ErrorType.INVALID_REQUEST,ErrorReason.APP_ERROR,{delivery:"error"});
+      break;
+  }
+});
+player.setMessageInterceptor("GET_STATUS", r => r.customData?.delivery ? null : r);
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
-  ...status, customData:{seeks,beforeStart,
+  ...status, customData:{...status.customData,seeks,beforeStart,
     configured:player.getSupportedMediaCommands(), current:player.getCurrentSupportedMediaCommands()},
 }));
