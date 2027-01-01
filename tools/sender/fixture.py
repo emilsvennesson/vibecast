@@ -433,6 +433,7 @@ def exercise_controls(cast, origin, player):
         return media_request(cast, "GET_STATUS")["status"][0]
 
     snapshot = status()
+    assert snapshot["items"][0]["itemId"] == snapshot["currentItemId"]
     flags = snapshot["supportedMediaCommands"]
     assert flags & 4096 and 17 in snapshot["activeTrackIds"]
     assert any(
@@ -454,7 +455,8 @@ def exercise_controls(cast, origin, player):
     if flags & 8192:
         assert snapshot["playbackRate"] == (1 if player == "Kodi" else 1.25)
         media_request(cast, "SET_PLAYBACK_RATE", playbackRate=1.5)
-        media_request(cast, "SET_PLAYBACK_RATE", "INVALID_REQUEST", playbackRate=80)
+        rejected = media_request(cast, "SET_PLAYBACK_RATE", "INVALID_REQUEST", playbackRate=80)
+        assert rejected["reason"] == "INVALID_PARAMS"
         assert status()["playbackRate"] == 1.5
         if player:
             wait_for("clock at new rate", lambda: mc.status.current_time > 1)
@@ -549,6 +551,13 @@ def exercise_queue(cast, origin, player, cast_port):
     session = mc.status.media_session_id
     first, second, third = ids()
     assert len({first, second, third}) == 3
+    for flags in (1, 2, 3, 0):
+        status = media_request(cast, "GET_STATUS", options=flags)["status"][0]
+        assert ("media" in status) == ("queueData" in status) == (not flags & 1)
+        assert ("items" in status) == (not flags & 2)
+        if "items" in status:
+            assert [i["itemId"] for i in status["items"]] == [first, second, third]
+            assert all(("media" in i) == (not flags & 1) for i in status["items"])
     with connect("127.0.0.1", cast_port) as peer:
         peer.media_controller.block_until_active(timeout=5)
         wait_for(

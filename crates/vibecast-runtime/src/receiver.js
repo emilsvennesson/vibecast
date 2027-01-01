@@ -628,6 +628,7 @@
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
       messages: {
+        GetStatusOptions: Object.freeze({NO_METADATA:1, NO_QUEUE_ITEMS:2}),
         MessageType: messageTypes, StreamType: names, MediaInformation: Empty,
         MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command,
         ErrorType: names, ErrorReason: names, ErrorData,

@@ -122,6 +122,46 @@ impl MediaSession {
         )
     }
 
+    /// Build a sender-specific status without changing the state used for other replies.
+    pub fn status_message(
+        &self,
+        request_id: i64,
+        include_media: bool,
+        include_items: bool,
+        custom_data: Option<Value>,
+    ) -> Value {
+        let mut response = self.status_response(request_id);
+        for status in &mut response.status {
+            if !include_items {
+                status.items.clear();
+            }
+            if !include_media {
+                status.media = None;
+                status.queue_data = None;
+                if let Some(extended) = &mut status.extended_status {
+                    extended.media = None;
+                }
+            }
+            status.custom_data.clone_from(&custom_data);
+        }
+        let mut message = json!(response);
+        // An outbound summary can omit media, while a QueueItem used to load
+        // or insert content always requires it.
+        if !include_media {
+            if let Some(items) = message
+                .pointer_mut("/status/0/items")
+                .and_then(Value::as_array_mut)
+            {
+                for item in items {
+                    if let Some(fields) = item.as_object_mut() {
+                        fields.remove("media");
+                    }
+                }
+            }
+        }
+        message
+    }
+
     fn media_status(&self) -> Option<MediaStatus> {
         if self.loading {
             return self
@@ -258,7 +298,18 @@ pub enum Command {
 impl MediaSession {
     fn status_items(&self) -> Vec<QueueItem> {
         if !self.queue.explicit {
-            return Vec::new();
+            return self
+                .queue
+                .active()
+                .cloned()
+                .map(|mut item| {
+                    if let Some(media) = &self.current_media {
+                        item.media.clone_from(media);
+                    }
+                    item
+                })
+                .into_iter()
+                .collect();
         }
         // Large queues are paged by QUEUE_GET_ITEMS. Avoid repeating a full
         // playlist on every clock tick.
@@ -391,7 +442,7 @@ impl MediaSession {
                     tracing::warn!(request_id = id, field, kind, "invalid media LOAD");
                 }
                 let _ = channel
-                    .reply(sender, MEDIA, &invalid("INVALID_PARAMETER"))
+                    .reply(sender, MEDIA, &invalid("INVALID_PARAMS"))
                     .await;
                 return None;
             }
@@ -445,10 +496,9 @@ impl MediaSession {
                 Some(Action::Load(load))
             }
             R::QueueLoad(r) => self.queue_load(r),
-            R::GetStatus(_) => {
-                let _ = channel
-                    .reply(sender, MEDIA, &self.status_response(id))
-                    .await;
+            R::GetStatus(r) => {
+                let message = self.status_message(id, r.options & 1 == 0, r.options & 2 == 0, None);
+                let _ = channel.reply(sender, MEDIA, &message).await;
                 return None;
             }
             R::QueueGetItemIds(_) => {
@@ -579,7 +629,7 @@ impl MediaSession {
             }
             None => {
                 let _ = channel
-                    .reply(sender, MEDIA, &invalid("INVALID_PARAMETER"))
+                    .reply(sender, MEDIA, &invalid("INVALID_PARAMS"))
                     .await;
                 None
             }
@@ -630,6 +680,29 @@ impl MediaSession {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn status_selection_preserves_empty_and_loading_state() {
+        let mut session = MediaSession::new(Volume::default());
+        let empty = session.status_message(1, false, true, None);
+        assert_eq!(empty["status"], json!([]));
+        let load: LoadRequest =
+            serde_json::from_value(json!({"requestId":1,"media":{"contentId":"one"}})).unwrap();
+        session.queue = Queue::single(&load);
+        session.begin_item(&load);
+        let reduced = session.status_message(2, false, true, Some(json!({"example":1})));
+        let item = &reduced["status"][0];
+        assert!(item.get("media").is_none());
+        assert!(item["extendedStatus"].get("media").is_none());
+        assert_eq!(item["items"][0]["itemId"], 1);
+        assert!(item["items"][0].get("media").is_none());
+        assert_eq!(item["customData"]["example"], 1);
+        let full = session.status_message(3, true, true, None);
+        let item = &full["status"][0];
+        assert_eq!(item["media"]["contentId"], "one");
+        assert_eq!(item["items"][0]["media"]["contentId"], "one");
+        assert!(item.get("customData").is_none());
+    }
 
     #[test]
     fn load_diagnostics_identify_fields_without_sender_values() {

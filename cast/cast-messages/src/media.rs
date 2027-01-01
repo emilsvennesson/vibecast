@@ -60,6 +60,9 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaGetStatusRequest {
+    /// Bit 0 omits media descriptions, bit 1 omits queue items.
+    #[serde(default)]
+    pub options: u32,
     /// Request id.
     pub request_id: i64,
     /// Optional media session filter.

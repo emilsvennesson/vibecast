@@ -225,7 +225,7 @@ async fn run_app_session(
                         let error = receiver_error(&failure, id).unwrap_or_else(|| {
                             serde_json::json!(cast_messages::MediaInvalidRequestResponse::new(
                                 id,
-                                "INVALID_PARAMETER"
+                                "INVALID_PARAMS"
                             ))
                         });
                         let _ = channel.reply(&sender, ns::MEDIA, &error).await;
