@@ -32,7 +32,7 @@ def generate(stack, origin, rolling):
 
 
 def inspect_mpd(origin, end, closed):
-    with urlopen(origin.playlist, timeout=5) as reply:
+    with urlopen(origin.mpd_url, timeout=5) as reply:
         assert reply.headers.get_content_type() == "application/dash+xml"
         root = ElementTree.fromstring(reply.read())
     assert root.tag == "{urn:mpeg:dash:schema:mpd:2011}MPD"
@@ -67,16 +67,9 @@ def inspect_mpd(origin, end, closed):
 
 
 def probe(origin, url):
-    origin.playlist = url
-    if origin.mse_dash:
-        assert url.endswith("index.mpd")
-        inspect_mpd(origin, 6, False)
-        return
-    with urlopen(url, timeout=5) as reply:
-        assert b'audio.m3u8' in reply.read()
-    with urlopen(url.replace("index.m3u8","video.m3u8"), timeout=5) as reply:
-        initial = reply.read()
-        assert initial.count(b"#EXTINF") == 3 and b"#EXT-X-ENDLIST" not in initial
+    origin.mpd_url = url
+    assert url.endswith("index.mpd")
+    inspect_mpd(origin, 6, False)
 
 
 def exercise(cast, origin, player):
@@ -118,7 +111,7 @@ def exercise(cast, origin, player):
                 origin.player_seek = None
                 mc.seek(position)
                 wait_for("player seek", lambda: origin.player_seek is not None)
-                expected = position - previous if origin.mse_dash else position
+                expected = position - previous
                 assert abs(origin.player_seek - expected) < 0.1, (origin.player_seek, expected)
                 wait_for("decoder sample", lambda: abs(mc.status.current_time - position - 0.25) < 0.1)
             wait_for(f"presentation time {position}", lambda: mc.status.current_time >= position, 18)
@@ -134,7 +127,7 @@ def exercise(cast, origin, player):
             origin.player_seek = None
             mc.seek(30)
             wait_for("final player seek", lambda: origin.player_seek is not None)
-            expected = 30 - previous if origin.mse_dash else 30
+            expected = 30 - previous
             assert abs(origin.player_seek - expected) < 0.1, (origin.player_seek, expected)
             wait_for("presentation clock", lambda: abs(mc.status.current_time - 30.25) < 0.1)
             mc.stop()
@@ -158,14 +151,14 @@ def exercise(cast, origin, player):
                  and mc.status.idle_reason == "FINISHED", 15)
         if origin.rolling:
             assert time.monotonic() - started >= 42
-    elif origin.mse_dash:
+    else:
         # ffprobe builds without libxml2 lack the DASH demuxer. Feed each
         # track using the initialization and media URLs from the MPD.
         for kind, (sequence, urls) in inspect_mpd(origin, 12, True).items():
             assert sequence == 0
             data = bytearray()
             for name in urls:
-                with urlopen(urljoin(origin.playlist, name), timeout=5) as response:
+                with urlopen(urljoin(origin.mpd_url, name), timeout=5) as response:
                     data.extend(response.read())
             decoded = subprocess.check_output([
                 "ffprobe", "-v", "error", "-count_frames", "-show_entries",
@@ -175,36 +168,17 @@ def exercise(cast, origin, player):
             assert stream["codec_type"] == kind
             assert int(stream["nb_read_frames"]) >= (288 if kind == "video" else 562)
         mc.stop()
-    else:
-        for track in ("audio", "video"):
-            with urlopen(origin.playlist.replace("index.m3u8", track + ".m3u8"), timeout=5) as reply:
-                playlist = reply.read().decode().splitlines()
-            assert playlist[-1] == "#EXT-X-ENDLIST"
-            duration = sum(float(line[8:-1]) for line in playlist if line.startswith("#EXTINF:"))
-            assert abs(duration - 12) < 0.00001, duration
-        decoded = subprocess.check_output([
-            "ffprobe", "-v", "error", "-count_frames", "-show_entries",
-            "stream=codec_type,nb_read_frames", "-of", "json", origin.playlist,
-        ], timeout=20)
-        counts = {s["codec_type"]: int(s["nb_read_frames"]) for s in json.loads(decoded)["streams"]}
-        assert counts["video"] == 288 and counts["audio"] >= 562, counts
-        mc.stop()
-    print("PASS separate fragmented audio/video, growing playlist and end of stream", player or "FFmpeg")
+    print("PASS separate fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
 
 
 def inspect_window(origin):
     def read(name):
-        with urlopen(urljoin(origin.playlist, name), timeout=5) as reply:
+        with urlopen(urljoin(origin.mpd_url, name), timeout=5) as reply:
             return reply.read()
 
-    mpd = inspect_mpd(origin, 40, True) if origin.mse_dash else None
+    mpd = inspect_mpd(origin, 40, True)
     for i, track in enumerate(("video", "audio")):
-        if mpd:
-            sequence, lines = mpd[track]
-        else:
-            lines = read(track + ".m3u8").decode().splitlines()
-            assert lines[-1] == "#EXT-X-ENDLIST"
-            sequence = next(int(line.split(":")[1]) for line in lines if line.startswith("#EXT-X-MEDIA-SEQUENCE:"))
+        sequence, lines = mpd[track]
         assert 10 <= sequence <= 12, sequence
         assert f"{track}-{sequence}.m4s" in lines
         try:

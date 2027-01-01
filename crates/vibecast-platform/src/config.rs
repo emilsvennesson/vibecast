@@ -149,8 +149,6 @@ pub struct CastConfig {
     pub dynamic_receivers: bool,
     /// When dynamic receivers are enabled, prefer them even for bundled IDs.
     pub prefer_web_receivers: bool,
-    /// Expose generated MediaSource presentations as DASH instead of HLS.
-    pub mse_dash: bool,
     /// Optional [width, height] advertised to web receivers only.
     pub receiver_resolution: Option<[u32; 2]>,
     /// Optional video codec names advertised to web receivers only.
@@ -170,7 +168,6 @@ impl Default for CastConfig {
         Self {
             dynamic_receivers: false,
             prefer_web_receivers: false,
-            mse_dash: false,
             receiver_resolution: None,
             receiver_video_codecs: None,
             build_version: "446070".into(),
@@ -219,7 +216,6 @@ impl Config {
     pub fn web_resolver(&self) -> vibecast_runtime::Resolver {
         let mut resolver = vibecast_runtime::Resolver::remote();
         resolver.profile = vibecast_runtime::DeviceProfile {
-            mse_dash: self.cast.mse_dash,
             model: self.device.model.clone(),
             manufacturer: self.device.manufacturer.clone(),
             firmware: self.cast.build_revision.clone(),
@@ -262,7 +258,6 @@ mod tests {
         assert_eq!(config.network.player_port, 8010);
         assert_eq!(config.volume.level, 1.0);
         assert!(config.cast.user_agent.contains("CrKey"));
-        assert!(!config.web_resolver().profile.mse_dash);
         assert!(config.device.capabilities.cast_connect_supported);
     }
 
@@ -274,7 +269,6 @@ mod tests {
             model = "Test TV"
             locale = "sv-SE"
             [cast]
-            mse_dash = true
             receiver_resolution = [3840, 2160]
             receiver_video_codecs = ["h264", "hevc"]
             user_agent = "Test/1"
@@ -284,7 +278,6 @@ mod tests {
         )
         .unwrap();
         let profile = config.web_resolver().profile;
-        assert!(profile.mse_dash);
         assert_eq!(profile.model, "Test TV");
         assert_eq!(profile.locale, "sv-SE");
         assert_eq!(profile.user_agent, "Test/1");

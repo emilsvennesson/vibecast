@@ -472,7 +472,7 @@
     publicId = "media-element-" + nextLoad++;
     media = elementMedia = {contentId:publicId,contentUrl:el.currentSrc,
       duration:Number.isFinite(duration) ? duration : undefined,
-      contentType:caps.mseDash ? "application/dash+xml" : "application/vnd.apple.mpegurl",streamType:"BUFFERED",
+      contentType:"application/dash+xml",streamType:"BUFFERED",
       metadata:{title:el.title || el.getAttribute("title")}};
     loading = true;
     enqueue({type:"load",presentation:id,data:{data:{media,currentTime:el.currentTime,autoplay:true}}});

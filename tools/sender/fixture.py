@@ -348,6 +348,7 @@ def respond(ws, origin):
                 continue
             if origin.page == "/mse":
                 import mse
+                assert cmd["media"]["streams"][0]["contentType"] == "application/dash+xml"
                 mse.probe(origin, url)
             elif origin.page == "/blob":
                 assert re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]+/manifest/[^/]+/media/[a-f0-9]{32}",url)
@@ -433,7 +434,7 @@ def respond(ws, origin):
                     "loadId": media["loadId"],
                     "playerState": state,
                     "currentTime": position,
-                    "windowRelative": origin.page == "/mse" and origin.mse_dash,
+                    "windowRelative": origin.page == "/mse",
                     **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
                     **({"idleReason": "FINISHED"} if state == "IDLE" and position >= 60 else {}),
                 }
@@ -1886,9 +1887,6 @@ def run(
     with ExitStack() as stack:
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Origin))
         origin.reference = Path(reference).resolve() if name == "reference" else None
-        origin.mse_dash = name in ("mse-dash", "mse-window-dash")
-        if origin.mse_dash:
-            name = name.removesuffix("-dash")
         origin.live_receiver = live_receiver
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
@@ -2029,8 +2027,6 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
     )
     if dynamic:
         command.append(str(origin.server_port) if origin else "--live")
-        if origin and origin.mse_dash:
-            command.append("--dash")
     receiver = stack.enter_context(process(*command))
     bridge = port(receiver, "player")
     if android:

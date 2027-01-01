@@ -506,23 +506,21 @@ accepts separate clear AVC and AAC-LC fMP4 tracks on one attached element.
 The [fragment parser](../crates/vibecast-runtime/src/mse.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
 timing, defaults and single-entry edit lists. A partial box stays pending
-across appends. Both output formats use the same opaque bridge URLs for
-initialization files and complete fragments. Neither path transcodes media.
+across appends. The receiver serves initialization
+files and complete fragments at opaque bridge URLs without transcoding.
 
-- By default [hls_m3u8](https://docs.rs/hls_m3u8/0.8.0/hls_m3u8/) writes
-  the HLS master and sliding playlists. `endOfStream()` adds ENDLIST.
-- Set `mse_dash = true` under `[cast]` to synthesize a DASH MPD instead.
-  The [DASH writer](../crates/vibecast-runtime/src/mse/dash.rs) uses
-  [quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) and publishes a
-  single period with one representation per track. Each SegmentTimeline
-  uses the track's timescale, with absolute timestamps and monotonically
-  increasing segment numbers. The period keeps a whole-second availability
-  origin across updates so converting between track clocks does not introduce
-  fractional ticks. At end of stream the MPD becomes static with the full
-  presentation duration. The setting does not affect direct manifest loads.
+The [DASH writer](../crates/vibecast-runtime/src/mse/dash.rs) uses
+[quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) to publish one MPD
+with a single period and one representation per track. Each SegmentTimeline
+uses the track's timescale, with absolute timestamps and monotonically
+increasing segment numbers. The period keeps a whole-second availability
+origin across updates so converting between track clocks does not introduce
+fractional ticks. At end of stream the MPD becomes static with the full
+presentation duration. Apps that supply a manifest URL continue to use
+their original format, including HLS.
 
-`test mse` and `test mse-dash` generate 12 seconds of video and a test tone, split the first box
-header across appends and check both track durations after encoder
+`test mse` generates 12 seconds of video and a test tone, splits the first box
+header across appends and checks both track durations after encoder
 delay. The sender withholds the second half until a player reports PLAYING. The
 decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
@@ -556,21 +554,19 @@ compares the clock with the previous position before adopting a newer
 playlist origin. It allows one pending refresh. A local rewind during a
 refresh can be ambiguous, as can a decoder lagging by several playlists.
 
-`test mse-window` and `test mse-window-dash` generate 40 seconds at 24 Mb/s
-and force three evictions.
+`test mse-window` generates 40 seconds at 24 Mb/s and forces three evictions.
 The simulated player checks the Cast duration after each one, retirement of old
 URLs and byte identity of retained segments. For real players the sender
 requires playback to reach 36 seconds, a seek back to 30 seconds, replay
 past 37 seconds and natural completion after at least 42 seconds elapsed.
 Chrome also reports decoded video frames and audio bytes.
 
-In desktop tests, Shaka in Chrome completed both workloads in both formats.
-Kodi 22 with InputStream Adaptive 22.3.25 completed the short workloads.
-Rolling DASH completed repeated runs after the timing changes. Rolling
-HLS remained intermittent, including a stall near 39.7 seconds without
-a natural completion event. These checks cover separate clear AVC and
-AAC tracks on macOS. They do not measure gapless audio at the output or
-establish compatibility on Android TV.
+Shaka in Chrome and Kodi 22 with InputStream Adaptive 22.3.25 completed
+both DASH workloads on macOS. In earlier comparisons Kodi intermittently
+stalled at the end of generated HLS streams, so the receiver now generates
+only DASH. The tests cover separate clear AVC and AAC tracks. They do
+not measure gapless audio at the output or establish compatibility on
+Android TV.
 
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.

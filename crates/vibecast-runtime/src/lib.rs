@@ -20,7 +20,6 @@ const REGISTRY: &str = "https://clients3.google.com/cast/chromecast/device/app";
 /// unless the operator supplies explicit reporting overrides.
 #[derive(Clone)]
 pub struct DeviceProfile {
-    pub mse_dash: bool,
     pub model: String,
     pub manufacturer: String,
     pub firmware: String,
@@ -36,7 +35,6 @@ pub struct DeviceProfile {
 impl Default for DeviceProfile {
     fn default() -> Self {
         Self {
-            mse_dash: false,
             model: "Chromecast".into(),
             manufacturer: "Google Inc.".into(),
             firmware: "1.56.500000".into(),

@@ -73,6 +73,10 @@ For an unregistered Cast app ID, vibecast can look up the web receiver and run
 its JavaScript with embedded QuickJS. The selected player handles playback and
 DRM. Bundled providers take priority by default.
 
+When a receiver appends supported fragmented MP4 tracks through MediaSource,
+vibecast serves them as DASH. Apps that provide a manifest URL keep their
+original streaming format. See the [runtime limits](docs/cast-compatibility.md#distinguish-two-delivery-paths).
+
 Enable this trial on a trusted network by adding the following to
 `~/.vibecast/config.toml` and restarting. Merge keys into existing sections.
 
@@ -81,8 +85,6 @@ Enable this trial on a trusted network by adding the following to
 dynamic_receivers = true
 # Uncomment to run web receivers even for bundled Cast IDs.
 # prefer_web_receivers = true
-# Publish MediaSource fragments as DASH. The default is HLS.
-# mse_dash = true
 # Optional reporting overrides for all web receivers and players.
 # receiver_resolution = [3840, 2160]
 # receiver_video_codecs = ["h264", "hevc"]
