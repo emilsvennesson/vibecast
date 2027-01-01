@@ -1,5 +1,5 @@
 [package]
-name = "vibecast-proto"
+name = "cast-proto"
 description = "CastV2 protobuf types and length-prefixed message framing"
 version = "0.1.0"
 edition.workspace = true

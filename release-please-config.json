@@ -26,6 +26,7 @@
       "exclude-paths": [
         "cast/python",
         "cast/cast-receiver-ffi",
+        "cast/cast-primitives-ffi",
         "cast/tests",
         "cast/examples"
       ]
@@ -56,27 +57,32 @@
         },
         {
           "type": "toml",
-          "path": "vibecast-cast/Cargo.toml",
+          "path": "cast-transport/Cargo.toml",
           "jsonpath": "$.package.version"
         },
         {
           "type": "toml",
-          "path": "vibecast-discovery/Cargo.toml",
+          "path": "cast-discovery/Cargo.toml",
           "jsonpath": "$.package.version"
         },
         {
           "type": "toml",
-          "path": "vibecast-messages/Cargo.toml",
+          "path": "cast-messages/Cargo.toml",
           "jsonpath": "$.package.version"
         },
         {
           "type": "toml",
-          "path": "vibecast-proto/Cargo.toml",
+          "path": "cast-primitives-ffi/Cargo.toml",
           "jsonpath": "$.package.version"
         },
         {
           "type": "toml",
-          "path": "vibecast-security/Cargo.toml",
+          "path": "cast-proto/Cargo.toml",
+          "jsonpath": "$.package.version"
+        },
+        {
+          "type": "toml",
+          "path": "cast-security/Cargo.toml",
           "jsonpath": "$.package.version"
         }
       ]

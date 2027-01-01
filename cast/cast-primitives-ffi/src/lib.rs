@@ -1,11 +1,5 @@
-//! UniFFI facade exposing vibecast's reusable Google Cast building blocks.
-//!
-//! This crate is a thin, language-neutral view over the *extractable* Cast
-//! implementation layer (`vibecast-proto`, `vibecast-security`,
-//! `vibecast-discovery`): device authentication, length-prefixed framing,
-//! payload decoding, and mDNS advertisement. It deliberately depends on nothing
-//! above that layer (no platform/receiver/apps/bridge), so it can move with the
-//! Cast layer if that is ever split into a standalone crate.
+//! UniFFI bindings for Cast authentication, framing, payload decoding and mDNS.
+//! This crate depends only on the underlying protocol, security and discovery crates.
 //!
 //! Consumers (e.g. the `tools/capture/` Python dev tool) assemble these
 //! primitives into higher-level tools such as a Cast MITM proxy. There is no
@@ -24,13 +18,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use prost::Message as _;
 use serde_json::{json, Value};
 
-use vibecast_discovery::{CastAdvertisement, MdnsResponder};
-use vibecast_proto::cast_channel::cast_message::PayloadType as ProtoPayloadType;
-use vibecast_proto::{
+use cast_discovery::{CastAdvertisement, MdnsResponder};
+use cast_proto::cast_channel::cast_message::PayloadType as ProtoPayloadType;
+use cast_proto::{
     decode_frame, encode_frame, CastMessage as ProtoCastMessage, DeviceAuthMessage, FramingError,
     HashAlgorithm, SignatureAlgorithm,
 };
-use vibecast_security::{
+use cast_security::{
     build_auth_error, build_auth_response, AuthErrorType, CertificateBundle, CertificateStore,
 };
 
@@ -414,8 +408,8 @@ impl CastAdvertiser {
 mod tests {
     use super::*;
 
-    use vibecast_proto::cast_channel::cast_message::ProtocolVersion;
-    use vibecast_proto::{AuthChallenge, DeviceAuthMessage};
+    use cast_proto::cast_channel::cast_message::ProtocolVersion;
+    use cast_proto::{AuthChallenge, DeviceAuthMessage};
 
     fn test_bundle() -> CertificateBundle {
         CertificateBundle {

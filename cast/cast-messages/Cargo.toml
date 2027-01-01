@@ -1,5 +1,5 @@
 [package]
-name = "vibecast-messages"
+name = "cast-messages"
 description = "Cast protocol JSON message models (serde)"
 version = "0.1.0"
 edition.workspace = true

@@ -3,11 +3,11 @@
 [workspace]
 resolver = "2"
 members = [
-    "cast/vibecast-proto",
-    "cast/vibecast-security",
-    "cast/vibecast-cast",
-    "cast/vibecast-discovery",
-    "cast/vibecast-messages",
+    "cast/cast-proto",
+    "cast/cast-security",
+    "cast/cast-transport",
+    "cast/cast-discovery",
+    "cast/cast-messages",
     "crates/vibecast-settings",
     "crates/vibecast-player-api",
     "crates/vibecast-bridge",
@@ -25,7 +25,7 @@ members = [
     "crates/vibecast-platform",
     "crates/vibecast-cli",
     "crates/vibecast-ffi",
-    "crates/vibecast-primitives-ffi",
+    "cast/cast-primitives-ffi",
     "crates/uniffi-bindgen",
 ]
 
@@ -125,4 +125,7 @@ lto = "thin"
 
 # UniFFI reads the ELF symbol table to generate Python bindings on Linux.
 [profile.release.package.cast-receiver-ffi]
+strip = "debuginfo"
+
+[profile.release.package.cast-primitives-ffi]
 strip = "debuginfo"

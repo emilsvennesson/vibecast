@@ -224,6 +224,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
+name = "cast-discovery"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-server",
+ "base64",
+ "cast-security",
+ "hex",
+ "md-5",
+ "mdns-sd",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "cast-media"
 version = "0.1.0"
 dependencies = [
@@ -232,10 +252,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "cast-messages"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "cast-proto"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "prost",
+ "prost-build",
+ "protox",
+ "thiserror",
+ "tokio-util",
+]
+
+[[package]]
 name = "cast-receiver"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "cast-discovery",
+ "cast-messages",
+ "cast-proto",
+ "cast-security",
+ "cast-transport",
  "serde",
  "serde_json",
  "thiserror",
@@ -243,11 +288,43 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
- "vibecast-cast",
- "vibecast-discovery",
- "vibecast-messages",
- "vibecast-proto",
- "vibecast-security",
+]
+
+[[package]]
+name = "cast-security"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "base64",
+ "cast-proto",
+ "hex",
+ "md-5",
+ "prost",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "x509-parser",
+]
+
+[[package]]
+name = "cast-transport"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "cast-proto",
+ "cast-security",
+ "futures-util",
+ "prost",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -1646,83 +1723,6 @@ dependencies = [
  "js-sys",
  "sha1_smol",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "vibecast-cast"
-version = "0.1.0"
-dependencies = [
- "arc-swap",
- "futures-util",
- "prost",
- "rustls",
- "rustls-pki-types",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "tracing",
- "vibecast-proto",
- "vibecast-security",
-]
-
-[[package]]
-name = "vibecast-discovery"
-version = "0.1.0"
-dependencies = [
- "axum",
- "axum-server",
- "base64",
- "hex",
- "md-5",
- "mdns-sd",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokio",
- "tracing",
- "vibecast-security",
-]
-
-[[package]]
-name = "vibecast-messages"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "vibecast-proto"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "prost",
- "prost-build",
- "protox",
- "thiserror",
- "tokio-util",
-]
-
-[[package]]
-name = "vibecast-security"
-version = "0.1.0"
-dependencies = [
- "arc-swap",
- "base64",
- "hex",
- "md-5",
- "prost",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "thiserror",
- "vibecast-proto",
- "x509-parser",
 ]
 
 [[package]]

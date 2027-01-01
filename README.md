@@ -3,33 +3,19 @@
 [![CI](https://github.com/emilsvennesson/vibecast/actions/workflows/ci.yml/badge.svg)](https://github.com/emilsvennesson/vibecast/actions/workflows/ci.yml)
 [![Release](https://github.com/emilsvennesson/vibecast/actions/workflows/release.yml/badge.svg)](https://github.com/emilsvennesson/vibecast/actions/workflows/release.yml)
 
-vibecast turns each connected player into a separate Google Cast device.
-You can also embed the same receiver in your own **Rust or Python** project,
-with optional media controls.
+vibecast is a native Google Cast receiver written in Rust. It lets you cast
+from apps like YouTube and Prime Video directly to Kodi or a browser, just
+as you would to a Chromecast. You don't need to modify the sender app.
 
-**[Run vibecast](#run-vibecast)** · **[Build a Cast receiver](#build-a-cast-receiver)** · [Working examples](cast/examples/)
+Each player tells vibecast which codecs, resolutions, HDR formats and DRM
+systems it supports. vibecast advertises each player separately over mDNS,
+handles the Cast session and sends the selected player a stream to play.
 
-Both paths require your own [device certificates](#certificates) for real senders.
-
-## Run vibecast
-
-[Install the server](#install), then connect a [player](#platforms).
-Each player registers its name and playback capabilities over WebSocket.
-Choose that device in a supported sender app. vibecast manages the session
-and streaming provider, and the player renders the stream.
-
-```mermaid
-flowchart TD
-    sender["Sender app"] -->|CastV2| receiver["cast-receiver"]
-    receiver --> media["cast-media"]
-    media --> apps["vibecast providers"]
-    apps --> bridge["Player bridge"]
-    bridge -->|WebSocket| kodi["Kodi"]
-    bridge -->|WebSocket| browser["Browser"]
-    bridge -->|WebSocket| other["Other players"]
+```text
+Sender app  ── CastV2 ──▶  vibecast  ── WebSocket ──▶  Kodi or browser
 ```
 
-### Supported apps
+## Supported apps
 
 - YouTube (with optional SponsorBlock)
 - Prime Video
@@ -38,7 +24,7 @@ flowchart TD
 - Viaplay
 - DAZN
 
-### Platforms
+## Platforms
 
 **Receiver (server)**
 
@@ -56,7 +42,7 @@ flowchart TD
 - **Kodi** (21.3+): the add-on in [`kodi/service.vibecast/`](kodi/service.vibecast/README.md)
   plays streams with Kodi's own player and Widevine through inputstream.adaptive.
 
-### Install
+## Install
 
 Prebuilt binaries, the Android APK, and Docker images are published with each
 [release](https://github.com/emilsvennesson/vibecast/releases/latest).
@@ -74,12 +60,13 @@ docker run --rm --network host \
 cargo run -p vibecast-cli --release
 ```
 
-Start `vibecast`, then open the browser player or connect the Kodi add-on.
+Set up your [device certificates](#certificates), start `vibecast`, then
+open the browser player or connect the Kodi add-on.
 The Cast device appears in your phone's Cast menu once a player is connected.
 
-### Configuration
+## Configuration
 
-Everything is optional. vibecast reads `~/.vibecast/config.toml`:
+All settings are optional. vibecast reads `~/.vibecast/config.toml`:
 
 ```toml
 [device]
@@ -91,43 +78,6 @@ player_port = 8010
 
 Command-line flags override the config file: `--data-dir`, `--certs`,
 `--model`, `--bind-host`, `--player-port`, `--log-level`.
-
-## Build a Cast receiver
-
-Embed the receiver directly in your process. Your host chooses which Cast app
-IDs and message namespaces to accept. You can run a dashboard without any
-vibecast providers, player WebSocket or playback engine.
-
-| Capability | Rust | Python |
-| --- | --- | --- |
-| Discovery, sessions and custom messages | [`cast-receiver`](cast/cast-receiver/) | `cast_receiver` |
-| Optional media commands and playback status | [`cast-media`](cast/cast-media/) | `cast_receiver.media` |
-
-For example, a sender launches `DASHBOARD` and sends `{"slide": 3}` on the
-`urn:x-cast:example.dashboard` namespace. Only that sender receives `{"shown": 3}`.
-
-**[Rust handler](cast/examples/src/main.rs)**
-
-```rust
-let response = json!({"shown": data["slide"]});
-let _ = channel.reply(&sender, &namespace, &response).await;
-```
-
-**[Python event loop](cast/examples/dashboard.py)**
-
-```python
-for event in receiver.events():
-    if event.kind == "message":
-        event.reply({"shown": event.data["slide"]})
-```
-
-[Run either example](cast/README.md) with your own [certificates](#certificates).
-Enable [media support](cast/examples/src/media.rs) to simulate playback and
-report state changes to connected senders. Your application supplies the player.
-
-The libraries have [their own releases](cast/CHANGELOG.md). Use a matching
-Git tag and Python wheel from the same Cast release, or build both locally.
-See [CI and releases](docs/ci-cd.md) for the two release schedules.
 
 ## Certificates
 
@@ -162,6 +112,17 @@ reject the device.
 
 On Android, copy the same file into the app's private storage with adb. See
 [`android/README.md`](android/README.md#install-and-provision-certificates).
+
+## Embed the Cast receiver
+
+You can use the same receiver in a Rust or Python project without running
+vibecast. Handle custom messages with `cast-receiver` or `cast_receiver`, or
+add playback controls with `cast-media` or `cast_receiver.media`.
+
+The [embedding guide](cast/README.md) shows how to build a dashboard in
+[Rust](cast/examples/src/main.rs) or [Python](cast/examples/dashboard.py)
+and how to [connect a player](cast/examples/src/media.rs). The libraries have
+[their own releases](cast/CHANGELOG.md).
 
 ## Acknowledgments
 

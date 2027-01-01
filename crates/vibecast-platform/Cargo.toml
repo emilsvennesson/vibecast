@@ -15,16 +15,16 @@ publish.workspace = true
 mdns = ["cast-receiver/mdns"]
 
 [dependencies]
-vibecast-cast = { path = "../../cast/vibecast-cast" }
-vibecast-security = { path = "../../cast/vibecast-security" }
-vibecast-discovery = { path = "../../cast/vibecast-discovery" }
+cast-transport = { path = "../../cast/cast-transport" }
+cast-security = { path = "../../cast/cast-security" }
+cast-discovery = { path = "../../cast/cast-discovery" }
 vibecast-bridge = { path = "../vibecast-bridge" }
 vibecast-core = { path = "../vibecast-core" }
 vibecast-player-api = { path = "../vibecast-player-api" }
 cast-receiver = { path = "../../cast/cast-receiver" }
 vibecast-sdk = { path = "../vibecast-sdk" }
 vibecast-settings = { path = "../vibecast-settings" }
-vibecast-messages = { path = "../../cast/vibecast-messages" }
+cast-messages = { path = "../../cast/cast-messages" }
 vibecast-apps-svtplay = { path = "../vibecast-apps-svtplay" }
 vibecast-apps-tv4play = { path = "../vibecast-apps-tv4play" }
 vibecast-apps-viaplay = { path = "../vibecast-apps-viaplay" }

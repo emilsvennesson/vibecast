@@ -27,7 +27,7 @@ def setUpModule():
     tmp = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(tmp.cleanup)
     folder = Path(tmp.name)
-    proto = CAST / "vibecast-proto/proto"
+    proto = CAST / "cast-proto/proto"
     assert protoc.main(["protoc", f"-I{proto}", f"--python_out={folder}",
                         str(proto / "cast_channel.proto")]) == 0
     sys.path.insert(0, tmp.name)

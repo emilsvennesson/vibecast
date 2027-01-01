@@ -3,7 +3,7 @@
 A standalone developer tool for reverse-engineering Google Cast apps. It is
 **not** part of the vibecast binary and pulls in no Python at build time — it is
 a separate [uv](https://docs.astral.sh/uv/)-managed project that consumes the
-`vibecast-primitives-ffi` Rust crate through its generated Python bindings.
+`cast-primitives-ffi` Rust crate through its generated Python bindings.
 
 What it does, in one process:
 
@@ -115,8 +115,8 @@ as `app_availability_rewritten` / `edit  APP_AVAILABILITY …`.
 capture.py               # entry point: cast proxy + mitmproxy + tunnel control
 mitm_addon.py            # mitmproxy addon: writes http.jsonl
 regenerate-bindings.sh   # build cdylib + generate ./generated bindings
-generated/               # git-ignored: vibecast_primitives_ffi.py + native lib
+generated/               # git-ignored: cast_primitives_ffi.py + native lib
 captures/                # git-ignored: per-session cast.jsonl + http.jsonl
 ```
 
-Re-run `./regenerate-bindings.sh` after changing `crates/vibecast-primitives-ffi`.
+Re-run `./regenerate-bindings.sh` after changing `cast/cast-primitives-ffi`.

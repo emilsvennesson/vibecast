@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 cast-receiver = { path = "../../cast/cast-receiver" }
 cast-media = { path = "../../cast/cast-media" }
-vibecast-messages = { path = "../../cast/vibecast-messages" }
+cast-messages = { path = "../../cast/cast-messages" }
 vibecast-player-api = { path = "../vibecast-player-api" }
 vibecast-sdk = { path = "../vibecast-sdk" }
 vibecast-settings = { path = "../vibecast-settings" }
@@ -25,9 +25,9 @@ reqwest.workspace = true
 http.workspace = true
 
 [dev-dependencies]
-vibecast-proto = { path = "../../cast/vibecast-proto" }
-vibecast-cast = { path = "../../cast/vibecast-cast" }
-vibecast-security = { path = "../../cast/vibecast-security" }
+cast-proto = { path = "../../cast/cast-proto" }
+cast-transport = { path = "../../cast/cast-transport" }
+cast-security = { path = "../../cast/cast-security" }
 tokio-util.workspace = true
 futures-util.workspace = true
 wiremock = "0.6"

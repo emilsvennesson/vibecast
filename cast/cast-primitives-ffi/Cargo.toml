@@ -1,0 +1,24 @@
+[package]
+name = "cast-primitives-ffi"
+description = "UniFFI facade exposing reusable Google Cast building blocks (device auth, framing, payload decode, mDNS) to foreign languages"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cast_primitives_ffi"
+# cdylib: the .dylib/.so foreign bindings load. lib: unit tests + workspace reuse.
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+cast-proto = { path = "../cast-proto" }
+cast-security = { path = "../cast-security" }
+cast-discovery = { path = "../cast-discovery", features = ["mdns"] }
+
+uniffi = { workspace = true }
+prost = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

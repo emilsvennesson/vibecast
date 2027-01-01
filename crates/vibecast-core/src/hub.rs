@@ -1,6 +1,9 @@
 //! Adapt vibecast providers, player reports and proxy registration to Cast sessions.
 use async_trait::async_trait;
 use cast_media::{Command, MediaSession as Coordinator};
+use cast_messages::{
+    IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, PlayerState, Volume,
+};
 use cast_receiver::{
     namespace as ns, Application, Channel, DeviceIdentity, Event, Handler, Sender, SessionError,
 };
@@ -10,9 +13,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use vibecast_messages::{
-    IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, PlayerState, Volume,
-};
 use vibecast_player_api::{Player, PlayerCommand, PlayerReport, ProxyRegistrar};
 use vibecast_sdk::{
     AppContext, AppSession, LaunchCredentials, MediaResolveError, MessageDisposition,

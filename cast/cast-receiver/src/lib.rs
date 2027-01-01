@@ -15,23 +15,23 @@
 mod identity;
 mod router;
 pub use async_trait::async_trait;
+pub use cast_messages as messages;
+pub use cast_transport::namespace;
 pub use identity::DeviceIdentity;
 pub use router::*;
 use std::sync::Arc;
 use std::time::Duration;
-pub use vibecast_cast::namespace;
-pub use vibecast_messages as messages;
 
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use vibecast_cast::{AuthMaterial, CastServer};
-use vibecast_discovery::{CastAdvertisement, DiscoveryError, EurekaIdentity, EurekaServer};
-use vibecast_messages::Volume;
-use vibecast_security::CertificateStore;
-use vibecast_security::{server_config, CertResolver, CertificateBundle, SecurityError};
+use cast_discovery::{CastAdvertisement, DiscoveryError, EurekaIdentity, EurekaServer};
+use cast_messages::Volume;
+use cast_security::CertificateStore;
+use cast_security::{server_config, CertResolver, CertificateBundle, SecurityError};
+use cast_transport::{AuthMaterial, CastServer};
 
 /// Everything needed to compose one receiver instance.
 pub struct ReceiverParams {
@@ -87,7 +87,7 @@ pub enum ReceiverError {
 /// discovery registers the reported instance/TXT itself.
 struct Advertiser {
     #[cfg(feature = "mdns")]
-    responder: Option<vibecast_discovery::MdnsResponder>,
+    responder: Option<cast_discovery::MdnsResponder>,
 }
 
 impl Advertiser {
@@ -241,7 +241,7 @@ pub async fn spawn(
 
     #[cfg(feature = "mdns")]
     let responder = if advertise_mdns {
-        Some(vibecast_discovery::MdnsResponder::start(&advertisement)?)
+        Some(cast_discovery::MdnsResponder::start(&advertisement)?)
     } else {
         None
     };

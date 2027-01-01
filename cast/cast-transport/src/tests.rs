@@ -7,10 +7,8 @@ use prost::Message as _;
 use tokio::sync::mpsc;
 use tokio_util::codec::Framed;
 
-use vibecast_proto::{
-    AuthChallenge, CastCodec, DeviceAuthMessage, HashAlgorithm, SignatureAlgorithm,
-};
-use vibecast_security::{AuthErrorType, CertificateBundle};
+use cast_proto::{AuthChallenge, CastCodec, DeviceAuthMessage, HashAlgorithm, SignatureAlgorithm};
+use cast_security::{AuthErrorType, CertificateBundle};
 
 use crate::{message, namespace as ns};
 use crate::{AuthMaterial, CastServer, ConnectionHandle, ServerEvent};
@@ -261,8 +259,8 @@ fn client_config() -> rustls::ClientConfig {
 #[tokio::test]
 async fn tls_handshake_then_device_auth_roundtrip() {
     let (auth, expected_sig) = real_auth_material();
-    let resolver = vibecast_security::CertResolver::new(&auth.bundle).unwrap();
-    let config = vibecast_security::server_config(resolver).unwrap();
+    let resolver = cast_security::CertResolver::new(&auth.bundle).unwrap();
+    let config = cast_security::server_config(resolver).unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

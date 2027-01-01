@@ -1,8 +1,8 @@
 //! Tests for manifest loading, device-auth message building, rotation, and TLS.
 
 use base64::prelude::{Engine, BASE64_STANDARD};
+use cast_proto::DeviceAuthMessage;
 use prost::Message;
-use vibecast_proto::DeviceAuthMessage;
 
 use super::*;
 

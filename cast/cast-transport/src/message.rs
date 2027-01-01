@@ -1,7 +1,7 @@
 //! Helpers for constructing outbound [`CastMessage`]s.
 
-use vibecast_proto::cast_channel::cast_message::{PayloadType, ProtocolVersion};
-use vibecast_proto::CastMessage;
+use cast_proto::cast_channel::cast_message::{PayloadType, ProtocolVersion};
+use cast_proto::CastMessage;
 
 /// Build a STRING (JSON/text) Cast message with all required fields set.
 #[must_use]

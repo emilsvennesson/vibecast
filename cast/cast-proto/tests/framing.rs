@@ -4,8 +4,8 @@ use bytes::{BufMut, BytesMut};
 use proptest::prelude::*;
 use tokio_util::codec::Decoder;
 
-use vibecast_proto::cast_channel::cast_message::{PayloadType, ProtocolVersion};
-use vibecast_proto::{
+use cast_proto::cast_channel::cast_message::{PayloadType, ProtocolVersion};
+use cast_proto::{
     decode_frame, encode_frame, CastCodec, CastMessage, FramingError, MAX_MESSAGE_SIZE,
 };
 

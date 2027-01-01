@@ -11,5 +11,5 @@ pub enum DiscoveryError {
     Io(#[from] std::io::Error),
     /// Certificate material failure (e.g. extracting the device public key).
     #[error(transparent)]
-    Security(#[from] vibecast_security::SecurityError),
+    Security(#[from] cast_security::SecurityError),
 }

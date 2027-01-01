@@ -18,7 +18,7 @@ use crate::error::DiscoveryError;
 use crate::eureka::cloud_device_id;
 
 const SERVICE_TYPE: &str = "_googlecast._tcp.local.";
-const INSTANCE_PREFIX: &str = "vibecast-";
+const INSTANCE_PREFIX: &str = "cast-";
 const MAX_LABEL_LENGTH: usize = 63;
 
 /// Structured Cast TXT record payload (short keys are the on-wire names).
@@ -106,7 +106,7 @@ fn instance_name(clean_id: &str) -> String {
     let max_id_len = MAX_LABEL_LENGTH - INSTANCE_PREFIX.len();
     let truncated: String = clean_id.chars().take(max_id_len).collect();
     if truncated.is_empty() {
-        "vibecast".into()
+        "cast".into()
     } else {
         format!("{INSTANCE_PREFIX}{truncated}")
     }
@@ -123,7 +123,7 @@ fn server_name(device_id: &str, clean_id: &str) -> String {
         return format!("{uuid}.local.");
     }
     let safe = device_id.trim().trim_matches('.');
-    let safe = if safe.is_empty() { "vibecast" } else { safe };
+    let safe = if safe.is_empty() { "cast" } else { safe };
     format!("{safe}.local.")
 }
 
@@ -180,7 +180,7 @@ impl CastAdvertisement {
         &self.txt
     }
 
-    /// The bare service instance label (e.g. `vibecast-<id>`), without the
+    /// The bare service instance label (e.g. `cast-<id>`), without the
     /// service type — what a foreign discovery registrar (e.g. Android's
     /// `NsdManager`) uses as the service name.
     #[must_use]
@@ -287,8 +287,8 @@ mod tests {
     #[test]
     fn cleans_and_builds_instance_and_bs() {
         assert_eq!(clean_device_id("ab-cd-ef"), "abcdef");
-        assert_eq!(instance_name("deadbeef"), "vibecast-deadbeef");
-        assert_eq!(instance_name(""), "vibecast");
+        assert_eq!(instance_name("deadbeef"), "cast-deadbeef");
+        assert_eq!(instance_name(""), "cast");
         // bs = uppercase hex of first 6 md5 bytes of the raw device id.
         assert_eq!(compute_bs("device-1").len(), 12);
         assert!(compute_bs("device-1")
@@ -308,7 +308,7 @@ mod tests {
             server_name("living-room", "livingroom"),
             "living-room.local."
         );
-        assert_eq!(server_name("", ""), "vibecast.local.");
+        assert_eq!(server_name("", ""), "cast.local.");
     }
 
     #[test]
@@ -353,7 +353,7 @@ mod tests {
         let base = service_info(&ad).unwrap();
         assert_eq!(base.get_type(), SERVICE_TYPE);
         assert_eq!(base.get_port(), 8009);
-        assert!(base.get_fullname().starts_with("vibecast-"));
+        assert!(base.get_fullname().starts_with("cast-"));
         assert_eq!(base.get_property_val_str("md").unwrap(), "Chromecast");
         // Only the base service is advertised; no DNS-SD subtypes.
         assert_eq!(base.get_subtype().as_deref(), None);

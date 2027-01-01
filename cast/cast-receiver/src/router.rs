@@ -1,14 +1,14 @@
 //! Serialized Cast session routing. The host owns all application state.
 use crate::DeviceIdentity;
 use async_trait::async_trait;
+use cast_messages::*;
+use cast_proto::CastMessage;
+use cast_transport::{namespace as ns, ConnectionHandle, ServerEvent};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
-use vibecast_cast::{namespace as ns, ConnectionHandle, ServerEvent};
-use vibecast_messages::*;
-use vibecast_proto::CastMessage;
 
 const RECEIVER_0: &str = "receiver-0";
 
@@ -19,7 +19,7 @@ pub enum SessionError {
     #[error("invalid JSON")]
     Json(#[from] serde_json::Error),
     #[error("connection closed")]
-    Transport(#[from] vibecast_cast::CastError),
+    Transport(#[from] cast_transport::CastError),
     #[error("application rejected launch")]
     Rejected,
     #[error("host event queue is full")]
@@ -274,7 +274,7 @@ impl<H: Handler> Router<H> {
             }
             ReceiverRequest::GetAppAvailability(r) => {
                 let mut response =
-                    vibecast_messages::AppAvailabilityResponse::available(r.request_id, &r.app_id);
+                    cast_messages::AppAvailabilityResponse::available(r.request_id, &r.app_id);
                 for (id, value) in &mut response.availability {
                     if !self.host.available(id) {
                         *value = "APP_UNAVAILABLE".into();

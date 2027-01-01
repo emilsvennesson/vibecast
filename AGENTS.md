@@ -104,35 +104,33 @@ the Android TV frontend.
 Cargo workspace with reusable libraries under `cast/` and vibecast code under `crates/`. Layering is strict:
 
 ```
-vibecast-proto        CastV2 protobuf + length-prefixed framing          (leaf)
-vibecast-security     Device-auth material + TLS cert rotation           (leaf)
-vibecast-cast         CastV2 TLS transport: connection actor             (proto, security)
-vibecast-discovery    Cast identity/TXT + eureka HTTP/HTTPS; mDNS (feat) (security)
-vibecast-messages     Cast JSON message models (serde)                   (leaf)
+cast-proto            CastV2 protobuf + length-prefixed framing          (leaf)
+cast-security         Device-auth material + TLS cert rotation           (leaf)
+cast-transport        CastV2 TLS transport: connection actor             (proto, security)
+cast-discovery        Cast identity/TXT + eureka HTTP/HTTPS; mDNS (feat) (security)
+cast-messages         Cast JSON message models (serde)                   (leaf)
 vibecast-settings     Typed app schemas + persisted live settings         (leaf)
 vibecast-player-api   Player/proxy seams + wire protocol + manifest utils (messages, settings)
 vibecast-sdk          Stable app-author SDK (+ capabilities/settings)     (messages, settings)
 vibecast-apps-*       Bundled apps (SVT Play, TV4 Play, Viaplay, Prime, DAZN) (sdk ONLY)
 vibecast-bridge       Player bridge: registration + routing + proxy      (player-api, settings)
-cast-receiver         Reusable receiver, discovery and session routing   (cast, discovery, security, messages, proto)
+cast-receiver         Reusable receiver, discovery and session routing   (transport, discovery, security, messages, proto)
 cast-media            Optional media commands and playback status        (cast-receiver)
 cast-receiver-ffi     Python bindings for the reusable Cast libraries    (cast-receiver, cast-media)
 vibecast-core         Host adapter for apps, proxy and player reports    (cast-receiver, cast-media, messages, player-api, sdk, settings)
 vibecast-platform     Compose + per-player orchestrator + Config         (receiver, bridge, core, apps, …)
 vibecast-cli          Desktop binding: args + Ctrl-C lifecycle           (platform)
 vibecast-ffi          cdylib + UniFFI facade for the receiver (Kotlin/Swift/…) (platform)
-vibecast-primitives-ffi  cdylib + UniFFI facade for the Cast building blocks (proto, security, discovery)
+cast-primitives-ffi  cdylib + UniFFI facade for the Cast building blocks (proto, security, discovery)
 uniffi-bindgen        Version-locked uniffi-bindgen CLI (dev tool)       (uniffi[cli])
 ```
 
 The embedded Python package uses `cast-receiver-ffi`. The other two UniFFI facades have separate consumers.
 `vibecast-ffi` exposes the *receiver* (over `vibecast-platform`) for the
-Android/iOS frontends; `vibecast-primitives-ffi` exposes the reusable *Google
+Android/iOS frontends; `cast-primitives-ffi` exposes the reusable *Google
 Cast building blocks* (`CertBundle`/device-auth reply, frame parse/serialize,
 payload decode, `CastAdvertiser`) to foreign languages. The primitives facade
-depends **only on the extractable Cast layer** (`proto`/`security`/`discovery`,
-never platform/receiver/apps/bridge) so it can move with that layer if the Cast
-implementation is ever split into a standalone crate. Its first consumer is the
+depends only on `cast-proto`, `cast-security` and `cast-discovery`. Its first consumer is the
 `tools/capture/` dev tool (see below).
 
 `vibecast-core` does **not** depend on `vibecast-bridge`: the `Player` command
@@ -141,7 +139,7 @@ generic runtime is decoupled from the concrete Shaka/Kodi bridge.
 `cast-receiver` is the app-agnostic "one Cast receiver" composition and can
 be reused independently of vibecast's apps/bridge/branding.
 
-`vibecast-discovery` always exposes the portable `CastAdvertisement`
+`cast-discovery` always exposes the portable `CastAdvertisement`
 identity/TXT + eureka endpoints; the `mdns-sd` responder (`MdnsResponder`) is
 behind an `mdns` cargo feature enabled by desktop and Python builds, so the
 `vibecast-ffi` cdylib never links `mdns-sd` (it advertises via `PlayerObserver`
@@ -261,7 +259,7 @@ player.js`) registers the same way.
 `tools/capture/` is a **standalone** [uv](https://docs.astral.sh/uv/)-managed
 Python tool for reverse-engineering Cast apps. It is **not** part of the vibecast
 binary and adds no Python to the Rust build. It builds a Cast MITM proxy purely
-from `vibecast-primitives-ffi`'s generated Python bindings (`CertBundle`,
+from `cast-primitives-ffi`'s generated Python bindings (`CertBundle`,
 `try_parse_frame`/`serialize_frame`, `decode_payload_json`, `CastAdvertiser`) —
 no protocol is re-implemented — and runs [mitmproxy](https://mitmproxy.org) as a
 library in WireGuard mode for the receiver's decrypted HTTP/HTTPS egress. It logs

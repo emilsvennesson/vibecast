@@ -11,7 +11,7 @@ pub enum CastError {
     Io(#[from] std::io::Error),
     /// Message framing failure.
     #[error(transparent)]
-    Framing(#[from] vibecast_proto::FramingError),
+    Framing(#[from] cast_proto::FramingError),
     /// JSON payload serialization failure.
     #[error("json serialization error: {0}")]
     Json(#[from] serde_json::Error),

@@ -41,7 +41,7 @@ for link in re.findall(r"\]\(([^)]+)\)", readme):
         headings = re.findall(r"^#+ (.+)$", source.read_text(), re.M)
         assert anchor in {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}, link
 for language, path in [("rust", "src/main.rs"), ("python", "dashboard.py")]:
-    snippet = readme.split("```" + language + "\n", 1)[1].split("```", 1)[0]
+    snippet = Path("cast/README.md").read_text().split("```" + language + "\n", 1)[1].split("```", 1)[0]
     normalize = lambda text: " ".join(text.split())
     assert normalize(snippet) in normalize((Path("cast/examples") / path).read_text()), language
 

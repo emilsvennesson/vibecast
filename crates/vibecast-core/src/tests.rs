@@ -10,16 +10,16 @@ use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
 use tokio_util::codec::Framed;
 
-use vibecast_cast::{message, namespace as ns, run_connection, AuthMaterial, ServerEvent};
-use vibecast_messages::{PlayerState, Volume};
+use cast_messages::{PlayerState, Volume};
+use cast_proto::CastCodec;
+use cast_security::CertificateBundle;
+use cast_transport::{message, namespace as ns, run_connection, AuthMaterial, ServerEvent};
 use vibecast_player_api::{LicenseHandler, ManifestHandler, Player, PlayerCommand, PlayerReport};
-use vibecast_proto::CastCodec;
 use vibecast_sdk::{
     AppContext, AppManifest, AppProvider, AppSession, AppSettingsSchema, LaunchCredentials,
     LaunchError, LoadRequest, MediaResolveError, PlaybackMedia, PlaybackStream, PlayerCapabilities,
     ReceiverContext, SettingDescriptor, SettingKey, SettingScope, StreamType,
 };
-use vibecast_security::CertificateBundle;
 use vibecast_settings::{
     MemorySettingsPersistence, PlayerSettings, SettingsCatalog, SettingsService,
 };

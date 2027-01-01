@@ -7,7 +7,7 @@ decrypted HTTP/HTTPS egress is logged to ``http.jsonl``. Merge the two streams
 by ``ts`` to see the whole picture of how an app talks to its backend.
 
 The Cast protocol pieces (certificate bundle, device-auth reply, framing,
-payload decode, mDNS advertisement) come from the ``vibecast-primitives-ffi``
+payload decode, mDNS advertisement) come from the ``cast-primitives-ffi``
 Rust crate via UniFFI — this tool contains no re-implementation of them.
 
 Usage::
@@ -39,7 +39,7 @@ from typing import Any
 # README.md / regenerate-bindings.sh); make them importable.
 sys.path.insert(0, str(Path(__file__).parent / "generated"))
 try:
-    import vibecast_primitives_ffi as vc
+    import cast_primitives_ffi as vc
 except ImportError as exc:  # pragma: no cover - setup guard
     sys.exit(
         f"Could not import the vibecast primitives bindings ({exc}).\n"

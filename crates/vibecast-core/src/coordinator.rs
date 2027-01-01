@@ -1,5 +1,5 @@
+use cast_messages::{MediaCategory, MediaInfo, MediaMetadata, StreamType};
 use serde_json::Value;
-use vibecast_messages::{MediaCategory, MediaInfo, MediaMetadata, StreamType};
 use vibecast_sdk::PlaybackMedia;
 /// Build a fully resolved `MediaInfo` from app-resolved media.
 pub(crate) fn media_info(media: &PlaybackMedia) -> MediaInfo {

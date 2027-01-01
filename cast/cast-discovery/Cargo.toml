@@ -1,5 +1,5 @@
 [package]
-name = "vibecast-discovery"
+name = "cast-discovery"
 description = "Cast device discovery: mDNS advertisement and eureka HTTP/HTTPS endpoints"
 version = "0.1.0"
 edition.workspace = true
@@ -15,7 +15,7 @@ publish.workspace = true
 mdns = ["dep:mdns-sd"]
 
 [dependencies]
-vibecast-security = { path = "../vibecast-security" }
+cast-security = { path = "../cast-security" }
 tokio.workspace = true
 axum.workspace = true
 axum-server.workspace = true

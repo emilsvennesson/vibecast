@@ -5,6 +5,26 @@ Python uses a context manager backed by the same Rust receiver. Both examples
 accept the app ID `DASHBOARD` and namespace `urn:x-cast:example.dashboard`.
 A compatible sender must know that ID and namespace.
 
+## Handling messages
+
+For example, a sender launches `DASHBOARD` and sends `{"slide": 3}` on the
+`urn:x-cast:example.dashboard` namespace. Only that sender receives `{"shown": 3}`.
+
+**[Rust handler](examples/src/main.rs)**
+
+```rust
+let response = json!({"shown": data["slide"]});
+let _ = channel.reply(&sender, &namespace, &response).await;
+```
+
+**[Python event loop](examples/dashboard.py)**
+
+```python
+for event in receiver.events():
+    if event.kind == "message":
+        event.reply({"shown": event.data["slide"]})
+```
+
 ## Before you start
 
 Provide your own [certificate manifest](../README.md#certificates). Use a stable,

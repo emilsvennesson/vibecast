@@ -1,5 +1,5 @@
 [package]
-name = "vibecast-cast"
+name = "cast-transport"
 description = "CastV2 TLS transport: connection handling, device auth, heartbeat, routing"
 version = "0.1.0"
 edition.workspace = true
@@ -9,8 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-vibecast-proto = { path = "../vibecast-proto" }
-vibecast-security = { path = "../vibecast-security" }
+cast-proto = { path = "../cast-proto" }
+cast-security = { path = "../cast-security" }
 tokio.workspace = true
 tokio-util.workspace = true
 tokio-rustls.workspace = true

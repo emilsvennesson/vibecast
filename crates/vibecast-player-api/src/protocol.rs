@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use cast_messages::{IdleReason, MediaImage, PlayerState, StreamType};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use vibecast_messages::{IdleReason, MediaImage, PlayerState, StreamType};
 use vibecast_settings::SettingValue;
 
 /// Supported DRM key systems (EME key-system identifiers).

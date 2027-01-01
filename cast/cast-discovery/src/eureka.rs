@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::Sha256;
 
-use vibecast_security::CertificateBundle;
+use cast_security::CertificateBundle;
 
 use crate::error::DiscoveryError;
 

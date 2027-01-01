@@ -13,11 +13,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_util::codec::Framed;
 
-use vibecast_proto::cast_channel::cast_message::{PayloadType, ProtocolVersion};
-use vibecast_proto::{
+use cast_proto::cast_channel::cast_message::{PayloadType, ProtocolVersion};
+use cast_proto::{
     CastCodec, CastMessage, DeviceAuthMessage, FramingError, HashAlgorithm, SignatureAlgorithm,
 };
-use vibecast_security::{build_auth_error, build_auth_response, AuthErrorType, CertificateBundle};
+use cast_security::{build_auth_error, build_auth_response, AuthErrorType, CertificateBundle};
 
 use crate::error::CastError;
 use crate::{message, namespace as ns};

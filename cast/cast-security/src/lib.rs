@@ -25,6 +25,6 @@ pub use store::CertificateStore;
 pub use tls::{server_config, CertResolver};
 
 // Re-export the deviceauth enums so callers configure auth without depending on
-// vibecast-proto directly.
-pub use vibecast_proto::cast_channel::auth_error::ErrorType as AuthErrorType;
-pub use vibecast_proto::{HashAlgorithm, SignatureAlgorithm};
+// cast-proto directly.
+pub use cast_proto::cast_channel::auth_error::ErrorType as AuthErrorType;
+pub use cast_proto::{HashAlgorithm, SignatureAlgorithm};

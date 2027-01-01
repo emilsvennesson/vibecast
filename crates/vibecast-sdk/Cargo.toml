@@ -11,7 +11,7 @@ publish.workspace = true
 # The stable app-author surface. Keep dependencies minimal: app crates depend
 # ONLY on this crate. No transport, TLS, or bridge dependencies leak in.
 [dependencies]
-vibecast-messages = { path = "../../cast/vibecast-messages" }
+cast-messages = { path = "../../cast/cast-messages" }
 vibecast-settings = { path = "../vibecast-settings" }
 
 serde = { workspace = true }

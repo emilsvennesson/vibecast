@@ -5,10 +5,8 @@
 
 use prost::Message;
 
-use vibecast_proto::cast_channel::auth_error::ErrorType;
-use vibecast_proto::{
-    AuthError, AuthResponse, DeviceAuthMessage, HashAlgorithm, SignatureAlgorithm,
-};
+use cast_proto::cast_channel::auth_error::ErrorType;
+use cast_proto::{AuthError, AuthResponse, DeviceAuthMessage, HashAlgorithm, SignatureAlgorithm};
 
 use crate::bundle::CertificateBundle;
 

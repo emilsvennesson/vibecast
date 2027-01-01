@@ -1,5 +1,5 @@
 [package]
-name = "vibecast-security"
+name = "cast-security"
 description = "Cast device authentication material and TLS certificate handling"
 version = "0.1.0"
 edition.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-vibecast-proto = { path = "../vibecast-proto" }
+cast-proto = { path = "../cast-proto" }
 prost.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true

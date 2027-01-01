@@ -11,19 +11,19 @@ publish.workspace = true
 [features]
 # Advertise each receiver over mDNS from Rust (desktop). Platforms with native
 # discovery omit this and register via their own API, so `mdns-sd` is not linked.
-mdns = ["vibecast-discovery/mdns"]
+mdns = ["cast-discovery/mdns"]
 
 [dependencies]
-vibecast-cast = { path = "../vibecast-cast" }
-vibecast-discovery = { path = "../vibecast-discovery" }
-vibecast-messages = { path = "../vibecast-messages" }
-vibecast-security = { path = "../vibecast-security" }
+cast-transport = { path = "../cast-transport" }
+cast-discovery = { path = "../cast-discovery" }
+cast-messages = { path = "../cast-messages" }
+cast-security = { path = "../cast-security" }
 
 tokio = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-vibecast-proto = { path = "../vibecast-proto" }
+cast-proto = { path = "../cast-proto" }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true

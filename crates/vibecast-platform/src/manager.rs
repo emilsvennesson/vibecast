@@ -16,17 +16,17 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use cast_discovery::{DeviceCapabilities, EurekaIdentity};
+use cast_messages::Volume;
 use cast_receiver::{spawn as spawn_receiver, ReceiverParams, RunningReceiver as ReceiverInstance};
+use cast_security::{CertResolver, CertificateStore};
+use cast_transport::AuthMaterial;
 use vibecast_bridge::{PlayerBridge, PlayerEvent, PlayerRegistration};
-use vibecast_cast::AuthMaterial;
 use vibecast_core::{AppRegistry, DeviceIdentity};
-use vibecast_discovery::{DeviceCapabilities, EurekaIdentity};
-use vibecast_messages::Volume;
 use vibecast_player_api::{Player, PlayerCapabilitiesPayload, PlayerReport};
 use vibecast_sdk::{
     DrmCapability, DrmSecurityLevel, DrmSystem, Platform, PlayerCapabilities, Resolution,
 };
-use vibecast_security::{CertResolver, CertificateStore};
 use vibecast_settings::PlayerSettings;
 
 /// Facts about a player's receiver, reported to a frontend that owns discovery
@@ -98,12 +98,12 @@ struct TrackedReceiver {
 
 pub(crate) struct PlayerManager {
     config: ManagerConfig,
-    bundle: vibecast_security::CertificateBundle,
+    bundle: cast_security::CertificateBundle,
     receivers: HashMap<String, TrackedReceiver>,
 }
 
 impl PlayerManager {
-    pub(crate) fn new(config: ManagerConfig, bundle: vibecast_security::CertificateBundle) -> Self {
+    pub(crate) fn new(config: ManagerConfig, bundle: cast_security::CertificateBundle) -> Self {
         Self {
             config,
             bundle,
