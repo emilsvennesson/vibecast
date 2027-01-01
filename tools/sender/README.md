@@ -23,6 +23,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test default` | Built-in Default Media Receiver (`CC1AD845`) loading a WAV from `contentId` |
 | `test default --dynamic` | Local JavaScript receiver loading a WAV from `contentUrl` alone and reporting an opaque content ID |
 | `test load` | Dynamic receiver requiring sender fields, credentials, queue context and omitted versus explicit zero time. Two senders check dynamic break insertion, clip timing, event order, removal, command changes, targeted and broadcast status, structured errors and modified, suppressed and rejected seeks. |
+| `test ads` | Downloaded receiver selects multiple embedded breaks, replays a watched break, bypasses breaks on a backward seek and changes the destination. Two senders share the playback session. |
 | `test cloud` | Receiver starts from a collection ID. Two senders exercise async paging, replacement during a slow fetch, queue manager edits, range queries, custom shuffle order, automatic continuation, preload activation and failure recovery. |
 | `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
 | `test controls` | External WebVTT subtitles, track edits, playback rate, absolute and relative seeks, expanded and unexpanded embedded ad clocks, skip thresholds and error replies |

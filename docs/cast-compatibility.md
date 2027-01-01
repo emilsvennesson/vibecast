@@ -340,11 +340,18 @@ during normal playback seeks past it. The controls fixture covers the skip
 and replay paths with real players. The Cast media tests also exercise
 natural completion, a backward seek and replacement of a pending seek.
 
+Downloaded receivers can use `setBreakSeekInterceptor` for embedded breaks.
+The ordered list travels separately from sender JSON. The `test ads` fixture
+checks explicit replay, skipping every crossed break, playing multiple breaks
+and changing the final destination. It uses two senders and has passed on
+Chrome and Kodi. The host resolves selected IDs against the current schedule.
+Editing individual clip definitions through the seek callback is still pending.
+
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Resolve and play client-side clips and VAST/VMAP requests. Implement
   creative information, tracking, interception and failure handling.
-- Implement receiver overrides for break selection and watched-break replay.
+- Apply receiver replay preferences to client-stitched breaks.
 
 - **Proof** — Run pre-, mid- and post-roll with a failed clip, a seek over
   an unwatched break, a replay and skip attempts before and after the

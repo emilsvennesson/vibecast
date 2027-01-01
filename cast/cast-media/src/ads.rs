@@ -1,6 +1,6 @@
 use super::{AdSchedule, MediaSession, PlayerState};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub(super) struct ActiveAd {
     pub status: Value,
@@ -160,16 +160,29 @@ struct SeekBreak {
 
 #[derive(Default)]
 pub(super) struct BreakPlayback {
-    seek: Option<SeekBreak>,
+    seek: VecDeque<SeekBreak>,
     playing: Option<usize>,
 }
 
+impl BreakPlayback {
+    fn advance(&mut self) -> Option<f64> {
+        self.playing = None;
+        let finished = self.seek.pop_front()?;
+        Some(self.seek.front().map_or(finished.target, |br| br.start))
+    }
+}
+
 impl MediaSession {
-    /// Resolve a content seek. Play the nearest crossed unwatched break,
-    /// keeping the requested destination until the last clip ends.
+    /// Resolve a content seek using the default closest-unwatched policy.
     pub fn seek_target(&mut self, time: f64) -> f64 {
+        self.seek_with_breaks(time, None)
+    }
+
+    /// Explicit receiver selections override watched state and playback order.
+    /// An empty selection bypasses all breaks for this one seek.
+    pub fn seek_with_breaks(&mut self, time: f64, selection: Option<&[String]>) -> f64 {
         self.skipped_until = None;
-        self.breaks.seek = None;
+        self.breaks.seek.clear();
         let raw = self.stream_time(time);
         let target = self
             .live_seekable_range
@@ -178,6 +191,7 @@ impl MediaSession {
             return target;
         };
         let mut offset = 0.;
+        let mut candidates = HashMap::new();
         let mut distance = f64::INFINITY;
         for br in timeline(&media.ads) {
             let start = br.position + offset;
@@ -185,29 +199,48 @@ impl MediaSession {
             if !br.expanded {
                 offset += br.duration;
             }
-            if media.ads.breaks[br.index]["isWatched"] == true {
+            let info = &media.ads.breaks[br.index];
+            let entry = SeekBreak {
+                start,
+                end,
+                target,
+                entered: false,
+            };
+            if selection.is_some() {
+                if let Some(id) = info["id"].as_str() {
+                    candidates.insert(id, entry);
+                }
+                continue;
+            }
+            if info["isWatched"] == true {
                 continue;
             }
             let crossed = (self.current_time < start && target >= end)
                 || (self.current_time >= end && target < start);
             if crossed && (target - start).abs() < distance {
                 distance = (target - start).abs();
-                self.breaks.seek = Some(SeekBreak {
-                    start,
-                    end,
-                    target,
-                    entered: false,
-                });
+                self.breaks.seek.clear();
+                self.breaks.seek.push_back(entry);
             }
         }
-        self.breaks.seek.as_ref().map_or(target, |s| s.start)
+        if let Some(ids) = selection {
+            self.breaks
+                .seek
+                .extend(ids.iter().filter_map(|id| candidates.remove(id.as_str())));
+        }
+        self.breaks.seek.front().map_or(target, |s| s.start)
     }
 
     pub(super) fn skip_target(&mut self) -> Option<f64> {
         let end = self.active_ad()?.skip_to?;
         self.skipped_until = Some(end);
-        if self.breaks.seek.as_ref().is_some_and(|s| end >= s.end) {
-            return self.breaks.seek.take().map(|s| s.target);
+        if self
+            .breaks
+            .seek
+            .front()
+            .is_some_and(|s| end >= s.end && self.current_time >= s.start)
+        {
+            return self.breaks.advance();
         }
         Some(end)
     }
@@ -215,16 +248,15 @@ impl MediaSession {
     /// Check a playing decoder sample before publishing it. A returned
     /// timestamp is an automatic player seek, not another sender request.
     pub fn break_transition(&mut self, position: f64) -> Option<f64> {
-        if let Some(seek) = &mut self.breaks.seek {
+        if let Some(seek) = self.breaks.seek.front_mut() {
             if position >= seek.start && position < seek.end {
                 seek.entered = true;
             } else if seek.entered && position >= seek.end {
-                self.breaks.playing = None;
-                return self.breaks.seek.take().map(|s| s.target);
-            } else {
-                // Reports from before a deferred seek can arrive after the reply.
-                return None;
+                return self.breaks.advance();
             }
+            // Never apply default watched filtering to a receiver-selected
+            // break, or to a stale sample from before its deferred seek.
+            return None;
         }
         let ads = &self.current_media.as_ref()?.ads;
         let mut offset = 0.;
@@ -297,6 +329,23 @@ mod tests {
         assert_eq!(s.seek_target(35.), 49.);
         assert_eq!(s.break_transition(10.2), Some(14.));
         assert_eq!(s.break_transition(10.3), None);
+    }
+
+    #[test]
+    fn receiver_can_replay_and_reorder_breaks_then_restore_default_policy() {
+        let mut s = session();
+        sample(&mut s, 11.);
+        sample(&mut s, 15.);
+        let ids = ["late".into(), "early".into()];
+        assert_eq!(s.seek_with_breaks(35., Some(&ids)), 24.);
+        sample(&mut s, 25.);
+        assert_eq!(s.break_transition(34.), Some(10.));
+        sample(&mut s, 11.);
+        assert_eq!(s.skip_target(), Some(49.));
+        sample(&mut s, 49.);
+        assert_eq!(s.seek_with_breaks(3., Some(&[])), 3.);
+        sample(&mut s, 3.);
+        assert_eq!(s.break_transition(11.), Some(14.));
     }
 
     #[test]

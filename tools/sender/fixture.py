@@ -71,7 +71,7 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud"):
+        elif self.path in ("/load", "/cloud", "/ads"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -432,6 +432,62 @@ def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
         return channel.replies[expect]
     finally:
         cast.unregister_handler(channel)
+
+
+def exercise_ads(cast, origin, player, cast_port):
+    launch(cast, IDS["default"])
+    media_request(
+        cast, "LOAD", autoplay=True,
+        media={
+            "contentUrl": origin.root + origin.media,
+            "contentType": origin.mime,
+            "breaks": [
+                {"id": "early", "isEmbedded": True, "position": 10,
+                 "breakClipIds": ["a"], "isWatched": True},
+                {"id": "late", "isEmbedded": True, "position": 20, "breakClipIds": ["b"]},
+            ],
+            "breakClips": [
+                {"id": "a", "duration": 6, "whenSkippable": 0},
+                {"id": "b", "duration": 6, "whenSkippable": 0},
+            ],
+        },
+    )
+    mc = cast.media_controller
+    wait_for("playing with ad policy", lambda: mc.status.player_state == "PLAYING", 30)
+
+    with connect("127.0.0.1", cast_port) as peer:
+        peer.media_controller.block_until_active(timeout=5)
+
+        def clip(sender, expected):
+            status = media_request(sender, "GET_STATUS")["status"][0]
+            ad = status.get("breakStatus", {})
+            return ad.get("breakClipId") == expected and (
+                not player or ad["currentBreakClipTime"] > 0.3
+            )
+
+        start = media_request(peer, "SEEK", currentTime=35)["status"][0]
+        assert start["currentTime"] == 10 and start["customData"]["decisions"] == 1
+        wait_for("watched clip explicitly selected", lambda: clip(cast, "a"))
+        media_request(cast, "SKIP_AD")
+        wait_for("second receiver-selected clip", lambda: clip(peer, "b"))
+        end = media_request(peer, "SKIP_AD")["status"][0]
+        assert end["currentTime"] == 35 and "breakStatus" not in end
+        if player:
+            wait_for("resumed at destination", lambda: 35.5 < mc.status.current_time < 39)
+        back = media_request(cast, "SEEK", currentTime=3)["status"][0]
+        assert back["currentTime"] == 3 and back["customData"]["decisions"] == 2
+        if player:
+            wait_for("backward seek settled", lambda: 3.5 < mc.status.current_time < 7)
+        selected = media_request(peer, "SEEK", currentTime=36)["status"][0]
+        assert selected["currentTime"] == 10 and selected["customData"]["decisions"] == 3
+        wait_for("selected subset", lambda: clip(cast, "a"))
+        end = media_request(cast, "SKIP_AD")["status"][0]
+        assert end["currentTime"] == 37 and "breakStatus" not in end
+        if player:
+            wait_for("changed destination", lambda: 37.5 < mc.status.current_time < 41)
+    mc.stop()
+    wait_for("stop", lambda: mc.status.player_state == "IDLE")
+    print("PASS receiver-selected breaks, watched replay, seek override and two senders", player or "simulated")
 
 
 def exercise_controls(cast, origin, player):
@@ -1161,6 +1217,8 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
+    if name == "ads":
+        return exercise_ads(cast, origin, player, cast_port)
     if name == "controls":
         return exercise_controls(cast, origin, player)
     if name == "queue":
@@ -1355,7 +1413,7 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "gap", "gapless") else "/index.html"
         )
-        if name in ("load","cloud"):
+        if name in ("load","cloud","ads"):
             origin.page = "/" + name
         origin.meter = {}
         origin.gaps = {} if name in ("gap", "gapless") else None

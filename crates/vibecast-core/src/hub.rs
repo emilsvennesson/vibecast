@@ -96,7 +96,12 @@ impl PlaybackController for HubPlaybackController {
     }
 
     async fn seek(&self, position: f64) {
-        self.send(AppPlaybackCommand::Seek(position)).await;
+        self.send(AppPlaybackCommand::Seek(position, None)).await;
+    }
+
+    async fn seek_with_breaks(&self, position: f64, breaks: Vec<String>) {
+        self.send(AppPlaybackCommand::Seek(position, Some(breaks)))
+            .await;
     }
 
     async fn stop(&self) {
@@ -134,6 +139,7 @@ enum HubEvent {
         Result<Vec<cast_messages::QueueItem>, MediaResolveError>,
     ),
     Intercepted {
+        breaks: Option<Vec<String>>,
         queue_epoch: Option<u64>,
         session_id: String,
         sender: Sender,
@@ -186,7 +192,7 @@ enum AppPlaybackCommand {
     Queue(i64, QueueOperation),
     Play,
     Pause,
-    Seek(f64),
+    Seek(f64, Option<Vec<String>>),
     Stop,
 }
 
@@ -253,14 +259,16 @@ async fn run_app_session(
                 // LOAD must wait for sender registration too. Its interceptor
                 // runs once, on the separate cancellable resolution task.
                 let result = if data["type"] == "LOAD" && !app.manages_queue() {
-                    Ok(Some(data))
+                    Ok(Some((data, None)))
                 } else {
-                    app.intercept_media(&ctx, Some(&sender_id), data).await
+                    app.intercept_media_with_breaks(&ctx, Some(&sender_id), data)
+                        .await
                 };
                 match result {
-                    Ok(Some(data)) => {
+                    Ok(Some((data, breaks))) => {
                         let _ = hub
                             .send(HubEvent::Intercepted {
+                                breaks,
                                 queue_epoch,
                                 session_id: channel.id.clone(),
                                 sender,
@@ -540,6 +548,7 @@ impl Handler for DeviceHub {
     async fn input(&mut self, input: Input) {
         match input.0 {
             HubEvent::Intercepted {
+                breaks,
                 session_id,
                 sender,
                 data,
@@ -561,7 +570,8 @@ impl Handler for DeviceHub {
                     let _ = session.channel.reply(&sender, ns::MEDIA, &response).await;
                     return;
                 }
-                self.handle_media(&session_id, sender, data).await;
+                self.handle_media(&session_id, sender, data, breaks.as_deref())
+                    .await;
             }
             HubEvent::QueuePage(boundary, result) => self.on_queue_page(boundary, result).await,
             HubEvent::Prepared(session_id, id, media) => {
@@ -794,7 +804,7 @@ impl Handler for DeviceHub {
                         .send(AppJob::MediaRequest(sender, sender_id, data, queue_epoch))
                         .await;
                 } else {
-                    self.handle_media(id, sender, data).await;
+                    self.handle_media(id, sender, data, None).await;
                 }
             }
             Event::Message {
@@ -856,7 +866,13 @@ impl DeviceHub {
         }
     }
 
-    async fn handle_media(&mut self, id: &str, sender: Sender, data: Value) {
+    async fn handle_media(
+        &mut self,
+        id: &str,
+        sender: Sender,
+        data: Value,
+        breaks: Option<&[String]>,
+    ) {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
@@ -864,7 +880,7 @@ impl DeviceHub {
             matches!(data["type"].as_str(), Some("LOAD" | "QUEUE_LOAD")).then(|| data.clone());
         let Some(cmd) = session
             .coordinator
-            .handle(&session.channel, &sender, data)
+            .handle_with_breaks(&session.channel, &sender, data, breaks)
             .await
         else {
             session.update_preload();
@@ -1245,6 +1261,7 @@ impl DeviceHub {
                         id: String::new(),
                     },
                     data,
+                    None,
                 )
                 .await;
             }
@@ -1267,8 +1284,10 @@ impl DeviceHub {
             }
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
-            AppPlaybackCommand::Seek(position) => {
-                let raw = session.coordinator.seek_target(position);
+            AppPlaybackCommand::Seek(position, breaks) => {
+                let raw = session
+                    .coordinator
+                    .seek_with_breaks(position, breaks.as_deref());
                 self.seek(&session_id, 0, raw, None).await;
             }
             AppPlaybackCommand::Stop => self.stop_playback(&session_id, 0).await,
@@ -1645,6 +1664,7 @@ impl DeviceHub {
                             id: String::new(),
                         },
                         data,
+                        None,
                     )
                     .await;
                     if self

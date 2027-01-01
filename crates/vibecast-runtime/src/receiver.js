@@ -365,7 +365,11 @@
     play: () => enqueue({type: "play"}),
     pause: () => enqueue({type: "pause"}),
     stop: () => enqueue({type: "stop"}),
-    seek: data => enqueue({type: "seek", data}),
+    seek(data) {
+      const message = {type:"SEEK",currentTime:data};
+      const breaks = ads.select(message,player.getCurrentTimeSec());
+      enqueue({type:"seek",data:message.currentTime,breaks});
+    },
   };
   const senders = new Map();
   const caps = JSON.parse(__capabilities);
@@ -650,7 +654,7 @@
                           CLEARKEY: "org.w3.clearkey"},
       NetworkRequestInfo, NetworkResponseInfo,
       CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: queue.QueueBase, QueueManager: queue.QueueManager,
-      LoggerLevel: names, events, breaks:{BreakManager:ads.BreakManager},
+      LoggerLevel: names, events, breaks:{BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData},
       system: {
         Event:SystemEvent, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
@@ -742,7 +746,12 @@
       result = await network(event, bytes);
     } else if (event.type === "media") {
       const message = await interceptMedia(event.data, event.senderId);
-      result = message instanceof ErrorData ? {receiverError:message} : {message};
+      if (message instanceof ErrorData) result = {receiverError:message};
+      else {
+        const breaks = event.senderId != null && message
+          ? ads.select(message,player.getCurrentTimeSec()) : undefined;
+        result = {message,breaks};
+      }
     } else if (event.type === "message") {
       const message = new Message(event.type, event.senderId, event.data);
       message.namespace = event.namespace;

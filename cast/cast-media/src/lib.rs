@@ -560,7 +560,18 @@ impl MediaSession {
         &mut self,
         channel: &Channel,
         sender: &Sender,
+        data: Value,
+    ) -> Option<Command> {
+        self.handle_with_breaks(channel, sender, data, None).await
+    }
+
+    /// Break selection comes from the receiver and is never read from sender JSON.
+    pub async fn handle_with_breaks(
+        &mut self,
+        channel: &Channel,
+        sender: &Sender,
         mut data: Value,
+        selection: Option<&[String]>,
     ) -> Option<Command> {
         let id = extract_request_id(&data);
         let invalid = |reason| MediaInvalidRequestResponse::new(id, reason);
@@ -791,7 +802,11 @@ impl MediaSession {
                 self.cancel_pending(channel).await;
                 Some(Command::Stop(id))
             }
-            Some(Action::Seek(time)) => Some(Command::Seek(id, self.seek_target(time), resume)),
+            Some(Action::Seek(time)) => Some(Command::Seek(
+                id,
+                self.seek_with_breaks(time, selection),
+                resume,
+            )),
             Some(Action::Tracks) => Some(Command::Tracks(id)),
             Some(Action::Status) => {
                 let _ = channel.broadcast(MEDIA, &self.status_response(id)).await;

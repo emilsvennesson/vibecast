@@ -99,6 +99,10 @@ pub trait PlaybackController: Send + Sync {
     async fn pause(&self);
     /// Seek to a position in seconds.
     async fn seek(&self, position: f64);
+    /// Seek with a receiver-selected list of breaks, in playback order.
+    async fn seek_with_breaks(&self, position: f64, _breaks: Vec<String>) {
+        self.seek(position).await
+    }
     /// Stop playback and clear the current media.
     async fn stop(&self);
 }

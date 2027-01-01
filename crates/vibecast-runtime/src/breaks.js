@@ -14,8 +14,15 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
       Object.assign(this,{currentBreakTime,currentBreakClipTime});
     }
   }
-  let active, pending;
+  class BreakSeekData {
+    constructor(seekFrom, seekTo, breaks) { Object.assign(this,{seekFrom,seekTo,breaks}); }
+  }
+  let active, pending, seekInterceptor;
   class BreakManager {
+    setBreakSeekInterceptor(callback) {
+      if (callback != null && typeof callback !== "function") throw TypeError("expected seek interceptor");
+      seekInterceptor = callback;
+    }
     getBreaks() { return getMedia()?.breaks ?? []; }
     getBreakClips() { return getMedia()?.breakClips ?? []; }
     getBreakById(id) { return this.getBreaks().find(b => b.id === id) ?? null; }
@@ -53,6 +60,28 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
     }
   }
   const manager = new BreakManager();
+  function select(message, from) {
+    if (!seekInterceptor || message.type !== "SEEK") return;
+    const to = Number.isFinite(message.relativeTime)
+      ? Math.max(0,from + message.relativeTime) : message.currentTime;
+    if (!Number.isFinite(to) || to < 0 || to === from) return;
+    const crossed = manager.getBreaks().filter(b => b.position >= 0 &&
+      (from < to ? from < b.position && b.position <= to : to <= b.position && b.position < from))
+      .sort((a,b) => a.position-b.position);
+    if (!crossed.length) return;
+    const ids = new Set(crossed.map(b => b.id));
+    const choice = seekInterceptor(new BreakSeekData(from,to,crossed));
+    if (choice == null) return [];
+    if (!Number.isFinite(choice.seekTo) || choice.seekTo < 0 || !Array.isArray(choice.breaks))
+      throw TypeError("invalid break selection");
+    const selected = choice.breaks.map(b => {
+      if (!ids.delete(b.id)) throw TypeError("unknown or duplicate break");
+      return b.id;
+    });
+    message.currentTime = choice.seekTo;
+    delete message.relativeTime;
+    return selected;
+  }
   function request({type, requestId}) {
     if (active && (type === "SKIP_AD" || type === "SEEK")) {
       pending = {requestId, reason:type === "SKIP_AD" ? "SKIPPED" : "BREAK_INTERRUPTED"};
@@ -86,5 +115,5 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
     if (!sameBreak) await fire("BREAK_STARTED",active);
     if (!sameClip) await fire("BREAK_CLIP_STARTED",active);
   }
-  return {BreakManager,manager,status,request,messages:{Break,BreakClip,BreakStatus}};
+  return {BreakManager,BreakSeekData,manager,status,request,select,messages:{Break,BreakClip,BreakStatus}};
 };

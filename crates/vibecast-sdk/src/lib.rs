@@ -292,6 +292,20 @@ pub trait AppSession: Send + Sync {
         Ok(Some(data))
     }
 
+    /// An optional ordered list of receiver-selected breaks accompanies a seek.
+    /// Keep it separate from the sender's JSON, including after interception.
+    async fn intercept_media_with_breaks(
+        &self,
+        ctx: &AppContext,
+        sender: Option<&str>,
+        data: Value,
+    ) -> Result<Option<(Value, Option<Vec<String>>)>, MediaResolveError> {
+        Ok(self
+            .intercept_media(ctx, sender, data)
+            .await?
+            .map(|message| (message, None)))
+    }
+
     /// Handle a custom-namespace message (namespaces other than media).
     async fn on_message(
         &self,

@@ -386,7 +386,13 @@ async fn apply(
             Some("stop") => player.stop().await,
             Some("seek") => {
                 if let Some(pos) = data.as_f64() {
-                    player.seek(pos).await
+                    if let Some(breaks) = action.get("breaks") {
+                        let ids = serde_json::from_value(breaks.clone())
+                            .map_err(|_| MediaResolveError::invalid_request("INVALID_BREAKS"))?;
+                        player.seek_with_breaks(pos, ids).await;
+                    } else {
+                        player.seek(pos).await;
+                    }
                 }
             }
             _ => {}
@@ -511,10 +517,27 @@ impl AppSession for Session {
         sender: Option<&str>,
         data: Value,
     ) -> Result<Option<Value>, MediaResolveError> {
-        let result = self
+        Ok(self
+            .intercept_media_with_breaks(ctx, sender, data)
+            .await?
+            .map(|(message, _)| message))
+    }
+
+    async fn intercept_media_with_breaks(
+        &self,
+        ctx: &AppContext,
+        sender: Option<&str>,
+        data: Value,
+    ) -> Result<Option<(Value, Option<Vec<String>>)>, MediaResolveError> {
+        let mut result = self
             .dispatch(ctx, json!({"type":"media","senderId":sender,"data":data}))
             .await?;
-        Ok(result.get("message").filter(|v| !v.is_null()).cloned())
+        let breaks = serde_json::from_value(result["breaks"].take())
+            .map_err(|_| MediaResolveError::invalid_request("INVALID_BREAKS"))?;
+        Ok(result
+            .get_mut("message")
+            .filter(|v| !v.is_null())
+            .map(|message| (message.take(), breaks)))
     }
 
     async fn resolve_media(
@@ -1058,6 +1081,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply, Some(json!(["first",{"value":42}])));
+    }
+
+    #[tokio::test]
+    async fn break_selection_is_private_and_reset_restores_default_seeks() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          const manager=p.getBreakManager();
+          p.setMessageInterceptor("LOAD", r=>{
+            r.media.contentUrl="https://media.example/test";
+            r.media.breaks=[{id:"one",isEmbedded:true,position:10,breakClipIds:["a"]}];
+            return r;
+          });
+          manager.setBreakSeekInterceptor(data=>{
+            if(data.seekFrom!==0 || data.seekTo!==20) throw Error();
+            manager.setBreakSeekInterceptor(null);
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        app.session
+            .resolve_media(&ctx, &load("initial"))
+            .await
+            .unwrap();
+        for (offset, expected) in [(5, None), (20, Some(vec![])), (20, None)] {
+            let request =
+                json!({"type":"SEEK","requestId":1,"relativeTime":offset,"breaks":["one"]});
+            let (_, selection) = app
+                .session
+                .intercept_media_with_breaks(&ctx, Some("sender"), request)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(selection, expected);
+        }
     }
 
     #[tokio::test]
