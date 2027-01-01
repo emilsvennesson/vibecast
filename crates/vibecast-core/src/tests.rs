@@ -567,6 +567,7 @@ async fn primary_player_report_broadcasts_status() {
     harness
         .hub
         .send(PlayerReport::State {
+            buffered_until: None,
             live_seekable_range: None,
             playback_rate_range: None,
             load_id: None,
@@ -931,6 +932,7 @@ async fn replacing_a_playing_app_stops_its_player_and_unregisters_its_routes() {
             duration: None,
             idle_reason: None,
             playback_rate_range: None,
+            buffered_until: None,
             live_seekable_range: None,
         })
         .await
@@ -1021,6 +1023,7 @@ async fn live_window_limits_relative_seeks_and_stale_reports_cannot_advance_a_qu
         duration: None,
         current_time: 108.0,
         playback_rate_range: Some([80, 150]),
+        buffered_until: None,
         live_seekable_range: Some(cast_messages::LiveSeekableRange {
             start: 100.0,
             end: 120.0,

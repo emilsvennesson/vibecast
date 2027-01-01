@@ -134,7 +134,15 @@ impl Queue {
         self.items.get(self.index(self.current)?)
     }
     fn load(&self, request_id: i64, time: Option<f64>) -> Option<LoadRequest> {
-        let item = self.active()?;
+        self.item_load(self.active()?, request_id, time)
+    }
+
+    pub fn item_load(
+        &self,
+        item: &QueueItem,
+        request_id: i64,
+        time: Option<f64>,
+    ) -> Option<LoadRequest> {
         let current_time = time.unwrap_or(item.start_time);
         if current_time < 0.0 {
             return None;
@@ -208,14 +216,19 @@ impl Queue {
         }
     }
 
-    pub fn advance(&mut self) -> Option<LoadRequest> {
-        if self.repeat != RepeatMode::RepeatSingle {
-            let next = self.index(self.current)? + 1;
-            if next == self.items.len() && !self.wraps() {
-                return None;
-            }
-            self.current = self.items[next % self.items.len()].item_id;
+    pub fn next_item(&self) -> Option<&QueueItem> {
+        if self.repeat == RepeatMode::RepeatSingle {
+            return self.active();
         }
+        let next = self.index(self.current)? + 1;
+        if next == self.items.len() && !self.wraps() {
+            return None;
+        }
+        self.items.get(next % self.items.len())
+    }
+
+    pub fn advance(&mut self) -> Option<LoadRequest> {
+        self.current = self.next_item()?.item_id;
         self.load(0, None)
     }
 

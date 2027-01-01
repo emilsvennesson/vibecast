@@ -308,7 +308,15 @@
     const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : null;
     const roundedTime = Math.round(currentTime * 10) / 10;
     const roundedDuration = duration === null ? "none" : String(Math.round(duration * 10) / 10);
-    const key = [sessionId, playerState, idleReason || "none", roundedTime, roundedDuration].join("|");
+    const ranges = videoEl.buffered;
+    let bufferedUntil;
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.start(i) <= currentTime && currentTime <= ranges.end(i)) {
+        bufferedUntil = ranges.end(i);
+        break;
+      }
+    }
+    const key = [sessionId, playerState, idleReason || "none", roundedTime, roundedDuration, bufferedUntil].join("|");
 
     if (!force && key === app.lastStateKey) return;
 
@@ -319,6 +327,7 @@
       sessionId,
       playerState,
       currentTime,
+      bufferedUntil,
     };
     if (app.activeLoad?.ready && app.player?.isLive()) {
       const {start, end} = app.player.seekRange();

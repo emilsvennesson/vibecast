@@ -277,6 +277,7 @@ def respond(ws, root):
                     "loadId": media["loadId"],
                     "playerState": state,
                     "currentTime": position,
+                    "bufferedUntil": 60,
                     **({"idleReason": "FINISHED"} if state == "IDLE" and position >= 60 else {}),
                     "duration": 60,
                 }
@@ -611,6 +612,22 @@ def exercise_queue(cast, origin, player, cast_port):
     media_request(cast, "QUEUE_REMOVE", "INVALID_REQUEST", itemIds=[first, 999])
     media_request(cast, "STOP", "INVALID_REQUEST", mediaSessionId=session + 1)
     assert ids() == [fourth, first, second]
+    if not player:
+        def preloaded():
+            return media_request(cast, "GET_STATUS")["status"][0].get("preloadedItemId")
+
+        media_request(cast, "QUEUE_UPDATE", items=[{"itemId":fourth, "preloadTime":10}])
+        mc.seek(45)
+        wait_for("early seek", lambda: mc.status.current_time == 45)
+        assert preloaded() is None
+        mc.seek(52)
+        wait_for("scheduled preload", lambda: preloaded() == fourth)
+        mc.seek(20)
+        wait_for("cancel preload on seek", lambda: preloaded() is None)
+        mc.seek(53)
+        wait_for("second preload", lambda: preloaded() == fourth)
+        media_request(cast, "QUEUE_UPDATE", items=[{"itemId":fourth, "preloadTime":-1}])
+        assert preloaded() is None
     # Two individually valid metadata entries exceed a single Cast frame together.
     large = ["A" * 34000, "B" * 34000]
     for title in large:
@@ -876,6 +893,45 @@ def exercise_cloud(cast, cast_port, origin, player):
         assert after["customData"]["index"] == 15
         media_request(peer, "QUEUE_NEXT")
         wait_for("large queue advance", lambda: cast.media_controller.status.title == "Episode 217")
+
+        media_request(cast, "LOAD", queueData={"id": "preparation"})
+        def prepared():
+            status = media_request(peer, "GET_STATUS")["status"][0]
+            return status.get("preloadedItemId") == 402 and status["playerState"] == "PLAYING"
+        wait_for("receiver preload", prepared, 20)
+        active = media_request(cast, "GET_STATUS")["status"][0]
+        assert active["currentItemId"] == 401
+        assert active["customData"]["trace"] == ["REQUEST_PRELOAD", "PRELOAD", "PLAYER_PRELOADING"], active["customData"]["trace"]
+        assert active["customData"]["visible"] == "episode-401"
+        assert origin.root not in json.dumps(active)
+        if not player:
+            cast.media_controller.seek(60)
+        wait_for("prepared transition", lambda: cast.media_controller.status.title == "Prepared 402", 20)
+        advanced = media_request(peer, "GET_STATUS")["status"][0]
+        assert advanced["customData"]["visible"] == "episode-402"
+        assert advanced["customData"]["loads"] == active["customData"]["loads"]
+        assert "preloadedItemId" not in advanced
+
+        if not player:
+            media_request(cast, "LOAD", queueData={"id": "preparation"})
+            wait_for("second receiver preload", prepared)
+            media_request(peer, "QUEUE_UPDATE", items=[
+                {"itemId": 402, "customData": {"rejectPreload": True}}
+            ])
+            def rejected():
+                status = media_request(cast, "GET_STATUS")["status"][0]
+                return status["customData"]["trace"][-3:] == [
+                    "PLAYER_PRELOADING_CANCELLED", "REQUEST_PRELOAD", "PRELOAD"
+                ]
+            wait_for("cancellation and rejected preload", rejected)
+            retained = media_request(peer, "GET_STATUS")["status"][0]
+            assert retained["playerState"] == "PLAYING" and retained["currentItemId"] == 401
+            assert "preloadedItemId" not in retained
+            cast.media_controller.seek(60)
+            wait_for("ordinary load after preload failure",
+                     lambda: cast.media_controller.status.title == "Episode 402")
+            fallback = media_request(peer, "GET_STATUS")["status"][0]
+            assert fallback["customData"]["loads"] == retained["customData"]["loads"] + 1
 
         media_request(cast, "LOAD", queueData={"id": "boundary"})
         mc = cast.media_controller

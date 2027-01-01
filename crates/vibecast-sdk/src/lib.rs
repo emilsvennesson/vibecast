@@ -224,6 +224,22 @@ pub trait AppSession: Send + Sync {
         request: &LoadRequest,
     ) -> Result<PlaybackMedia, MediaResolveError>;
 
+    /// Resolve the next queue item without replacing active playback or its network hooks.
+    async fn prepare_preload(
+        &self,
+        _ctx: &AppContext,
+        _id: u64,
+        _request: &LoadRequest,
+    ) -> Option<PlaybackMedia> {
+        None
+    }
+
+    /// Release a speculative resolution or make its private state current.
+    /// Returning false on activation requests ordinary LOAD resolution.
+    async fn finish_preload(&self, _ctx: &AppContext, _id: u64, _activate: bool) -> bool {
+        true
+    }
+
     /// Resolve a validated sender LOAD or QUEUE_LOAD with its original fields.
     /// The envelope may contain credentials. Never trace it or echo it in status.
     /// Internally generated queue transitions use [Self::resolve_media].

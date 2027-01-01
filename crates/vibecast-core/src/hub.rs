@@ -1,6 +1,6 @@
 //! Adapt vibecast providers, player reports and proxy registration to Cast sessions.
 use async_trait::async_trait;
-use cast_media::{Command, MediaSession as Coordinator};
+use cast_media::{Command, MediaSession as Coordinator, PreloadKey};
 use cast_messages::{
     IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, MediaInfo, MediaMetadata,
     PlayerState, Volume,
@@ -128,6 +128,7 @@ struct QueueBoundary {
 }
 
 enum HubEvent {
+    Prepared(String, u64, Box<PlaybackMedia>),
     QueuePage(
         QueueBoundary,
         Result<Vec<cast_messages::QueueItem>, MediaResolveError>,
@@ -183,6 +184,8 @@ struct MediaResolved {
 /// slow app (HTTP auth, token exchange, ...) never blocks the hub mailbox. Jobs
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
+    Prepare(u64, Box<LoadRequest>),
+    CancelPreload(u64),
     NextPage(QueueBoundary),
     MediaRequest(Sender, String, Value, Option<u64>),
     MediaResponse(Option<Sender>, Value),
@@ -255,6 +258,20 @@ async fn run_app_session(
                     }
                 }
             }
+            AppJob::Prepare(id, load) => {
+                if let Some(media) = app
+                    .prepare_preload(&ctx, id, &load)
+                    .await
+                    .filter(|m| !m.streams.is_empty())
+                {
+                    let _ = hub
+                        .send(HubEvent::Prepared(channel.id.clone(), id, Box::new(media)))
+                        .await;
+                }
+            }
+            AppJob::CancelPreload(id) => {
+                app.finish_preload(&ctx, id, false).await;
+            }
             AppJob::NextPage(boundary) => {
                 let items = app.next_queue_items(&ctx, boundary.tail.0).await;
                 let _ = hub.send(HubEvent::QueuePage(boundary, items)).await;
@@ -293,6 +310,11 @@ async fn run_app_session(
     }
 }
 
+struct Preload {
+    key: PreloadKey,
+    media: Option<Box<PlaybackMedia>>,
+}
+
 /// A running app session registered as a Cast transport (id == transport id).
 struct Session {
     channel: Channel,
@@ -300,6 +322,8 @@ struct Session {
     sender_ids: HashMap<Sender, String>,
     queue_epoch: u64,
     resolving: Option<tokio::task::JoinHandle<()>>,
+    preload_id: u64,
+    preload: Option<Preload>,
     app_key: String,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
@@ -310,7 +334,38 @@ struct Session {
 }
 
 impl Session {
+    fn discard_preload(&mut self) {
+        self.coordinator.prepared = None;
+        if self.preload.take().is_some() {
+            let _ = self.jobs.try_send(AppJob::CancelPreload(self.preload_id));
+        }
+    }
+
+    fn update_preload(&mut self) {
+        let target = self.coordinator.preload_target();
+        if self.preload.as_ref().map(|p| p.key) == target {
+            return;
+        }
+        self.discard_preload();
+        if self.coordinator.player_state != PlayerState::Playing {
+            return;
+        }
+        if let Some(key) = target {
+            if let Some(load) = self.coordinator.preload_request() {
+                self.preload_id += 1;
+                if self
+                    .jobs
+                    .try_send(AppJob::Prepare(self.preload_id, Box::new(load)))
+                    .is_ok()
+                {
+                    self.preload = Some(Preload { key, media: None });
+                }
+            }
+        }
+    }
+
     async fn cancel_load(&mut self) {
+        self.discard_preload();
         if let Some(task) = self.resolving.take() {
             task.abort();
         }
@@ -451,6 +506,20 @@ impl Handler for DeviceHub {
                 self.handle_media(&session_id, sender, data).await;
             }
             HubEvent::QueuePage(boundary, result) => self.on_queue_page(boundary, result).await,
+            HubEvent::Prepared(session_id, id, media) => {
+                let Some(session) = self.sessions.get_mut(&session_id) else {
+                    return;
+                };
+                let Some(p) = session.preload.as_mut() else {
+                    return;
+                };
+                if id == session.preload_id && session.coordinator.preload_target() == Some(p.key) {
+                    p.media = Some(media);
+                    session.coordinator.prepared = Some(p.key);
+                    let status = session.coordinator.status_response(0);
+                    self.broadcast(&session_id, ns::MEDIA, &status).await;
+                }
+            }
             HubEvent::Report(report) => self.on_report(report).await,
             HubEvent::MediaResolved(resolved) => self.on_media_resolved(resolved).await,
             HubEvent::AppPlayback(event) => self.on_app_playback(event).await,
@@ -594,6 +663,8 @@ impl Handler for DeviceHub {
             sender_ids: HashMap::new(),
             queue_epoch: 0,
             resolving: None,
+            preload_id: 0,
+            preload: None,
             app_key: app_key.to_string(),
             app,
             ctx,
@@ -730,6 +801,7 @@ impl DeviceHub {
             .handle(&session.channel, &sender, data)
             .await
         else {
+            session.update_preload();
             return;
         };
         match cmd {
@@ -788,6 +860,7 @@ impl DeviceHub {
         let response = match self.sessions.get_mut(transport) {
             Some(session) => {
                 mutate(&mut session.coordinator);
+                session.update_preload();
                 session.coordinator.status_response(request_id)
             }
             None => return,
@@ -831,6 +904,7 @@ impl DeviceHub {
         resume: Option<bool>,
     ) {
         self.transition(session_id, request_id, |coordinator| {
+            coordinator.buffered_until = None;
             coordinator.current_time = position;
             if let Some(play) = resume {
                 coordinator.player_state = if play {
@@ -916,10 +990,26 @@ impl DeviceHub {
         if let Some(previous) = session.resolving.take() {
             previous.abort();
         }
+        let prepared = session
+            .preload
+            .as_mut()
+            .filter(|p| envelope.is_none() && session.coordinator.can_promote(p.key))
+            .and_then(|p| p.media.take());
+        let preload_id = session.preload_id;
+        if prepared.is_some() {
+            session.coordinator.prepared = None;
+            session.preload = None;
+        } else {
+            session.discard_preload();
+        }
         session.resolving = Some(tokio::spawn(async move {
-            let result = match envelope {
-                Some(data) => app.resolve_sender_load(&ctx, &load, data).await,
-                None => app.resolve_media(&ctx, &load).await,
+            let result = match (envelope, prepared) {
+                (None, Some(mut media)) if app.finish_preload(&ctx, preload_id, true).await => {
+                    media.start_time = load.current_time;
+                    Ok(*media)
+                }
+                (Some(data), _) => app.resolve_sender_load(&ctx, &load, data).await,
+                (None, _) => app.resolve_media(&ctx, &load).await,
             };
             let _ = self_tx
                 .send(HubEvent::MediaResolved(MediaResolved {
@@ -1328,10 +1418,13 @@ impl DeviceHub {
                 duration,
                 idle_reason,
                 live_seekable_range,
+                buffered_until,
                 playback_rate_range,
                 ..
             } => {
                 let coordinator = &mut session.coordinator;
+                coordinator.buffered_until =
+                    buffered_until.filter(|t| t.is_finite() && *t >= current_time);
                 coordinator.live_seekable_range = live_seekable_range.filter(|range| {
                     range.start >= 0.0 && range.start <= range.end && range.end.is_finite()
                 });
@@ -1539,10 +1632,13 @@ impl DeviceHub {
             );
             coordinator.clear_media();
             let status = coordinator.status_response(0);
+            session.discard_preload();
             self.unregister_proxies(session_id);
             status
         } else {
-            coordinator.report(player_state, current_time, duration, idle_reason, 0)
+            let status = coordinator.report(player_state, current_time, duration, idle_reason, 0);
+            session.update_preload();
+            status
         };
         self.broadcast(session_id, ns::MEDIA, &response).await;
         self.notify_app(session_id).await;

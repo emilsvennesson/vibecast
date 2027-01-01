@@ -53,6 +53,14 @@ fn invalid_load_field(data: &Value) -> (String, &'static str) {
 
 type QueueObserver = Box<dyn Fn(i64, &[QueueItem]) + Send + Sync>;
 
+/// Identity of one speculative resolution. Edits invalidate previous results.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PreloadKey {
+    generation: i64,
+    sequence: i64,
+    item_id: i64,
+}
+
 /// Serialized playback state for one app session.
 pub struct MediaSession {
     pub media_session_id: i64,
@@ -62,6 +70,8 @@ pub struct MediaSession {
     pub current_media: Option<MediaInfo>,
     pub volume: Volume,
     queue: Queue,
+    pub prepared: Option<PreloadKey>,
+    pub buffered_until: Option<f64>,
     queue_observer: Option<QueueObserver>,
     /// Allow a receiver-managed queue to supply stable item IDs.
     pub receiver_queue: bool,
@@ -88,6 +98,8 @@ impl MediaSession {
             current_media: None,
             volume,
             queue: Queue::default(),
+            prepared: None,
+            buffered_until: None,
             queue_observer: None,
             receiver_queue: false,
             limit_queue_status: true,
@@ -124,6 +136,7 @@ impl MediaSession {
     pub fn clear_media(&mut self) {
         self.current_media = None;
         self.live_seekable_range = None;
+        self.buffered_until = None;
         self.queue = Queue::default();
         self.active_track_ids.clear();
         self.playback_rate = 1.0;
@@ -246,6 +259,10 @@ impl MediaSession {
             },
             queue_data: self.queue_status().filter(|_| is_active),
             loading_item_id: None,
+            preloaded_item_id: self
+                .prepared
+                .filter(|key| self.preload_target() == Some(*key))
+                .map(|key| key.item_id),
             extended_status: None,
         })
     }
@@ -269,6 +286,7 @@ impl MediaSession {
             items: self.status_items(),
             queue_data: self.queue_status(),
             loading_item_id: Some(self.queue.current.max(1)),
+            preloaded_item_id: None,
             extended_status: Some(ExtendedStatus {
                 player_state: LOADING_PLAYER_STATE.to_string(),
                 media: Some(media.clone()),
@@ -399,9 +417,55 @@ impl MediaSession {
         self.generation += 1;
         self.active_track_ids = load.active_track_ids.clone().unwrap_or_default();
         self.live_seekable_range = None;
+        self.buffered_until = None;
         self.loading = true;
         self.set_idle(None);
         self.current_media = Some(loading_media_info(load));
+    }
+
+    /// Decide from the playback clock, including clips and repeat wraparound.
+    pub fn preload_target(&self) -> Option<PreloadKey> {
+        if self.loading || self.player_state == PlayerState::Idle || !self.queue.explicit {
+            return None;
+        }
+        let next = self.queue.next_item()?;
+        let lead = next.preload_time.unwrap_or_default();
+        if lead < 0.0 || next.item_id == self.queue.current {
+            return None;
+        }
+        let duration = self.current_media.as_ref()?.duration;
+        let end = match (self.clip_end(), duration) {
+            (Some(clip), Some(d)) if d > 0.0 => clip.min(d),
+            (Some(clip), _) => clip,
+            (_, d) => d.filter(|d| *d > 0.0)?,
+        };
+        // Use the receiver guide's default window when full buffering isn't observed.
+        let ready = if lead > 0.0 {
+            self.current_time + lead >= end
+        } else {
+            self.buffered_until.is_some_and(|t| t >= end - 0.05) || self.current_time + 20.0 >= end
+        };
+        if !ready {
+            return None;
+        }
+        Some(PreloadKey {
+            generation: self.generation,
+            sequence: self.queue.sequence,
+            item_id: next.item_id,
+        })
+    }
+
+    /// Build a separate request without advancing the current item.
+    pub fn preload_request(&self) -> Option<LoadRequest> {
+        self.queue.item_load(self.queue.next_item()?, 0, None)
+    }
+
+    /// A prepared item may only transfer to the immediately following load.
+    pub fn can_promote(&self, key: PreloadKey) -> bool {
+        self.generation == key.generation + 1
+            && self.queue.sequence == key.sequence
+            && self.queue.current == key.item_id
+            && self.prepared == Some(key)
     }
 
     /// Anchor and revision for an asynchronous continuation at the end of a queue.
@@ -737,6 +801,46 @@ impl MediaSession {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preload_uses_buffer_or_remaining_clip_and_invalidates_on_edit() {
+        let mut session = MediaSession::new(Volume::default());
+        let request = serde_json::from_value(json!({"requestId":1,"items":[
+            {"media":{"contentId":"first"},"startTime":5,"playbackDuration":50},
+            {"media":{"contentId":"second"},"startTime":3}
+        ]}))
+        .unwrap();
+        let Some(Action::Load(load)) = session.queue_load(request) else {
+            panic!("queue")
+        };
+        session.begin_item(&load);
+        session.report(PlayerState::Playing, 5.0, Some(90.0), None, 0);
+        assert!(session.preload_target().is_none());
+        session.buffered_until = Some(55.0);
+        let key = session.preload_target().unwrap();
+        assert_eq!(session.preload_request().unwrap().current_time, 3.0);
+        session.prepared = Some(key);
+        assert_eq!(
+            session.status_response(0).status[0].preloaded_item_id,
+            Some(2)
+        );
+        session
+            .queue
+            .edit(
+                Edit::Update,
+                serde_json::from_value(json!({
+                    "requestId":2,"mediaSessionId":2,"items":[{"itemId":2,"preloadTime":10}]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(session.preload_target().is_none());
+        session.report(PlayerState::Playing, 45.0, None, None, 0);
+        assert_ne!(session.preload_target().unwrap(), key);
+        assert_eq!(session.status_response(0).status[0].preloaded_item_id, None);
+        session.advance().unwrap();
+        assert!(!session.can_promote(key));
+    }
 
     #[test]
     fn status_selection_preserves_empty_and_loading_state() {

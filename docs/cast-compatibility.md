@@ -259,10 +259,18 @@ Only receiver-side preparation can be inferred from that ID. Repeat with
 adaptive manifests to measure segment downloads. The stock receiver exposes
 no app callback trace, so test callback order with an instrumented receiver.
 
-- Resolve and prepare one upcoming item while the current item plays. Support
-  preload interception, cancellation after edits or seeks, failure without
-  interrupting current playback and accurate preloadedItemId. Keep service
-  precaching distinct from a prepared decoder.
+Vibecast now resolves one speculative item through the direct receiver or
+the downloaded receiver's PRELOAD interceptor, falling back to LOAD when the
+interceptor is absent. A successful resolution supplies preloadedItemId and
+can transfer into playback without resolving twice. The cloud fixture checks
+callback order, metadata isolation, cancellation and fallback on rejection.
+For zero or omitted hints, the browser reports the end of its continuous
+buffer. The scheduler uses a 20-second window if full buffering is unknown
+or has not occurred, including on Kodi. Positive hints use media time and
+respect the clip end. A negative hint disables preparation.
+
+- Player-side manifest and segment prefetch, decoder preparation and seamless
+  handoff still require separate implementation and measurement.
 - **Proof** — Measure the output across two continuous audio fixtures and
   separate codec changes. A cached segment or quick queue advance alone
   cannot establish gapless playback. Report measured gaps per player and

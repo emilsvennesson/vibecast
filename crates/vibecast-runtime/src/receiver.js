@@ -132,7 +132,8 @@
   class NetworkResponseInfo { constructor() { this.headers = {}; } }
   let nextNetworkId = 1;
   const networks = new Map();
-  function bindNetwork(options) {
+  let activeNetwork, prepared;
+  function bindNetwork(options, speculative) {
     // A replacement may be resolving while the previous item is still playing.
     const id = nextNetworkId++;
     const hooks = {id, manifestRequest:typeof options.manifestRequestHandler === "function",
@@ -142,8 +143,11 @@
       captionsRequest:typeof options.captionsRequestHandler === "function",
       licenseRequest:typeof options.licenseRequestHandler === "function",
       licenseResponse:typeof options.licenseHandler === "function"};
+    for (const key of networks.keys()) {
+      if (key !== activeNetwork) networks.delete(key);
+    }
     networks.set(id, {...options});
-    networks.delete(id - 2);
+    if (!speculative) activeNetwork = id;
     return Object.values(hooks).includes(true) ? hooks : undefined;
   }
   let binaryOutput;
@@ -178,7 +182,7 @@
   class ErrorData {
     constructor(type) { this.type = type; this.requestId = 0; }
   }
-  async function prepareLoad(data, intercept) {
+  async function prepareLoad(data, intercept, preload) {
     config = {...defaults};
     if (config.shakaConfig) config.shakaConfig = copySettings(config.shakaConfig);
     if (intercept) data = await intercept(data);
@@ -191,12 +195,17 @@
     }
     const url = urlResolver && await urlResolver(data);
     if (urlResolver && (typeof url !== "string" || !url)) throw Error("invalid media URL");
-    media = data.media;
-    loading = true;
-    await emit(new events.LoadEvent("PLAYER_LOADING",media));
+    if (preload) {
+      await emit(new events.LoadEvent("PLAYER_PRELOADING",data.media));
+      prepared = {id:preload.id, publicId:preload.contentId, media:data.media, config, network:nextNetworkId};
+    } else {
+      media = data.media;
+      loading = true;
+      await emit(new events.LoadEvent("PLAYER_LOADING",media));
+    }
     // Keep the resolved URL out of getMediaInformation and Cast status.
-    if (url) data = {...data, media:{...media, contentUrl:url}};
-    return {data, network:bindNetwork(config), licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
+    if (url) data = {...data, media:{...data.media, contentUrl:url}};
+    return {data, network:bindNetwork(config, preload), licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
   }
   const messageTypes = values([
     "CLOUD_STATUS CUSTOM_COMMAND DISPLAY_STATUS EDIT_AUDIO_TRACKS EDIT_TRACKS_INFO FOCUS_STATE",
@@ -688,6 +697,32 @@
       await __tick();
     } else if (event.type === "xhr") {
       __xhrEvent(input);
+    } else if (event.type === "PRELOAD") {
+      const current = config;
+      try {
+        await emit(new events.RequestEvent("REQUEST_PRELOAD", event.data, event.senderId));
+        result = await prepareLoad(event.data, interceptors.get("PRELOAD") ?? interceptors.get("LOAD"), event);
+      } finally {
+        config = current;
+      }
+    } else if (event.type === "finishPreload") {
+      const matched = prepared?.id === event.id;
+      if (matched) {
+        const next = prepared;
+        prepared = undefined;
+        if (event.activate) {
+          media = next.media;
+          publicId = next.publicId;
+          config = next.config;
+          activeNetwork = next.network;
+          loading = true;
+          await emit(new events.LoadEvent("PLAYER_LOADING",media));
+        } else {
+          networks.delete(next.network);
+          await emit(new events.LoadEvent("PLAYER_PRELOADING_CANCELLED",next.media));
+        }
+      }
+      result = {matched};
     } else if (event.type === "LOAD") {
       await emit(new events.RequestEvent("REQUEST_LOAD", event.data, event.senderId));
       result = await prepareLoad(event.data, interceptors.get("LOAD"));

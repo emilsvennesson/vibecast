@@ -131,6 +131,15 @@ struct DirectSession;
 
 #[async_trait]
 impl AppSession for DirectSession {
+    async fn prepare_preload(
+        &self,
+        ctx: &AppContext,
+        _id: u64,
+        r: &LoadRequest,
+    ) -> Option<PlaybackMedia> {
+        playback(ctx, r.clone(), None).ok()
+    }
+
     async fn resolve_media(
         &self,
         ctx: &AppContext,
@@ -141,6 +150,20 @@ impl AppSession for DirectSession {
 }
 
 struct Session(worker::Worker);
+
+fn load_data(r: &LoadRequest, kind: &str) -> Value {
+    let mut data = json!({
+        "type":kind, "requestId":r.request_id, "media":r.media,
+        "currentTime":r.current_time, "autoplay":r.autoplay, "customData":r.custom_data
+    });
+    if let Some(rate) = r.playback_rate {
+        data["playbackRate"] = json!(rate);
+    }
+    if let Some(ids) = &r.active_track_ids {
+        data["activeTrackIds"] = json!(ids);
+    }
+    data
+}
 
 fn media(
     ctx: &AppContext,
@@ -420,6 +443,25 @@ impl AppSession for Session {
             .ok_or_else(network::invalid)
     }
 
+    async fn prepare_preload(
+        &self,
+        ctx: &AppContext,
+        id: u64,
+        r: &LoadRequest,
+    ) -> Option<PlaybackMedia> {
+        let result=self.dispatch(ctx,json!({"type":"PRELOAD","id":id,"data":load_data(r,"PRELOAD"),"contentId":r.media.content_id})).await.ok()?;
+        media(ctx, result, Some(r), &self.0.origin).ok()
+    }
+
+    async fn finish_preload(&self, ctx: &AppContext, id: u64, activate: bool) -> bool {
+        self.dispatch(
+            ctx,
+            json!({"type":"finishPreload","id":id,"activate":activate}),
+        )
+        .await
+        .is_ok_and(|r| r["matched"] == true)
+    }
+
     async fn next_queue_items(
         &self,
         ctx: &AppContext,
@@ -479,16 +521,7 @@ impl AppSession for Session {
         ctx: &AppContext,
         r: &LoadRequest,
     ) -> Result<PlaybackMedia, MediaResolveError> {
-        let mut data = json!({
-            "type":"LOAD", "requestId":r.request_id, "media":r.media,
-            "currentTime":r.current_time, "autoplay":r.autoplay, "customData":r.custom_data
-        });
-        if let Some(rate) = r.playback_rate {
-            data["playbackRate"] = json!(rate);
-        }
-        if let Some(ids) = &r.active_track_ids {
-            data["activeTrackIds"] = json!(ids);
-        }
+        let data = load_data(r, "LOAD");
         self.resolve_sender_load(ctx, r, data).await
     }
 

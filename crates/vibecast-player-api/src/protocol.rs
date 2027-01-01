@@ -252,6 +252,9 @@ pub enum PlayerReport {
         idle_reason: Option<IdleReason>,
         #[serde(default)]
         live_seekable_range: Option<LiveSeekableRange>,
+        /// End of the continuous buffer containing the playback position.
+        #[serde(default)]
+        buffered_until: Option<f64>,
         #[serde(default)]
         playback_rate_range: Option<[u16; 2]>,
     },
@@ -388,6 +391,9 @@ pub enum ClientMessage {
         idle_reason: Option<IdleReason>,
         #[serde(default)]
         live_seekable_range: Option<LiveSeekableRange>,
+        /// End of the continuous buffer containing the playback position.
+        #[serde(default)]
+        buffered_until: Option<f64>,
         #[serde(default)]
         playback_rate_range: Option<[u16; 2]>,
     },
@@ -426,6 +432,7 @@ impl ClientMessage {
                 duration,
                 idle_reason,
                 live_seekable_range,
+                buffered_until,
                 playback_rate_range,
             } => Some(PlayerReport::State {
                 session_id,
@@ -435,6 +442,7 @@ impl ClientMessage {
                 duration,
                 idle_reason,
                 live_seekable_range,
+                buffered_until,
                 playback_rate_range,
             }),
             Self::Error {

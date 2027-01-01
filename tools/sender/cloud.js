@@ -16,6 +16,12 @@ async function page(ids) {
 }
 class Collection extends f.QueueBase {
   async initialize(request) {
+    if (request.queueData?.id === "preparation") {
+      trace.length = 0;
+      const items = await page([401,402]);
+      items[1].preloadTime = 10;
+      return new f.messages.QueueData("preparation", "Prepare", "", "REPEAT_OFF", items, 0, 55);
+    }
     if (request.queueData?.id === "boundary") {
       const items = await page([501]);
       return new f.messages.QueueData("boundary", "Continue", "", "REPEAT_OFF", items, 0, 57);
@@ -57,6 +63,20 @@ class Collection extends f.QueueBase {
   onItemsRemoved(ids) { changes.push(["remove",ids]); }
   onItemsReordered(items,before) { changes.push(["reorder",items.map(i=>i.itemId),before]); }
 }
+const trace = [];
+for (const name of ["REQUEST_PRELOAD", "PLAYER_PRELOADING", "PLAYER_PRELOADING_CANCELLED"])
+  player.addEventListener(name, event => {
+    const media = event.requestData?.media ?? event.media;
+    if (media?.contentId === "episode-402") trace.push(name);
+  });
+player.setMessageInterceptor("PRELOAD", async request => {
+  if (request.media.contentId === "episode-402") trace.push(request.type);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  if (request.customData?.rejectPreload) throw Error("preload failed");
+  request.media.contentUrl = location.origin + "/audio.wav";
+  if (request.media.contentId === "episode-402") request.media.metadata.title = "Prepared 402";
+  return request;
+});
 player.setMessageInterceptor("LOAD", request => {
   loads++;
   request.media.contentUrl = location.origin + "/audio.wav";
@@ -81,6 +101,10 @@ player.setMessageInterceptor("MEDIA_STATUS", status => {
   status.customData = {current,loads,changes,index:manager.getCurrentItemIndex(),
     active:manager.getCurrentItem()?.itemId, title:manager.getContainerMetadata()?.title,
     order:manager.getItems().map(item=>item.itemId)};
+  if ([401,402].includes(status.currentItemId)) {
+    status.customData.trace = trace;
+    status.customData.visible = player.getMediaInformation()?.contentId;
+  }
   return status;
 });
 context.start({queue:new Collection()});

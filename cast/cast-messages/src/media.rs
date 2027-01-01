@@ -424,6 +424,8 @@ pub struct MediaStatus {
     pub queue_data: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loading_item_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preloaded_item_id: Option<i64>,
     /// Extended (loading) status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_status: Option<ExtendedStatus>,
@@ -625,6 +627,7 @@ mod tests {
             items: vec![],
             queue_data: None,
             loading_item_id: None,
+            preloaded_item_id: None,
             extended_status: None,
         };
         let value = serde_json::to_value(MediaStatusResponse::new(5, vec![status])).unwrap();
