@@ -8,6 +8,7 @@ pub(super) struct Timeline {
     start: Option<f64>,
     end: f64,
     pub offset: f64,
+    pub pending_init: bool,
 }
 
 impl Timeline {

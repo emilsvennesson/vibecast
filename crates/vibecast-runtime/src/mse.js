@@ -1,10 +1,10 @@
 // Object URL revocation does not detach an already attached source.
 globalThis.__installMediaSource = (canDisplayType, position, load, durationChanged) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
-  const timing = __mediaTiming;
+  const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
   const removeTrack = __removeTrack, removeMedia = __removeMedia, mediaRanges = __mediaRanges;
-  for (const key of ["__mediaTiming","__removeTrack","__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
+  for (const key of ["__changeMediaType","__mediaTiming","__removeTrack","__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
   const fire = (target,type) => target.dispatchEvent({type,target});
   const invalidState = () => new DOMException("Invalid media state","InvalidStateError");
   const ranges = (data=[]) => ({
@@ -113,6 +113,16 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       super();
       this.source = source;
       this.kind = kind;
+    }
+    changeType(type) {
+      if (!arguments.length) throw TypeError();
+      type = `${type}`;
+      if (!type) throw TypeError();
+      this.#check();
+      if (bufferKind(type) !== this.kind)
+        throw new DOMException("Unsupported media configuration","NotSupportedError");
+      this.#reopen();
+      changeType(this.source.id,this.kind);
     }
     abort() {
       if (this.source.readyState !== "open" || this.#removing || ![...this.source.sourceBuffers].includes(this)) throw invalidState();

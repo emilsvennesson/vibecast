@@ -6,7 +6,7 @@ mod mux;
 mod timing;
 mod trim;
 use bytes::{Bytes, BytesMut};
-use mp4_atom::{Codec, Decode, Header, Moof, Moov, Trex};
+use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use timing::Timeline;
@@ -52,6 +52,7 @@ struct Init {
     duration: f64,
     bytes: Bytes,
     defaults: Trex,
+    description: Stsd,
     scale: u32,
     media_time: u64,
     delay: u64,
@@ -133,7 +134,21 @@ impl Init {
             }
             _ => return None,
         };
+        // Bitrate metadata can vary across compatible renditions without
+        // requiring a new decoder configuration at the player.
+        let mut description = track.mdia.minf.stbl.stsd.clone();
+        match &mut description.codecs[0] {
+            Codec::Avc1(v) => v.btrt = None,
+            Codec::Mp4a(a) => {
+                a.btrt = None;
+                let config = &mut a.esds.es_desc.dec_config;
+                config.max_bitrate = 0;
+                config.avg_bitrate = 0;
+            }
+            _ => return None,
+        }
         Some(Self {
+            description,
             media_time,
             delay,
             duration,
@@ -143,6 +158,16 @@ impl Init {
             codec,
             dimensions,
         })
+    }
+
+    // A single DASH representation keeps its published initialization
+    // bytes. Every subsequent fragment must still decode against them.
+    fn compatible(&self, next: &Self) -> bool {
+        self.description == next.description
+            && self.scale == next.scale
+            && self.defaults == next.defaults
+            && self.media_time == next.media_time
+            && self.delay == next.delay
     }
 
     fn fragment(&self, moof: &Moof, mut visit: impl FnMut(trim::Sample)) -> Option<Fragment> {
@@ -261,16 +286,30 @@ impl Track {
             self.scanned += len;
             let mut atom = &input[..len];
             match &<[u8; 4]>::from(header.kind) {
-                b"ftyp" if self.init.is_none() && self.scanned == len => (),
-                b"moov" if self.init.is_none() && self.pending.get(4..8) == Some(b"ftyp") => {
+                b"ftyp" if self.scanned == len => (),
+                b"moov" if self.pending.get(4..8) == Some(b"ftyp") => {
                     let moov = Moov::decode(&mut atom).ok()?;
                     let mut init = Init::parse(kind, moov)?;
-                    init.bytes = self.pending.split_to(self.scanned).freeze();
-                    self.init = Some(init);
+                    if let Some(old) = &self.init {
+                        if !old.compatible(&init) {
+                            return None;
+                        }
+                        *used -= self.scanned;
+                        let _ = self.pending.split_to(self.scanned);
+                    } else {
+                        init.bytes = self.pending.split_to(self.scanned).freeze();
+                        self.init = Some(init);
+                    }
+                    self.need_sync = true;
+                    timeline.pending_init = false;
                     self.scanned = 0;
                 }
                 b"styp" | b"sidx" | b"emsg" | b"prft" | b"free" => (),
-                b"moof" if self.fragment.is_none() => {
+                b"moof"
+                    if self.fragment.is_none()
+                        && !timeline.pending_init
+                        && self.pending.get(4..8) != Some(b"ftyp") =>
+                {
                     let f = self
                         .init
                         .as_ref()?
@@ -578,7 +617,24 @@ impl Presentation {
     }
 
     pub fn abort(&self, kind: &str) {
+        self.reset_parser(kind, false);
+    }
+
+    /// Keep existing media, but require a new initialization segment
+    /// before accepting media following SourceBuffer.changeType().
+    pub fn change_type(&self, kind: &str) {
+        self.reset_parser(kind, true);
+    }
+
+    fn reset_parser(&self, kind: &str, change_type: bool) {
+        if !matches!(kind, "audio" | "video" | "mux") {
+            return;
+        }
         if let Ok(mut state) = self.0.lock() {
+            if change_type {
+                state.ended = false;
+                state.timelines.entry(kind.into()).or_default().pending_init = true;
+            }
             if let Some(t) = state.timelines.get_mut(kind) {
                 t.reset();
             }
@@ -685,6 +741,7 @@ mod tests {
         Track {
             init: Some(Init {
                 duration: f64::INFINITY,
+                description: Stsd::default(),
                 defaults: Trex {
                     track_id: 1,
                     default_sample_size: 2,
@@ -918,6 +975,29 @@ mod tests {
         assert_eq!(source.read("video-3073.m4s").unwrap().0, fragment(3073));
         assert!(source.read("video-6144.m4s").is_none());
         assert!(source.read("video-7168.m4s").unwrap().0.ends_with(b"cdef"));
+    }
+
+    #[test]
+    fn change_type_discards_partial_input_and_requires_fresh_initialization() {
+        let source = Presentation::default();
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), track());
+        let first = fragment(0);
+        source.append("audio", &first).unwrap();
+        let second = fragment(3072);
+        source.append("audio", &second[..second.len() - 1]).unwrap();
+        assert_eq!(source.end(), Some(2048. / 48000.));
+        source.change_type("audio");
+        assert_eq!(source.retained_bytes(), first.len());
+        source.abort("audio");
+        assert!(source.append("audio", &second).is_none());
+        assert_eq!(source.read("audio-0.m4s").unwrap().0, first);
+        assert!(source.read("audio-2048.m4s").is_none());
+        assert_eq!(source.retained_bytes(), first.len());
     }
 
     #[test]

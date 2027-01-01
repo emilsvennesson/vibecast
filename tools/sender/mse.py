@@ -24,13 +24,14 @@ def generate(stack, origin, rolling, muxed):
     output = (["-movflags", "+frag_keyframe+default_base_moof+delay_moov+skip_trailer",
                str(root / "mux.mp4")] if muxed else
               ["-f", "dash", "-seg_duration", "2", str(root / "media.mpd")])
-    subprocess.run([
+    command = [
         "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=523:sample_rate=48000",
         "-t", "40" if rolling else "12", "-c:v", "libx264", "-profile:v", "baseline",
         "-level", "4.1" if rolling else "3.0", *rate,
-        "-g", "48", "-sc_threshold", "0", "-c:a", "aac", *output,
-    ], check=True)
+        "-g", "48", "-sc_threshold", "0", "-c:a", "aac",
+    ]
+    subprocess.run([*command, *output], check=True)
     if muxed:
         # Split the local FFmpeg output only at top-level movie fragments.
         data = (root / "mux.mp4").read_bytes()
@@ -47,6 +48,13 @@ def generate(stack, origin, rolling, muxed):
                             enumerate(zip(offsets, offsets[1:] + [len(data)]))}
         return
     origin.fragments = {p.name: p.read_bytes() for p in root.glob("*.m4s")}
+    if not rolling:
+        # A second encoding with a different bitrate but the same AAC decoder config.
+        high = root / "high"
+        high.mkdir()
+        subprocess.run([*command, "-b:a", "160k", *output[:-1], str(high / "media.mpd")], check=True)
+        for path in high.glob("*stream1*.m4s"):
+            origin.fragments["high-" + path.name] = path.read_bytes()
 
 
 def inspect_mpd(origin, end, closed, gaps=None, starts=None):
@@ -114,6 +122,12 @@ def exercise(cast, origin, player, recover):
         if not origin.rolling and not origin.muxed and last:
             request["tracks"][0] = tracks[0][1:4]
             request["sequence"] = True
+        if last and not origin.rolling:
+            request["refresh"] = True
+            for i, track in enumerate(request["tracks"]):
+                track.insert(0, tracks[i][0])
+                if i == 1:
+                    request["tracks"][i] = ["high-" + name for name in track]
         request["replace"] = not origin.rolling and start == 0
         request["clipEnd"] = clip_end
         request["roundtrip"] = bool(player and not origin.rolling and not origin.muxed and start == 0)
@@ -273,7 +287,20 @@ def exercise(cast, origin, player, recover):
         if origin.rolling:
             assert time.monotonic() - started >= 42
     else:
-        before = count_frames(origin, inspect_mpd(origin, 12, True))
+        complete = inspect_mpd(origin, 12, True)
+        if not origin.muxed:
+            # The decoder keeps the original initialization. Only the media
+            # after the switch should come from the higher bitrate encode.
+            _, urls = complete["audio"]
+            assert len(urls) == len(tracks[1])
+            for i, url in enumerate(urls):
+                name = tracks[1][i]
+                expected = origin.fragments[("high-" if i >= 4 else "") + name]
+                if i >= 4:
+                    assert expected != origin.fragments[name]
+                with urlopen(urljoin(origin.mpd_url, url), timeout=5) as response:
+                    assert response.read() == expected
+        before = count_frames(origin, complete)
         assert before["video"] == 288 and before["audio"] >= 562, before
         # Removal after endOfStream reopens the source. A Cast seek into the
         # hole must request fresh data, even with later fragments present.

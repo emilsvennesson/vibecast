@@ -109,6 +109,15 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     )?;
     let owner = host.clone();
     ctx.globals().set(
+        "__changeMediaType",
+        Function::new(ctx.clone(), move |id: String, kind: String| {
+            if let Some(source) = owner.presentations.borrow().get(&id) {
+                source.change_type(&kind);
+            }
+        })?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
         "__mediaTiming",
         Function::new(
             ctx.clone(),

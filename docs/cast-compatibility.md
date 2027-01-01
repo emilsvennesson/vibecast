@@ -528,6 +528,15 @@ timing, defaults and a media edit with an optional leading empty edit. A partial
 across appends. The receiver serves initialization
 files and complete fragments at opaque bridge URLs without transcoding.
 
+A repeated initialization segment must remain compatible with the
+published DASH initialization file. The receiver checks the sample
+description, timescale, edit timing, track ID and fragment defaults,
+allowing bitrate metadata to change. `SourceBuffer.changeType()` accepts
+supported fMP4 types with the same track layout, resets incomplete input
+and requires fresh initialization before media. It preserves the append
+window, mode and buffered samples. A decoder configuration change such
+as a new AVC parameter set still requires a new presentation.
+
 The [DASH writer](../crates/vibecast-mse/src/dash.rs) uses
 [quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) to publish one MPD
 with a single period and one representation per track. Each SegmentTimeline
@@ -573,7 +582,9 @@ delay. Before playback, the receiver replaces the second video fragment
 with the first one shifted forward two seconds. The simulated player checks
 packet hashes and timestamps, then removes and restores that fragment.
 Once playback starts, the sender replays the first six seconds of
-video at the six-second mark using sequence mode while audio continues.
+video at the six-second mark using sequence mode. At the same point,
+audio switches to a 160 kbps AAC encode. The simulated player compares the
+served initialization and media bytes with the two FFmpeg encodes.
 The decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
 limits are 16 MiB per append, 64 MiB shared across attached presentations and 4,096

@@ -40,8 +40,8 @@ impl State {
             let header = input.len() - cursor.len();
             let end = pos + header + size;
             match &<[u8; 4]>::from(h.kind) {
-                b"ftyp" if pos == 0 && self.tracks.is_empty() => (),
-                b"moov" if self.tracks.is_empty() && pending.get(4..8) == Some(b"ftyp") => {
+                b"ftyp" if pos == 0 => (),
+                b"moov" if pending.get(4..8) == Some(b"ftyp") => {
                     let moov = Moov::decode(&mut &pending[pos..end]).ok()?;
                     if moov.trak.len() != 2 {
                         return None;
@@ -77,13 +77,34 @@ impl State {
                     if tracks.len() != 2 || total > LIMIT {
                         return None;
                     }
-                    self.used = total - (pending.len() - end);
-                    self.tracks = tracks;
+                    if self.tracks.is_empty() {
+                        self.used = total - (pending.len() - end);
+                        self.tracks = tracks;
+                    } else {
+                        for (kind, track) in &tracks {
+                            let old = self.tracks.get(kind)?.init.as_ref()?;
+                            if !old.compatible(track.init.as_ref()?) {
+                                return None;
+                            }
+                        }
+                    }
+                    for track in self.tracks.values_mut() {
+                        track.need_sync = true;
+                    }
+                    if let Some(t) = self.timelines.get_mut("mux") {
+                        t.pending_init = false;
+                    }
                     let _ = pending.split_to(end);
                     pos = 0;
                     continue;
                 }
-                b"moof" if movie.is_none() => movie = Some(pos),
+                b"moof"
+                    if movie.is_none()
+                        && pending.get(4..8) != Some(b"ftyp")
+                        && !self.timelines.get("mux").is_some_and(|t| t.pending_init) =>
+                {
+                    movie = Some(pos)
+                }
                 b"mdat" => {
                     let start = movie.take()?;
                     let moof = Moof::decode(&mut &pending[start..pos]).ok()?;

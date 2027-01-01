@@ -145,10 +145,18 @@ context.addCustomMessageListener(namespace,async event=>{
       if (aborted.join() !== "abort,end") throw Error("abort events");
     }
     for (const [i,buffer] of buffers.entries()) {
-      if (event.data.sequence && i === 0) {
-        buffer.mode = "sequence";
-        buffer.timestampOffset = buffer.buffered.end(0);
+      if (event.data.sequence && i === 0) buffer.mode = "sequence";
+      if (event.data.refresh) {
+        step = "changeType";
+        const type = buffers.length === 1 ? 'video/mp4; codecs="mp4a.40.2,avc1.42c01e"' :
+          i === 0 ? 'video/mp4; codecs="avc1.42c01e"' : 'audio/mp4; codecs="mp4a.40.2"';
+        const before = buffer.buffered.end(0), mode = buffer.mode;
+        // A type change resets the parser, including an incomplete box.
+        await append(buffer,new Uint8Array([0,0,0]));
+        buffer.changeType(type);
+        if (buffer.mode !== mode || buffer.buffered.end(0) !== before) throw Error("lost buffered data");
       }
+      if (event.data.sequence && i === 0) buffer.timestampOffset = buffer.buffered.end(0);
       if (event.data.clipEnd) buffer.appendWindowEnd = event.data.clipEnd;
       for (const name of event.data.tracks[i]) {
         step = name;
@@ -173,6 +181,11 @@ context.addCustomMessageListener(namespace,async event=>{
       if (source.readyState !== "open" || secondary.buffered.end(0) >= buffers[1].buffered.end(0))
         throw Error("shared source state");
       if (other.activeSourceBuffers[0] !== secondary) throw Error("missing active buffer");
+      const oldEnd = secondary.buffered.end(0);
+      const init = await (await fetch("/"+event.data.tracks[1][0])).arrayBuffer();
+      await append(secondary,init);
+      if (secondary.buffered.end(0) !== oldEnd || metadata !== 1)
+        throw Error("repeated initialization changed buffered media");
       expectError("NotFoundError",()=>source.removeSourceBuffer(secondary));
       const events = [];
       secondary.onabort = ()=>events.push("abort");
