@@ -95,6 +95,14 @@ shows how to use `MediaSession`. In Python, set `media=True` on the receiver
 and call `event.report("PLAYING", position=0)` when playback starts or
 `event.report("IDLE", reason="ERROR")` if loading fails.
 
+The media session handles queue queries and mutations. On natural completion,
+a Rust host calls `media.advance()` before reporting terminal idle. If it returns
+a load, play it with the same media session ID. Use `media.generation` to
+discard reports from older items. The Python binding emits the next `LOAD`
+when the host reports `IDLE` with reason `FINISHED`. Rust hosts opt into
+track selection and speed changes with `track_control` and
+`playback_rate_range` (percentages).
+
 ## Use the API in your project
 
 The libraries have [their own releases](CHANGELOG.md). Use the same

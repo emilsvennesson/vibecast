@@ -22,15 +22,23 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | --- | --- |
 | `test default` | Built-in Default Media Receiver (`CC1AD845`) loading a WAV from `contentId` |
 | `test default --dynamic` | Local JavaScript receiver loading a WAV from `contentUrl` alone and reporting an opaque content ID |
+| `test queue` | Two senders editing a playlist, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
+| `test controls` | External WebVTT subtitles, track edits, playback rate, absolute and relative seeks and error replies |
 | `test viaplay` | Bundled Viaplay (`6313CF39`), setup, session reply, service lookup and position messages |
 | `test viaplay --dynamic` | Same traffic against a synthetic module with an asynchronous catalog lookup |
 | `test custom` | Unregistered ID (`FACECAFE`) starting playback via a custom message alone |
 | `test reference --reference DIR` | Unmodified Google sample served by the local fixture |
 
-Dynamic runs omit every bundled provider. They also attempt to replace the
+Local `--dynamic` runs omit every bundled provider. The single-item cases attempt to replace the
 playing app with a broken script, then verify the original transport survives.
 A second sender joins, reads status and leaves. The first pauses, seeks, resumes
 and stops. A timeout or failed check gives a nonzero exit status.
+
+Use `--live-receiver` with `default`, `queue` or `controls` and a desktop
+player to download and execute Google's Default Media Receiver page. These
+tests use the local test media and an empty provider registry. They require
+internet access and allow the remote receiver script to reach the LAN.
+The regular `--all` runs do not download that page.
 
 ### Real browser player
 
@@ -42,6 +50,9 @@ and after seeking. The player page needs access to its Shaka dependency.
 chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 uv run --locked sender.py test --all --chrome "$chrome"
 uv run --locked sender.py test custom --chrome "$chrome"
+uv run --locked sender.py test default --live-receiver --chrome "$chrome"
+uv run --locked sender.py test queue --live-receiver --chrome "$chrome"
+uv run --locked sender.py test controls --live-receiver --cors --chrome "$chrome"
 uv run --locked sender.py test viaplay --dynamic --cors --chrome "$chrome"
 uv run --locked sender.py test reference --reference /path/to/CastReceiver --chrome "$chrome"
 ```
@@ -62,10 +73,17 @@ service. The harness sets a temporary home and [portable profile](https://kodi.w
 It does not load your existing Kodi settings, databases or accounts.
 
 ```sh
+uv run --locked sender.py test queue --live-receiver --kodi /Applications/Kodi.app
+uv run --locked sender.py test controls --live-receiver --kodi /Applications/Kodi.app
 uv run --locked sender.py test viaplay --dynamic --kodi /Applications/Kodi.app
 uv run --locked sender.py test viaplay --dynamic --cors --kodi /Applications/Kodi.app
 uv run --locked sender.py test viaplay --dynamic --cors --kodi /Applications/Kodi.app --force-relay
 ```
+
+The Kodi controls test always uses the ffmpeg DASH fixture. Both the browser
+and Kodi DASH controls tests switch between two silent audio tracks and check
+that the origin served segments for both tracks. They check the playback clock
+when speed changes are available and verify rejection otherwise.
 
 The last command inserts a test-only WebSocket forwarder to select the
 bridge-provided `relayUrl` on LOAD. The DASH origin checks which route carried

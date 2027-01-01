@@ -41,16 +41,31 @@ flowchart LR
 
 ### Default Media Receiver compatibility
 
-Vibecast supports single-item playback. The built-in receiver accepts a playable
-`contentUrl` or a URL in `contentId`. With web receivers preferred, vibecast
-loads the receiver page and supplies its own subset of the Cast framework.
-Both paths use the same Cast message parser, playback controls and player bridge.
-If the sender omits `contentId`, vibecast assigns a local ID. A web receiver can
-also resolve an `entity` deep link into a playable URL.
+The built-in Default Media Receiver accepts a playable HTTP(S) `contentUrl`
+or a URL in `contentId`. With web receivers preferred, vibecast downloads the
+receiver page and runs it against the embedded Cast framework. Both paths use
+the same media session, queue, proxy and player bridge. A missing `contentId`
+gets a local ID. A web receiver can also resolve an `entity` deep link.
 
-Play, pause, seek, stop, volume and status work for the active item. Multi-item
-queues, sender-directed track selection and playback-rate changes are unsupported.
-The browser player can still select audio and subtitle tracks locally.
+- Senders can load an item or a queue, play, pause, stop, adjust volume and
+  mute, and seek by position or offset with an explicit resume state. Browser
+  live streams report their seekable window when Shaka provides one.
+- `QUEUE_LOAD` and `LOAD.queueData` accept up to 1,000 items. Senders can
+  query, insert, reorder, update, remove, jump, shuffle and repeat. A queue
+  keeps its media session ID across item changes. Playback advances at the
+  end of the item or its requested playback duration.
+- The player reports selectable audio and subtitle tracks. External HTTP(S)
+  captions use the receiver's relay without the stream's credentials. The
+  browser implements caption colors and font scale. Kodi uses its own styling.
+- The browser accepts 0.5× to 2× playback. Kodi advertises 0.8× to 1.5× only
+  after the current player accepts tempo control. Older player clients can
+  omit these capabilities.
+
+Queue entries must contain media. Cloud queue lookup, gapless preloading,
+ad-break control and custom receiver UIs are outside this implementation.
+Playback still depends on the selected player's codecs, DRM and the service's
+authorization. See the [sender harness](tools/sender/README.md) to reproduce
+the built-in, local JavaScript and live receiver tests.
 
 ### Experimental web receivers
 

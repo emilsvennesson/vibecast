@@ -97,7 +97,14 @@ def main():
     message.add_argument("--expect")
     test = sub.add_parser("test")
     test.add_argument(
-        "scenario", choices=[*IDS, "custom", "reference", "queue"], nargs="?"
+        "scenario",
+        choices=[*IDS, "custom", "reference", "queue", "controls"],
+        nargs="?",
+    )
+    test.add_argument(
+        "--live-receiver",
+        action="store_true",
+        help="Download Google's Default Media Receiver for this loopback test",
     )
     test.add_argument(
         "--reference", type=str, help="Local Google CastReceiver checkout"
@@ -186,7 +193,15 @@ def main():
 
         if args.scenario == "reference" and not args.reference:
             parser.error("reference needs --reference CHECKOUT")
-        scenarios = [*IDS, "queue"]
+        if args.live_receiver and (
+            args.scenario not in ("default", "queue", "controls")
+            or not (args.chrome or args.kodi)
+            or args.android
+        ):
+            parser.error(
+                "--live-receiver requires default, queue or controls with --chrome or --kodi on desktop"
+            )
+        scenarios = [*IDS, "queue", "controls"]
         if args.dynamic:
             scenarios.append("custom")
         for name in scenarios if args.all else [args.scenario]:
@@ -199,6 +214,7 @@ def main():
                 args.android,
                 args.kodi,
                 args.force_relay,
+                args.live_receiver,
             )
         return
     if args.action == "discover":

@@ -99,6 +99,10 @@ class Origin(BaseHTTPRequestHandler):
                     "contentType": self.server.mime,
                 }
             ).encode()
+        elif self.path == "/captions.vtt":
+            self.server.captions.set()
+            mime = "text/vtt"
+            body = b"WEBVTT\n\n00:00:00.000 --> 00:00:50.000\nSender caption\n"
         elif self.server.dash and re.fullmatch(
             r"/[a-zA-Z0-9._-]+\.(mpd|m4s)", self.path
         ):
@@ -114,6 +118,8 @@ class Origin(BaseHTTPRequestHandler):
             if not manifest:
                 if self.path.startswith("/chunk-"):
                     (self.server.video if video else self.server.audio).set()
+                    if not video:
+                        self.server.audio_reads.add(self.path.split("-")[1])
                 self.server.reads.set()
                 if (
                     self.headers.get("Origin")
@@ -200,8 +206,26 @@ def respond(ws, root):
             with urlopen(url, timeout=5) as response:
                 if response.read()[:4] != b"RIFF":
                     raise ValueError("not audio")
-            position = cmd["media"].get("startTime", 0)
+            media = cmd["media"]
+            for track in media.get("tracks", []):
+                if track["type"] == "TEXT":
+                    with urlopen(track["trackContentId"], timeout=5) as response:
+                        assert response.read().startswith(b"WEBVTT")
+            position = media.get("startTime", 0)
             state = "PLAYING" if cmd["media"]["autoplay"] else "PAUSED"
+        elif action == "tracks":
+            ws.send(
+                json.dumps(
+                    {
+                        "type": "tracks",
+                        "sessionId": cmd["sessionId"],
+                        "loadId": media["loadId"],
+                        "tracks": media["tracks"],
+                        "activeTrackIds": cmd["activeTrackIds"],
+                    }
+                )
+            )
+            continue
         elif action == "seek":
             position = cmd["position"]
         elif action in ("play", "pause", "stop"):
@@ -213,6 +237,7 @@ def respond(ws, root):
                 {
                     "type": "state",
                     "sessionId": cmd["sessionId"],
+                    "loadId": media["loadId"],
                     "playerState": state,
                     "currentTime": position,
                     "duration": 60,
@@ -346,6 +371,119 @@ def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
         cast.unregister_handler(channel)
 
 
+def exercise_controls(cast, origin, player):
+    launch(cast, IDS["default"])
+    mc = cast.media_controller
+    track = {
+        "trackId": 17,
+        "type": "TEXT",
+        "subtype": "SUBTITLES",
+        "language": "en",
+        "name": "English",
+        "trackContentId": origin.root + "/captions.vtt",
+        "trackContentType": "text/vtt",
+    }
+    media_request(
+        cast,
+        "LOAD",
+        media={
+            "contentUrl": origin.root + origin.media,
+            "contentType": origin.mime,
+            "tracks": [track],
+            "metadata": {"title": "Controls"},
+        },
+        activeTrackIds=[17],
+        playbackRate=1.0 if player == "Kodi" else 1.25,
+        autoplay=True,
+    )
+    wait_for("playing controls", lambda: mc.status.player_state == "PLAYING", 30)
+    wait_for("external captions", origin.captions.is_set)
+
+    def status():
+        return media_request(cast, "GET_STATUS")["status"][0]
+
+    snapshot = status()
+    flags = snapshot["supportedMediaCommands"]
+    assert flags & 4096 and 17 in snapshot["activeTrackIds"]
+    assert any(
+        t.get("trackContentId") == track["trackContentId"] and t["trackId"] == 17
+        for t in snapshot["media"]["tracks"]
+    )
+    if origin.dash:
+        assert origin.video.is_set() and origin.audio.is_set()
+        if player == "Shaka":
+            assert origin.relay.is_set() and origin.direct.is_set()
+        audio = [
+            t["trackId"] for t in snapshot["media"]["tracks"] if t["type"] == "AUDIO"
+        ]
+        assert len(audio) == 2
+        other = next(i for i in audio if i not in snapshot["activeTrackIds"])
+        media_request(cast, "EDIT_TRACKS_INFO", activeTrackIds=[other, 17])
+        wait_for("second audio stream", lambda: len(origin.audio_reads) == 2)
+        assert other in status()["activeTrackIds"]
+    if flags & 8192:
+        assert snapshot["playbackRate"] == (1 if player == "Kodi" else 1.25)
+        media_request(cast, "SET_PLAYBACK_RATE", playbackRate=1.5)
+        media_request(cast, "SET_PLAYBACK_RATE", "INVALID_REQUEST", playbackRate=80)
+        assert status()["playbackRate"] == 1.5
+        if player:
+            wait_for("clock at new rate", lambda: mc.status.current_time > 1)
+            start = time.monotonic()
+            pos = status()["currentTime"]
+            time.sleep(4)
+            speed = (status()["currentTime"] - pos) / (time.monotonic() - start)
+            assert 1.15 < speed < 1.85, speed
+        media_request(cast, "SET_PLAYBACK_RATE", relativePlaybackRate=2 / 3)
+        assert status()["playbackRate"] == 1
+    else:
+        assert player == "Kodi"
+        media_request(cast, "SET_PLAYBACK_RATE", "INVALID_REQUEST", playbackRate=1.25)
+    media_request(cast, "EDIT_TRACKS_INFO", "INVALID_REQUEST", activeTrackIds=[999])
+    media_request(cast, "EDIT_TRACKS_INFO", activeTrackIds=[])
+    assert 17 not in status()["activeTrackIds"]
+    media_request(
+        cast,
+        "EDIT_TRACKS_INFO",
+        enableTextTracks=True,
+        language="en",
+        textTrackStyle={"fontScale": 1.25},
+    )
+    assert 17 in status()["activeTrackIds"]
+    media_request(cast, "SEEK", currentTime=15, resumeState="PLAYBACK_PAUSE")
+    wait_for(
+        "paused seek",
+        lambda: (
+            mc.status.player_state == "PAUSED" and 14 <= mc.status.current_time < 17
+        ),
+    )
+    media_request(
+        cast, "SEEK", currentTime=2, relativeTime=10, resumeState="PLAYBACK_START"
+    )
+    wait_for(
+        "relative seek",
+        lambda: (
+            mc.status.player_state == "PLAYING" and 24 <= mc.status.current_time < 30
+        ),
+    )
+    if player:
+        wait_for(
+            "player clock after relative seek",
+            lambda: 26.5 < mc.status.current_time < 31,
+        )
+    if not player:
+        media_request(cast, "SET_VOLUME", volume={"level": 0.4, "muted": True})
+        media_request(cast, "SET_VOLUME", volume={"muted": False})
+        volume = status()["volume"]
+        assert volume["level"] == 0.4 and not volume["muted"]
+    media_request(cast, "SET_VOLUME", "INVALID_REQUEST", volume={"level": 2})
+    mc.stop()
+    wait_for("stop", lambda: mc.status.player_state == "IDLE")
+    print(
+        "PASS controls, captions, rate capabilities, absolute and relative seeks, invalid commands and stop",
+        player or "simulated",
+    )
+
+
 def exercise_queue(cast, origin, player, cast_port):
     app = IDS["default"]
     launch(cast, app)
@@ -440,6 +578,8 @@ def exercise_queue(cast, origin, player, cast_port):
 
 
 def exercise(cast, name, origin, player, cast_port, dynamic):
+    if name == "controls":
+        return exercise_controls(cast, origin, player)
     if name == "queue":
         return exercise_queue(cast, origin, player, cast_port)
     app = IDS.get(name, "FACECAFE")
@@ -452,7 +592,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         "streamType": "BUFFERED",
     }
     load = {"type": "LOAD", "media": media, "autoplay": True, "currentTime": 0}
-    if name == "default" and dynamic:
+    if name == "default" and (dynamic or origin.live_receiver):
         # Some senders provide only a playable URL and no logical content ID.
         media["contentUrl"] = media.pop("contentId")
     if name in ("viaplay", "custom"):
@@ -483,7 +623,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         raise RuntimeError("expected an opaque media ID for a URL-only load")
     if player:
         wait_for("player clock", lambda: mc.status.current_time > 1)
-    controls(cast, app, cast_port, player, dynamic)
+    controls(cast, app, cast_port, player, dynamic and not origin.live_receiver)
     if name in ("viaplay", "custom"):
         wait_for(
             "Viaplay feedback",
@@ -623,19 +763,37 @@ def run(
     android=None,
     kodi=None,
     force_relay=False,
+    live_receiver=False,
 ):
     with ExitStack() as stack:
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Origin))
         origin.reference = Path(reference).resolve() if name == "reference" else None
-        origin.page = "/direct" if name in ("default", "queue") else "/index.html"
+        origin.live_receiver = live_receiver
+        origin.page = (
+            "/direct" if name in ("default", "queue", "controls") else "/index.html"
+        )
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
+        origin.captions = threading.Event()
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if cors:
+        if cors or (kodi and name == "controls"):
             origin.direct, origin.relay = threading.Event(), threading.Event()
             origin.video, origin.audio = threading.Event(), threading.Event()
+            origin.audio_reads = set()
+            alternate_audio = (
+                [
+                    "-map",
+                    "1:a",
+                    "-metadata:s:a:0",
+                    "language=eng",
+                    "-metadata:s:a:1",
+                    "language=swe",
+                ]
+                if name == "controls"
+                else []
+            )
             origin.dash = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/media.mpd", "application/dash+xml"
             subprocess.run(
@@ -657,6 +815,7 @@ def run(
                     "0:v",
                     "-map",
                     "1:a",
+                    *alternate_audio,
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -676,9 +835,22 @@ def run(
         threading.Thread(target=origin.serve_forever, daemon=True).start()
         stack.callback(origin.shutdown)
         cast, cast_port = start(
-            stack, origin, chrome, kodi, android, dynamic, force_relay
+            stack,
+            None if live_receiver else origin,
+            chrome,
+            kodi,
+            android,
+            dynamic or live_receiver,
+            force_relay,
         )
-        print("dynamic fixture" if dynamic else "built-in", flush=True)
+        print(
+            "live receiver"
+            if live_receiver
+            else "dynamic fixture"
+            if dynamic
+            else "built-in",
+            flush=True,
+        )
         exercise(
             cast,
             name,
@@ -730,7 +902,11 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                     "player": {
                         "playerId": "loopback",
                         "name": "Fixture",
-                        "capabilities": {"platform": "android"},
+                        "capabilities": {
+                            "platform": "android",
+                            "trackControl": True,
+                            "playbackRateRange": [50, 200],
+                        },
                     },
                 }
             )
