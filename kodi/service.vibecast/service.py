@@ -394,6 +394,7 @@ class VibecastService:
 
         self._expected_stop_session_id: str | None = None
         self._expected_stop_reason: str | None = None
+        self._expected_stop_load: int | None = None
 
         self._last_state_key: tuple[Any, ...] | None = None
         self._last_known_time = 0.0
@@ -1018,6 +1019,7 @@ class VibecastService:
             return
 
         with self._state_lock:
+            self._expected_stop_load = (self._active_media or {}).get("loadId")
             self._expected_stop_session_id = session_id
             self._expected_stop_reason = IDLE_REASON_CANCELLED
             self._clear_deferred_seek_locked()
@@ -1244,6 +1246,7 @@ class VibecastService:
             return session_id == self._active_session_id
 
     def _interrupt_session(self, previous_session_id: str) -> None:
+        self._expected_stop_load = (self._active_media or {}).get("loadId")
         self._expected_stop_session_id = previous_session_id
         self._expected_stop_reason = IDLE_REASON_INTERRUPTED
 
@@ -1263,6 +1266,8 @@ class VibecastService:
                 return
 
             self._release_playlist()
+            self._expected_stop_load = None
+            self._expected_stop_session_id = self._expected_stop_reason = None
             self._active_session_id = None
             self._active_media = None
             self._stream_queue.clear()
@@ -1687,6 +1692,10 @@ class VibecastService:
             idle_reason = self._expected_stop_reason or IDLE_REASON_CANCELLED
             self._expected_stop_session_id = None
             self._expected_stop_reason = None
+            previous_load = self._expected_stop_load
+            self._expected_stop_load = None
+            if previous_load is not None and previous_load != (self._active_media or {}).get("loadId"):
+                return
 
         if session_id is None:
             return

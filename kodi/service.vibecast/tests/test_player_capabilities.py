@@ -84,6 +84,21 @@ def register_frame_for(config):
 
 
 class StreamProtocolTests(unittest.TestCase):
+    def test_late_stop_does_not_clear_new_load_in_same_session(self):
+        service = VibecastService.__new__(VibecastService)
+        service._state_lock = threading.RLock()
+        service._active_session_id = "queue"
+        service._active_media = {"loadId": 2}
+        service._replacing_music = False
+        service._expected_stop_session_id = "queue"
+        service._expected_stop_reason = "CANCELLED"
+        service._expected_stop_load = 1
+        service._report_state = Mock()
+        service.on_playback_stopped()
+        self.assertEqual(service._active_media["loadId"], 2)
+        service._report_state.assert_not_called()
+        self.assertIsNone(service._expected_stop_load)
+
     def test_gapless_cleanup_preserves_playlist_edited_by_user(self):
         service = VibecastService.__new__(VibecastService)
         playlist = unittest.mock.MagicMock()
