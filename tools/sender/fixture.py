@@ -58,6 +58,10 @@ class Origin(BaseHTTPRequestHandler):
                     + ("/broken" if app == "DEADBEEF" else self.server.page),
                 }
             ).encode()
+        elif self.path == "/page":
+            self.server.waiting_page.set()
+            time.sleep(0.5)
+            body = b"[110,130]"
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
@@ -779,7 +783,7 @@ def exercise_load(cast, origin, cast_port):
     print("PASS load fields, queue context, two senders, seek and status interception")
 
 
-def exercise_cloud(cast, cast_port):
+def exercise_cloud(cast, cast_port, origin):
     launch(cast, IDS["default"])
     media_request(cast, "LOAD", queueData={"id": "collection"})
 
@@ -807,6 +811,17 @@ def exercise_cloud(cast, cast_port):
         media_request(peer,"QUEUE_PREV")
         order=[10,20,30,50,70,90]
         assert check(cast,order,20,4) == check(peer,order,20,4)
+        media_request(peer,"QUEUE_UPDATE",currentItemId=90)
+        check(peer,order,90,5)
+        pending = send(peer, MEDIA, {
+            "type":"QUEUE_NEXT", "mediaSessionId":peer.media_controller.status.media_session_id,
+        })
+        wait_for("receiver waiting for a page", origin.waiting_page.is_set)
+        media_request(cast, "LOAD", queueData={"id": "collection"})
+        check(cast, [30,50], 50, 6)
+        check(peer, [30,50], 50, 6)
+        assert pending.replies["INVALID_REQUEST"]["reason"] == "INVALID_MEDIA_SESSION_ID"
+        peer.unregister_handler(pending)
     cast.media_controller.stop()
     wait_for("stop", lambda: cast.media_controller.status.player_state == "IDLE")
     print("PASS receiver queue, asynchronous pages, stable IDs and two senders")
@@ -814,7 +829,7 @@ def exercise_cloud(cast, cast_port):
 
 def exercise(cast, name, origin, player, cast_port, dynamic):
     if name == "cloud":
-        return exercise_cloud(cast, cast_port)
+        return exercise_cloud(cast, cast_port, origin)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
     if name == "controls":
@@ -1015,6 +1030,7 @@ def run(
             origin.page = "/" + name
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
+        origin.waiting_page = threading.Event()
         origin.manifest_hook = threading.Event()
         origin.segment_hook = threading.Event()
         origin.captions = threading.Event()

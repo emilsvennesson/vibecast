@@ -22,7 +22,13 @@ class Collection extends f.QueueBase {
     queue.containerMetadata = {title:"Season"};
     return queue;
   }
-  async nextItems(id) { return id === 50 ? page([70,90]) : null; }
+  async nextItems(id) {
+    if (id === 90) {
+      const response = await fetch(location.origin + "/page");
+      return page(await response.json());
+    }
+    return id === 50 ? page([70,90]) : null;
+  }
   async prevItems(id) { return id === 30 ? page([10,20]) : null; }
   onCurrentItemIdChanged(id) { current = id; }
 }

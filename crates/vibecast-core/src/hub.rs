@@ -115,6 +115,7 @@ impl HubPlaybackController {
 pub struct Input(HubEvent);
 enum HubEvent {
     Intercepted {
+        queue_epoch: Option<u64>,
         session_id: String,
         sender: Sender,
         data: Value,
@@ -163,7 +164,7 @@ struct MediaResolved {
 /// slow app (HTTP auth, token exchange, ...) never blocks the hub mailbox. Jobs
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
-    MediaRequest(Sender, String, Value),
+    MediaRequest(Sender, String, Value, Option<u64>),
     MediaResponse(Option<Sender>, Value),
     /// A sender connected to the app transport.
     SenderConnected {
@@ -201,7 +202,7 @@ async fn run_app_session(
 ) {
     while let Some(job) = jobs.recv().await {
         match job {
-            AppJob::MediaRequest(sender, sender_id, data) => {
+            AppJob::MediaRequest(sender, sender_id, data, queue_epoch) => {
                 let id = data["requestId"].as_i64().unwrap_or_default();
                 // LOAD must wait for sender registration too. Its interceptor
                 // runs once, on the separate cancellable resolution task.
@@ -214,6 +215,7 @@ async fn run_app_session(
                     Ok(Some(data)) => {
                         let _ = hub
                             .send(HubEvent::Intercepted {
+                                queue_epoch,
                                 session_id: channel.id.clone(),
                                 sender,
                                 data,
@@ -270,6 +272,7 @@ struct Session {
     channel: Channel,
     playing: bool,
     sender_ids: HashMap<Sender, String>,
+    queue_epoch: u64,
     resolving: Option<tokio::task::JoinHandle<()>>,
     app_key: String,
     app: Arc<dyn AppSession>,
@@ -401,7 +404,26 @@ impl Handler for DeviceHub {
                 session_id,
                 sender,
                 data,
-            } => self.handle_media(&session_id, sender, data).await,
+                queue_epoch,
+            } => {
+                let Some(session) = self.sessions.get(&session_id) else {
+                    return;
+                };
+                if queue_epoch.is_some_and(|epoch| epoch != session.queue_epoch) {
+                    let request_id = cast_messages::extract_request_id(&data);
+                    let response = if matches!(data["type"].as_str(), Some("LOAD" | "QUEUE_LOAD")) {
+                        serde_json::json!({"type":"LOAD_CANCELLED","requestId":request_id})
+                    } else {
+                        serde_json::json!(cast_messages::MediaInvalidRequestResponse::new(
+                            request_id,
+                            "INVALID_MEDIA_SESSION_ID"
+                        ))
+                    };
+                    let _ = session.channel.reply(&sender, ns::MEDIA, &response).await;
+                    return;
+                }
+                self.handle_media(&session_id, sender, data).await;
+            }
             HubEvent::Report(report) => self.on_report(report).await,
             HubEvent::MediaResolved(resolved) => self.on_media_resolved(resolved).await,
             HubEvent::AppPlayback(event) => self.on_app_playback(event).await,
@@ -533,6 +555,7 @@ impl Handler for DeviceHub {
             channel,
             playing: false,
             sender_ids: HashMap::new(),
+            queue_epoch: 0,
             resolving: None,
             app_key: app_key.to_string(),
             app,
@@ -583,9 +606,18 @@ impl Handler for DeviceHub {
                     let Some(sender_id) = session.sender_ids.get(&sender).cloned() else {
                         return;
                     };
+                    // Invalidate outstanding page requests at receipt. The ordered
+                    // worker may still be awaiting HTTP when another sender replaces the queue.
+                    let kind = data["type"].as_str().unwrap_or_default();
+                    if matches!(kind, "LOAD" | "QUEUE_LOAD" | "STOP") {
+                        session.queue_epoch += 1;
+                    }
+                    let queue_epoch = (session.app.manages_queue()
+                        && (kind == "LOAD" || kind.starts_with("QUEUE_")))
+                    .then_some(session.queue_epoch);
                     let _ = session
                         .jobs
-                        .send(AppJob::MediaRequest(sender, sender_id, data))
+                        .send(AppJob::MediaRequest(sender, sender_id, data, queue_epoch))
                         .await;
                 } else {
                     self.handle_media(id, sender, data).await;
@@ -918,6 +950,7 @@ impl DeviceHub {
                 tracing::warn!(%session_id, "app tried to load media without streams");
             }
             AppPlaybackCommand::Load(media) => {
+                session.queue_epoch += 1;
                 session.cancel_load().await;
                 session.coordinator.begin_app_load();
                 self.start_resolved_media(&session_id, 0, media).await;
