@@ -20,15 +20,25 @@ pub(super) fn headers(input: &HeaderMap) -> Value {
 }
 
 impl Session {
-    pub(super) async fn network_request(
+    pub(super) async fn prepare_request(
         &self,
         ctx: &AppContext,
         id: u64,
+        resource: vibecast_sdk::NetworkResource,
         mut request: NetworkRequest,
     ) -> Result<NetworkRequest, MediaResolveError> {
+        use vibecast_sdk::NetworkResource::*;
+        let kind = match resource {
+            Manifest => "manifest",
+            Segment => "segment",
+            Captions => "captions",
+        };
         let info = json!({"url":request.url,"headers":headers(&request.headers)});
         let result = self
-            .dispatch(ctx, json!({"type":"network","id":id,"request":info}))
+            .dispatch(
+                ctx,
+                json!({"type":"network","id":id,"resource":kind,"request":info}),
+            )
             .await?;
         let url = result["url"]
             .as_str()

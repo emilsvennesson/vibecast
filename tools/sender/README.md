@@ -54,7 +54,7 @@ uv run --locked sender.py test custom --chrome "$chrome"
 uv run --locked sender.py test default --live-receiver --chrome "$chrome"
 uv run --locked sender.py test queue --live-receiver --chrome "$chrome"
 uv run --locked sender.py test controls --live-receiver --cors --chrome "$chrome"
-# Requires an async URL/header rewrite and a response transform on the first load.
+# Requires manifest and subtitle rewrites and binary segment repair on the first load.
 uv run --locked sender.py test load --cors --chrome "$chrome"
 uv run --locked sender.py test viaplay --dynamic --cors --chrome "$chrome"
 uv run --locked sender.py test reference --reference /path/to/CastReceiver --chrome "$chrome"

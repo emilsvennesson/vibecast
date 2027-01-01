@@ -29,6 +29,19 @@ player.setMediaPlaybackInfoHandler(async (request, config) => {
   if (!request.resolved || config.shakaConfig.fixture.used) return null;
   config.shakaConfig.fixture.used = true;
   if (request.customData.url.endsWith("/unresolved.mpd")) {
+    config.segmentRequestHandler = async info => {
+      if (!info.url.includes("/hook-")) throw Error();
+      info.headers["X-Segment"] = "transform";
+    };
+    config.segmentHandler = async (data, response) => {
+      if (!(data instanceof Uint8Array) || response.headers["x-encoded"] !== "1") throw Error();
+      data[0] ^= 255;
+      return data;
+    };
+    config.captionsRequestHandler = info => {
+      info.headers["X-Caption"] = "fixture";
+      info.url = info.url.replace("/pending.vtt", "/captions.vtt");
+    };
     config.manifestRequestHandler = async info => {
       await Promise.resolve();
       info.url = info.url.replace("/unresolved.mpd", "/intercepted.mpd");
@@ -38,7 +51,8 @@ player.setMediaPlaybackInfoHandler(async (request, config) => {
     config.manifestHandler = async (text, response) => {
       const prefix = response.headers["x-strip"];
       if (!prefix || !text.startsWith(prefix)) throw Error();
-      return text.slice(prefix.length);
+      return text.slice(prefix.length).replaceAll('initialization="', 'initialization="hook-')
+        .replaceAll('media="', 'media="hook-');
     };
   }
   return config;

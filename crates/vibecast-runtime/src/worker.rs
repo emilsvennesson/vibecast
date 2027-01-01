@@ -1,5 +1,5 @@
-//! One isolated JS heap on a dedicated thread per web receiver. Only JSON
-//! crosses this boundary. Never propagate script messages or URLs into logs.
+//! One isolated JS heap on a dedicated thread per web receiver. Media bytes travel
+//! separately from JSON. Never propagate script messages or URLs into logs.
 mod xhr;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -9,6 +9,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{
     cookie::Jar,
     header::{self, HeaderMap},
@@ -53,11 +54,13 @@ impl From<rquickjs::Error> for Error {
 }
 
 type Result<T> = std::result::Result<T, Error>;
+type Reply = (Value, Option<Vec<u8>>);
 struct Job {
+    body: Option<Vec<u8>>,
     input: String,
     ctx: AppContext,
     disconnected: Option<String>,
-    reply: oneshot::Sender<Result<Value>>,
+    reply: oneshot::Sender<Result<Reply>>,
 }
 
 pub(super) struct Worker {
@@ -73,6 +76,18 @@ impl Worker {
         self.cancelled.store(true, Ordering::Relaxed)
     }
     pub async fn call(&self, ctx: &AppContext, event: Value) -> Result<Value> {
+        Ok(self.call_bytes(ctx, event, None).await?.0)
+    }
+
+    pub async fn call_bytes(
+        &self,
+        ctx: &AppContext,
+        event: Value,
+        body: Option<Vec<u8>>,
+    ) -> Result<Reply> {
+        if body.as_ref().is_some_and(|v| v.len() > 16 * 1024 * 1024) {
+            return Err(Error::Limit);
+        }
         let (reply, rx) = oneshot::channel();
         let data = event.to_string();
         if data.len() > MAX {
@@ -80,6 +95,7 @@ impl Worker {
         }
         self.send
             .try_send(Job {
+                body,
                 input: data,
                 ctx: ctx.clone(),
                 reply,
@@ -356,10 +372,11 @@ async fn prepare(
                 if host.cancelled.load(Ordering::Relaxed) {
                     break;
                 }
-                let (input, output) = match job {
+                let (input, body, output) = match job {
                     Ok(None) => break,
                     Ok(Some(Job {
                         input,
+                        body,
                         ctx,
                         disconnected,
                         reply,
@@ -373,19 +390,28 @@ async fn prepare(
                             continue;
                         }
                         active = Some(ctx);
-                        (input, Some(reply))
+                        (input, body, Some(reply))
                     }
-                    Err(event) => (event, None),
+                    Err(event) => (event, None, None),
                 };
                 host.deadline.set(Instant::now() + TIME);
                 host.requests.set(0);
+                let mut binary = None;
                 let result = context.with(|ctx| -> Result<Value> {
                     let dispatch: Function = ctx.globals().get("__dispatch")?;
-                    let promise: Promise = dispatch.call((input,))?;
+                    let bytes = body
+                        .map(|v| rquickjs::TypedArray::<u8>::new_copy(ctx.clone(), v))
+                        .transpose()?;
+                    let promise: Promise = dispatch.call((input, bytes))?;
                     finish(&ctx, &host, promise)?;
                     // Listeners can start promise chains without returning them.
                     // Snapshot actions and timers only after the microtask checkpoint.
                     ctx.drain_jobs().map_err(|_| Error::Script)?;
+                    // rquickjs 0.15 only exposes borrowed byte slices via unsafe APIs.
+                    // QuickJS encodes the exact view natively, outside the JSON budget.
+                    if let Some(encoded) = ctx.eval::<Option<String>, _>("__takeBinary()")? {
+                        binary = Some(STANDARD.decode(encoded).map_err(|_| Error::Invalid)?);
+                    }
                     let text: String = ctx.eval("__take()")?;
                     if text.len() > MAX {
                         return Err(Error::Limit);
@@ -412,7 +438,7 @@ async fn prepare(
                     _ => Err(Error::Limit),
                 };
                 if let Some(output) = output {
-                    let _ = output.send(result);
+                    let _ = output.send(result.map(|v| (v, binary)));
                 }
                 if host.expired() {
                     break;

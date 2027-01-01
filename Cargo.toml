@@ -42,7 +42,7 @@ repository = "https://github.com/emilsvennesson/vibecast"
 [workspace.dependencies]
 fastrand = "2"
 wiremock = "0.6"
-rquickjs = { version = "0.15", features = ["loader"] }
+rquickjs = { version = "0.15", features = ["loader", "array-buffer"] }
 scraper = { version = "0.25", default-features = false }
 # Async runtime
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }

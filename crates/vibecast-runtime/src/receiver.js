@@ -132,20 +132,36 @@
     // A replacement may be resolving while the previous item is still playing.
     const id = nextNetworkId++;
     const hooks = {id, manifestRequest:typeof options.manifestRequestHandler === "function",
-      manifestResponse:typeof options.manifestHandler === "function"};
+      manifestResponse:typeof options.manifestHandler === "function",
+      segmentRequest:typeof options.segmentRequestHandler === "function",
+      segmentResponse:typeof options.segmentHandler === "function",
+      captionsRequest:typeof options.captionsRequestHandler === "function"};
     networks.set(id, {...options});
     networks.delete(id - 2);
-    return hooks.manifestRequest || hooks.manifestResponse ? hooks : undefined;
+    return Object.values(hooks).includes(true) ? hooks : undefined;
   }
-  async function network(event) {
+  let binaryOutput;
+  globalThis.__takeBinary = () => {
+    const bytes = binaryOutput;
+    binaryOutput = undefined;
+    if (bytes == null) return null;
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > 16*1024*1024)
+      throw TypeError("invalid binary response");
+    return bytes.toBase64();
+  };
+  async function network(event, bytes) {
     const options = networks.get(event.id);
     if (!options) throw Error("expired load");
     if (event.request) {
       const request = Object.assign(new NetworkRequestInfo(), event.request);
-      await options.manifestRequestHandler(request);
+      await options[event.resource + "RequestHandler"](request);
       return request;
     }
     const response = Object.assign(new NetworkResponseInfo(), {headers:event.headers});
+    if (bytes) {
+      binaryOutput = await options[event.resource + "Handler"](bytes,response);
+      return null;
+    }
     const text = await options.manifestHandler(event.text, response);
     if (typeof text !== "string") throw TypeError("expected manifest text");
     return text;
@@ -567,7 +583,8 @@
   };
   let result;
   globalThis.__take = () => JSON.stringify({result, actions, delay: __delay()});
-  globalThis.__dispatch = async input => {
+  globalThis.__dispatch = async (input, bytes) => {
+    binaryOutput = undefined;
     const event = JSON.parse(input);
     actions = [];
     result = undefined;
@@ -580,7 +597,7 @@
       result = await prepareLoad(event.data, interceptors.get("LOAD"));
       if (result.data?.media) publicId = event.contentId;
     } else if (event.type === "network") {
-      result = await network(event);
+      result = await network(event, bytes);
     } else if (event.type === "media") {
       result = await interceptMedia(event.data, event.senderId);
     } else if (event.type === "message") {

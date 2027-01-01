@@ -212,7 +212,15 @@ impl ManifestHandler for SessionProxy {
         method: http::Method,
         headers: HeaderMap,
     ) -> ProxyResult<Option<vibecast_player_api::proxy::MediaResponse>> {
-        self.relay.get(resource, method, headers).await
+        self.relay
+            .get(
+                resource,
+                method,
+                headers,
+                self.network
+                    .map(|hooks| (self.app.as_ref(), &self.ctx, hooks)),
+            )
+            .await
     }
 
     async fn handle_manifest(
@@ -298,7 +306,16 @@ impl ManifestHandler for SessionProxy {
             timeout: None,
         };
         if let Some(hooks) = self.network.filter(|h| h.manifest_request) {
-            fetch = match self.app.manifest_request(&self.ctx, hooks.id, fetch).await {
+            fetch = match self
+                .app
+                .network_request(
+                    &self.ctx,
+                    hooks.id,
+                    vibecast_sdk::NetworkResource::Manifest,
+                    fetch,
+                )
+                .await
+            {
                 Ok(updated) => updated,
                 Err(_) => return Ok(error_manifest(502, "manifest request handler failed")),
             };

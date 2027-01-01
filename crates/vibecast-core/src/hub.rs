@@ -1108,7 +1108,11 @@ impl DeviceHub {
                         manifest_route_suffix(route.kind)
                     )
                 };
-                if !stream.headers.is_empty() {
+                if !stream.headers.is_empty()
+                    || media
+                        .network
+                        .is_some_and(|h| h.segment_request || h.segment_response)
+                {
                     stream.url = relay;
                     stream.headers.clear();
                 } else {

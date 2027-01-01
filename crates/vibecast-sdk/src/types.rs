@@ -146,6 +146,17 @@ pub struct NetworkHooks {
     pub id: u64,
     pub manifest_request: bool,
     pub manifest_response: bool,
+    pub segment_request: bool,
+    pub segment_response: bool,
+    pub captions_request: bool,
+}
+
+/// Resource selected by the receiver's media engine.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NetworkResource {
+    Manifest,
+    Segment,
+    Captions,
 }
 
 /// A media fetch before transmission. Never log headers, bodies or URLs.

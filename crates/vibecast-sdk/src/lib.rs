@@ -92,8 +92,8 @@ pub use context::{
 pub use error::{LaunchError, MediaResolveCode, MediaResolveError};
 pub use license::{LicenseForwarder, LicenseRequest, LicenseResponse, LicenseRoute};
 pub use types::{
-    DrmInfo, DrmSystem, LaunchCredentials, NetworkHooks, NetworkRequest, PlaybackMedia,
-    PlaybackState, PlaybackStream, StreamSource,
+    DrmInfo, DrmSystem, LaunchCredentials, NetworkHooks, NetworkRequest, NetworkResource,
+    PlaybackMedia, PlaybackState, PlaybackStream, StreamSource,
 };
 
 // Re-export the Cast protocol types apps need so they depend on this crate only.
@@ -268,14 +268,26 @@ pub trait AppSession: Send + Sync {
     /// Called when a sender leaves the app transport.
     async fn on_sender_disconnected(&self, _ctx: &AppContext, _sender_id: &str) {}
 
-    /// Customize an upstream playlist request, including child playlists.
-    async fn manifest_request(
+    /// Customize an upstream media request, including child playlists.
+    async fn network_request(
         &self,
         _ctx: &AppContext,
         _id: u64,
+        _resource: NetworkResource,
         request: NetworkRequest,
     ) -> Result<NetworkRequest, MediaResolveError> {
         Ok(request)
+    }
+
+    /// Transform media bytes before returning them to the player.
+    async fn segment_response(
+        &self,
+        _ctx: &AppContext,
+        _id: u64,
+        _headers: &HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, MediaResolveError> {
+        Ok(body)
     }
 
     /// Transform a successful playlist before normalization and URL rewriting.

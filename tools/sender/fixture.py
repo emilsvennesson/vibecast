@@ -103,6 +103,9 @@ class Origin(BaseHTTPRequestHandler):
                 }
             ).encode()
         elif self.path == "/captions.vtt":
+            if self.server.page == "/load" and self.headers.get("X-Caption") != "fixture":
+                self.send_error(403)
+                return
             self.server.captions.set()
             mime = "text/vtt"
             body = b"WEBVTT\n\n00:00:00.000 --> 00:00:50.000\nSender caption\n"
@@ -141,7 +144,17 @@ class Origin(BaseHTTPRequestHandler):
                     self.server.direct.set()
                 else:
                     self.server.relay.set()
-            body = (self.server.dash / self.path[1:]).read_bytes()
+            filename = self.path[1:]
+            if filename.startswith("hook-"):
+                if self.headers.get("X-Segment") != "transform":
+                    self.send_error(403)
+                    return
+                self.server.segment_hook.set()
+                filename = filename.removeprefix("hook-")
+                raw = (self.server.dash / filename).read_bytes()
+                body = bytes([raw[0] ^ 255]) + raw[1:]
+            else:
+                body = (self.server.dash / filename).read_bytes()
         elif self.path == "/audio.wav":
             self.server.reads.set()
             mime = "audio/wav"
@@ -156,6 +169,8 @@ class Origin(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         self.send_response(status)
+        if self.path.startswith("/hook-"):
+            self.send_header("X-Encoded", "1")
         if self.path == "/intercepted.mpd":
             self.send_header("X-Strip", "fixture-prefix")
         if status == 206:
@@ -621,6 +636,13 @@ def exercise_load(cast, origin, cast_port):
         }
         if item == "first":
             request["media"] = media
+            if origin.dash:
+                media["tracks"].append({
+                    "trackId": 17, "type": "TEXT", "subtype": "SUBTITLES",
+                    "language": "en", "trackContentId": origin.root + "/pending.vtt",
+                    "trackContentType": "text/vtt",
+                })
+                request["activeTrackIds"] = [17]
         else:
             request.update(
                 queueData={
@@ -642,6 +664,9 @@ def exercise_load(cast, origin, cast_port):
         )
         if origin.dash and item == "first":
             assert origin.manifest_hook.is_set()
+            wait_for("transformed segments", origin.segment_hook.is_set)
+            wait_for("intercepted subtitles", origin.captions.is_set)
+            wait_for("decoded media", lambda: mc.status.current_time > 1)
         with connect("127.0.0.1", cast_port) as peer:
             peer.media_controller.block_until_active(timeout=5)
             status = media_request(peer, "GET_STATUS")
@@ -876,6 +901,7 @@ def run(
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
         origin.manifest_hook = threading.Event()
+        origin.segment_hook = threading.Event()
         origin.captions = threading.Event()
         origin.dash = None
         origin.force_relay = force_relay

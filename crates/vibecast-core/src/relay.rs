@@ -8,6 +8,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 use url::Url;
+use vibecast_sdk::{AppContext, AppSession, NetworkHooks, NetworkRequest, NetworkResource};
+type Callbacks<'a> = (&'a dyn AppSession, &'a AppContext, NetworkHooks);
 use vibecast_player_api::{proxy::MediaResponse, ProxyError, ProxyResult};
 
 static FIELD: LazyLock<Regex> = LazyLock::new(|| {
@@ -28,9 +30,9 @@ struct Targets {
 }
 
 impl Targets {
-    fn insert(&mut self, raw: &str, headers: HeaderMap) -> String {
+    fn insert(&mut self, raw: &str, headers: HeaderMap, kind: NetworkResource) -> String {
         if let Some(id) = self.by_url.get(raw) {
-            if self.by_id[id].headers == headers {
+            if self.by_id[id].headers == headers && self.by_id[id].kind == kind {
                 return id.clone();
             }
         }
@@ -50,6 +52,7 @@ impl Targets {
             id.clone(),
             Target {
                 url: raw.into(),
+                kind,
                 headers,
             },
         );
@@ -59,6 +62,7 @@ impl Targets {
 
 #[derive(Clone)]
 struct Target {
+    kind: NetworkResource,
     url: String,
     headers: HeaderMap,
 }
@@ -101,7 +105,11 @@ impl Relay {
         {
             return None;
         }
-        let key = self.targets.lock().unwrap().insert(raw, HeaderMap::new());
+        let key =
+            self.targets
+                .lock()
+                .unwrap()
+                .insert(raw, HeaderMap::new(), NetworkResource::Captions);
         Some(format!("media/{key}"))
     }
 
@@ -112,11 +120,11 @@ impl Relay {
         if !matches!(url.scheme(), "http" | "https") {
             return raw.to_owned();
         }
-        let key = self
-            .targets
-            .lock()
-            .unwrap()
-            .insert(raw, route.headers_for(&url));
+        let key = self.targets.lock().unwrap().insert(
+            raw,
+            route.headers_for(&url),
+            NetworkResource::Segment,
+        );
         // Resolve against the player's bridge address, including remote Kodi.
         let mut path = format!("media/{key}");
         for field in FIELD.find_iter(raw) {
@@ -197,6 +205,7 @@ impl Relay {
         resource: &str,
         method: Method,
         headers: HeaderMap,
+        callbacks: Option<Callbacks<'_>>,
     ) -> ProxyResult<Option<MediaResponse>> {
         let (key, fields) = resource.split_once('/').unwrap_or((resource, ""));
         let Some(target) = self.targets.lock().unwrap().by_id.get(key).cloned() else {
@@ -215,7 +224,30 @@ impl Relay {
             header::ACCEPT_ENCODING,
             http::HeaderValue::from_static("identity"),
         );
-        let response = self.fetch(method, url, upstream, None).await?;
+        let mut request = NetworkRequest {
+            url: url.into(),
+            headers: upstream,
+            timeout: None,
+        };
+        if let Some((app, ctx, hooks)) = callbacks.filter(|(_, _, h)| match target.kind {
+            NetworkResource::Segment => h.segment_request,
+            NetworkResource::Captions => h.captions_request,
+            NetworkResource::Manifest => false,
+        }) {
+            request = app
+                .network_request(ctx, hooks.id, target.kind, request)
+                .await
+                .map_err(|_| ProxyError::Upstream("media request callback failed".into()))?;
+        }
+        let transform = callbacks.filter(|(_, _, h)| {
+            h.segment_response && target.kind == NetworkResource::Segment && method != Method::HEAD
+        });
+        let url = Url::parse(&request.url)
+            .map_err(|_| ProxyError::Upstream("invalid media URL".into()))?;
+        let mut response = self
+            .fetch(method, url, request.headers, request.timeout)
+            .await?;
+        let transform = transform.filter(|_| response.status().is_success());
         let mut out = http::Response::builder()
             .status(response.status())
             .header(header::CACHE_CONTROL, "no-store")
@@ -229,15 +261,48 @@ impl Relay {
             header::ETAG,
             header::LAST_MODIFIED,
         ] {
+            if transform.is_some()
+                && matches!(
+                    name,
+                    header::CONTENT_LENGTH | header::ETAG | header::LAST_MODIFIED
+                )
+            {
+                continue;
+            }
             if let Some(value) = response.headers().get(&name) {
                 out = out.header(name, value);
             }
         }
-        let body = response
-            .bytes_stream()
-            .map_err(|_| std::io::Error::other("media read failed"));
+        let body = if let Some((app, ctx, hooks)) = transform {
+            let mut input = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| ProxyError::Upstream("media read failed".into()))?
+            {
+                if input.len() + chunk.len() > 16 * 1024 * 1024 {
+                    return Err(ProxyError::Upstream("segment too large".into()));
+                }
+                input.extend_from_slice(&chunk);
+            }
+            let len = input.len();
+            let data = app
+                .segment_response(ctx, hooks.id, response.headers(), input)
+                .await
+                .map_err(|_| ProxyError::Upstream("segment callback failed".into()))?;
+            if data.len() != len && response.status() == http::StatusCode::PARTIAL_CONTENT {
+                return Err(ProxyError::Upstream("segment changed range length".into()));
+            }
+            out = out.header(header::CONTENT_LENGTH, data.len());
+            futures_util::stream::once(async move { Ok(data.into()) }).boxed()
+        } else {
+            response
+                .bytes_stream()
+                .map_err(|_| std::io::Error::other("media read failed"))
+                .boxed()
+        };
         let out: MediaResponse = out
-            .body(body.boxed())
+            .body(body)
             .map_err(|_| ProxyError::Internal("invalid media response".into()))?;
         Ok(Some(out))
     }
@@ -289,7 +354,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::RANGE, "bytes=1-3".parse().unwrap());
         let res = relay
-            .get(&format!("{key}/a/00007"), Method::GET, headers)
+            .get(&format!("{key}/a/00007"), Method::GET, headers, None)
             .await
             .unwrap()
             .unwrap();
@@ -306,7 +371,7 @@ mod tests {
             format!("{key}/a"),
         ] {
             assert!(relay
-                .get(&bad, Method::GET, HeaderMap::new())
+                .get(&bad, Method::GET, HeaderMap::new(), None)
                 .await
                 .unwrap()
                 .is_none());

@@ -165,6 +165,9 @@ fn media(
             id: hooks["id"].as_u64().ok_or_else(invalid)?,
             manifest_request: hooks["manifestRequest"] == true,
             manifest_response: hooks["manifestResponse"] == true,
+            segment_request: hooks["segmentRequest"] == true,
+            segment_response: hooks["segmentResponse"] == true,
+            captions_request: hooks["captionsRequest"] == true,
         });
     }
     if let Some(url) = config["licenseUrl"].as_str().filter(|s| !s.is_empty()) {
@@ -335,13 +338,30 @@ async fn apply(
 
 #[async_trait]
 impl AppSession for Session {
-    async fn manifest_request(
+    async fn network_request(
         &self,
         ctx: &AppContext,
         id: u64,
+        resource: vibecast_sdk::NetworkResource,
         request: vibecast_sdk::NetworkRequest,
     ) -> Result<vibecast_sdk::NetworkRequest, MediaResolveError> {
-        self.network_request(ctx, id, request).await
+        self.prepare_request(ctx, id, resource, request).await
+    }
+
+    async fn segment_response(
+        &self,
+        ctx: &AppContext,
+        id: u64,
+        headers: &vibecast_sdk::HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, MediaResolveError> {
+        let event = json!({"type":"network","id":id,"resource":"segment","headers":network::headers(headers)});
+        self.0
+            .call_bytes(ctx, event, Some(body))
+            .await
+            .map_err(|_| network::invalid())?
+            .1
+            .ok_or_else(network::invalid)
     }
 
     async fn manifest_response(
@@ -1378,6 +1398,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn binary_callback_returns_exact_view_beyond_json_limit() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const p=c.getPlayerManager();
+          p.setMediaPlaybackInfoHandler((request, options)=>{
+            if (request.media.contentId === "first") {
+              options.segmentHandler = async data=>{
+                if (!(data instanceof Uint8Array) || data.length !== 10000000) throw Error();
+                data[1] = 255;
+                return data.subarray(1, -1);
+              };
+            }
+            return options;
+          });
+          p.setMediaUrlResolver(()=>"https://media.example/playlist.m3u8");
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        let first = app
+            .session
+            .resolve_media(&ctx, &load("first"))
+            .await
+            .unwrap()
+            .network
+            .unwrap();
+        assert!(first.segment_response);
+        let body = app
+            .session
+            .segment_response(&ctx, first.id, &Default::default(), vec![0; 10_000_000])
+            .await
+            .unwrap();
+        assert_eq!(body.len(), 9_999_998);
+        assert_eq!(&body[..2], &[255, 0]);
+        assert!(app
+            .session
+            .resolve_media(&ctx, &load("second"))
+            .await
+            .unwrap()
+            .network
+            .is_none());
+    }
+
+    #[tokio::test]
     async fn playlist_callbacks_keep_their_load_and_do_not_expose_cookies() {
         use vibecast_sdk::{HeaderMap, NetworkRequest};
         let (_server,resolver) = fixture(r#"
@@ -1429,7 +1499,12 @@ mod tests {
             };
             let out = app
                 .session
-                .manifest_request(&ctx, hook.id, request)
+                .network_request(
+                    &ctx,
+                    hook.id,
+                    vibecast_sdk::NetworkResource::Manifest,
+                    request,
+                )
                 .await
                 .unwrap();
             assert_eq!(out.headers["x-item"], key);

@@ -21,6 +21,7 @@ tracing.workspace = true
 url.workspace = true
 scraper.workspace = true
 rquickjs.workspace = true
+base64.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 rquickjs = { workspace = true, features = ["bindgen"] }
