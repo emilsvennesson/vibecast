@@ -37,9 +37,7 @@ fn invalid_load_field(data: &Value) -> (String, &'static str) {
             return match field.as_str() {
                 "" if value.get("requestId").is_none() => ("requestId".into(), "missing"),
                 "" if value.get("media").is_none() => ("media".into(), "missing"),
-                "media" if value.get("contentId").is_none() => {
-                    ("media.contentId".into(), "missing")
-                }
+                "media" => ("media.contentId/contentUrl/entity".into(), "missing"),
                 "media.metadata.images" if value.get("url").is_none() => {
                     ("media.metadata.images.url".into(), "missing")
                 }
@@ -172,6 +170,7 @@ pub fn loading_media_info(request: &LoadRequest) -> MediaInfo {
     };
     MediaInfo {
         content_id: request.media.content_id.clone(),
+        entity: request.media.entity.clone(),
         content_type,
         stream_type: StreamType::None,
         metadata: request.media.metadata.clone(),
@@ -222,9 +221,20 @@ impl MediaSession {
             }
         };
         match request {
-            MediaRequest::Load(load) => {
-                tracing::debug!(request_id = load.request_id, "accepted media LOAD");
+            MediaRequest::Load(mut load) => {
+                tracing::debug!(
+                    request_id = load.request_id,
+                    has_id = !load.media.content_id.is_empty(),
+                    has_url = load.media.content_url.is_some(),
+                    has_entity = load.media.entity.is_some(),
+                    "accepted media LOAD"
+                );
                 self.media_session_id += 1;
+                // Keep signed URLs out of public content IDs and preserve the
+                // original contentUrl and entity for the receiver's interceptor.
+                if load.media.content_id.trim().is_empty() {
+                    load.media.content_id = format!("load-{}", self.media_session_id);
+                }
                 self.set_idle(None);
                 let info = loading_media_info(&load);
                 self.current_media = Some(info.clone());
@@ -299,8 +309,8 @@ mod tests {
     fn load_diagnostics_identify_fields_without_sender_values() {
         for (media, field, kind) in [
             (
-                json!({"contentUrl":"https://example.test/private"}),
-                "media.contentId",
+                json!({"contentType":"video/mp4"}),
+                "media.contentId/contentUrl/entity",
                 "missing",
             ),
             (

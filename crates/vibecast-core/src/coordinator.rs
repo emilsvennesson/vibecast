@@ -27,6 +27,7 @@ pub(crate) fn media_info(media: &PlaybackMedia) -> MediaInfo {
     let is_live = media.stream_type == StreamType::Live;
     MediaInfo {
         content_id,
+        entity: None,
         content_type: primary
             .map(|stream| stream.content_type.clone())
             .unwrap_or_default(),

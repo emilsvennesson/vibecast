@@ -221,6 +221,7 @@ mod tests {
                 metadata: None,
                 duration: None,
                 custom_data: media_custom_data,
+                entity: None,
                 content_url: None,
                 media_category: None,
                 start_absolute_time: None,

@@ -67,6 +67,7 @@ pub struct LoadRequest {
     /// Request id.
     pub request_id: i64,
     /// Media descriptor to load.
+    #[serde(deserialize_with = "load_media")]
     pub media: MediaInfo,
     /// Whether playback starts automatically.
     #[serde(default = "default_true")]
@@ -77,6 +78,23 @@ pub struct LoadRequest {
     /// Top-level custom data (distinct from `media.custom_data`).
     #[serde(default)]
     pub custom_data: Option<Value>,
+}
+
+fn load_media<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<MediaInfo, D::Error> {
+    let media = MediaInfo::deserialize(deserializer)?;
+    let identifiers = [
+        Some(media.content_id.as_str()),
+        media.content_url.as_deref(),
+        media.entity.as_deref(),
+    ];
+    if !identifiers
+        .into_iter()
+        .flatten()
+        .any(|s| !s.trim().is_empty())
+    {
+        return Err(serde::de::Error::custom("missing media identifier"));
+    }
+    Ok(media)
 }
 
 /// PLAY request.
@@ -380,6 +398,37 @@ mod tests {
                 assert!(load.autoplay);
             }
             _ => panic!("expected LOAD"),
+        }
+    }
+
+    #[test]
+    fn load_accepts_distinct_media_identifiers_and_rejects_empty_requests() {
+        for media in [
+            json!({"contentUrl":"https://example.test/clip.mp4"}),
+            json!({"entity":"example:episode:7"}),
+            json!({"contentId":"clip", "entity":"example:episode:7", "contentUrl":"https://example.test/clip.mp4"}),
+        ] {
+            let request = json!({"type":"LOAD", "requestId":7, "media":media});
+            let MediaRequest::Load(load) = serde_json::from_value(request).unwrap() else {
+                panic!("expected LOAD");
+            };
+            assert_eq!(
+                load.media.content_id,
+                media["contentId"].as_str().unwrap_or_default()
+            );
+            assert_eq!(
+                load.media.content_url.as_deref(),
+                media["contentUrl"].as_str()
+            );
+            assert_eq!(load.media.entity.as_deref(), media["entity"].as_str());
+        }
+        for media in [
+            json!({}),
+            json!({"contentUrl":"  "}),
+            json!({"entity":false}),
+        ] {
+            let request = json!({"type":"LOAD", "requestId":7, "media":media});
+            assert!(serde_json::from_value::<MediaRequest>(request).is_err());
         }
     }
 

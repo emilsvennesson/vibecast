@@ -245,8 +245,12 @@ pub struct MediaMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaInfo {
-    /// Logical content identifier (e.g. a content page URL).
+    /// Logical content identifier. A sender may supply a URL or entity instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_id: String,
+    /// Deep link for the receiver application to resolve into playable media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<String>,
     /// MIME type.
     #[serde(default)]
     pub content_type: String,

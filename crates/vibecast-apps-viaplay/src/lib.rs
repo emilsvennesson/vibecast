@@ -922,6 +922,7 @@ mod tests {
                 }),
                 duration: None,
                 custom_data: None,
+                entity: None,
                 content_url: None,
                 media_category: None,
                 start_absolute_time: None,

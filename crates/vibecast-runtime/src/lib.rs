@@ -412,6 +412,43 @@ mod tests {
         assert!(!result.autoplay);
     }
 
+    #[tokio::test]
+    async fn receiver_interceptor_can_resolve_an_entity_without_a_stream_url() {
+        let (_server, resolver) = fixture(
+            r#"
+            const c=cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD", r=>{
+              if (r.media.entity !== "example:episode:7" || r.media.contentUrl) throw Error();
+              r.media.contentUrl = "https://cdn.example/episode.mp4";
+              return r;
+            });
+            c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let request: LoadRequest = serde_json::from_value(json!({
+            "requestId":7, "media":{"entity":"example:episode:7"}
+        }))
+        .unwrap();
+        assert!(DirectSession
+            .resolve_media(&context(), &request)
+            .await
+            .is_err());
+        let media = app
+            .session
+            .resolve_media(&context(), &request)
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some("https://cdn.example/episode.mp4")
+        );
+    }
+
     #[test]
     fn intercepted_media_preserves_sender_fields_and_ignores_url_titles() {
         let mut original = load("item");
