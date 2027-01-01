@@ -43,9 +43,50 @@ impl MediaResolveCode {
     }
 }
 
+/// Receiver-provided fields allowed in a media error reply. The transport owns requestId.
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaErrorData {
+    #[serde(rename = "type")]
+    pub kind: MediaErrorType,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detailed_error_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub player_error_code: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_data: Option<serde_json::Value>,
+}
+
+impl std::fmt::Debug for MediaErrorData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaErrorData")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Cast media replies that an interceptor can return in place of a request.
+#[derive(Debug, Clone, Copy, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum MediaErrorType {
+    InvalidPlayerState,
+    LoadFailed,
+    LoadCancelled,
+    InvalidRequest,
+    Error,
+}
+
 /// A structured media-resolution failure returned by an app session.
 #[derive(Debug, Clone)]
 pub struct MediaResolveError {
+    /// Optional public error fields supplied by a receiver.
+    pub response: Option<Box<MediaErrorData>>,
     /// Canonical failure code (drives the `LOAD_FAILED` reason).
     pub code: MediaResolveCode,
     /// App-specific detail code for diagnostics.
@@ -65,6 +106,7 @@ impl MediaResolveError {
             detail_code: Some(detail_code.into()),
             message: None,
             retryable: code.default_retryable(),
+            response: None,
         }
     }
 
@@ -110,6 +152,7 @@ impl MediaResolveError {
             detail_code: Some(detail_code.unwrap_or_else(|| format!("UPSTREAM_{status}"))),
             message: None,
             retryable,
+            response: None,
         }
     }
 
@@ -146,6 +189,7 @@ impl From<reqwest::Error> for MediaResolveError {
             detail_code: Some("HTTP_ERROR".to_string()),
             message: Some(error.to_string()),
             retryable,
+            response: None,
         }
     }
 }

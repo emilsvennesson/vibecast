@@ -609,6 +609,16 @@ def exercise_queue(cast, origin, player, cast_port):
 
 def exercise_load(cast, origin, cast_port):
     launch(cast, IDS["default"])
+    def check_error(reply):
+        assert reply["reason"] == "NOT_AVAILABLE_IN_REGION"
+        assert reply["severity"] == 1 and reply["detailedErrorCode"] == 100
+        assert reply["playerErrorCode"] == 42 and reply["itemId"] == 7
+        assert reply["customData"] == {"fixture": True}
+        assert "privateField" not in reply
+
+    check_error(media_request(cast, "LOAD", "LOAD_FAILED", media={
+        "contentId": "rejected", "contentType": origin.mime,
+    }))
     for item in ("first", "second"):
         media = {
             "contentId": item,
@@ -673,8 +683,14 @@ def exercise_load(cast, origin, cast_port):
             current = status["status"][0]
             assert current["media"]["contentId"] == item
             if item == "first":
+                assert current["customData"]["beforeStart"] == 0
+                assert current["customData"]["current"] == current["supportedMediaCommands"] == 1
+                assert current["customData"]["configured"] == 1
+                denied = media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=30)
+                assert denied["reason"] == "NOT_SUPPORTED"
                 assert current["customData"]["seeks"] == 0
                 media_request(peer, "PAUSE")
+                wait_for("updated sender commands", lambda: mc.status.supported_media_commands == 3)
                 changed = media_request(peer, "SEEK", currentTime=30)["status"][0]
                 assert changed["currentTime"] == 12 and changed["customData"]["seeks"] == 1
                 suppressed = send(peer, MEDIA, {
@@ -684,7 +700,10 @@ def exercise_load(cast, origin, cast_port):
                 assert after["customData"]["seeks"] == 2 and after["currentTime"] < 20
                 assert not suppressed.replies
                 peer.unregister_handler(suppressed)
+                check_error(media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=44))
                 media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=45)
+                media_request(peer, "PLAY")
+                assert media_request(cast, "GET_STATUS")["status"][0]["supportedMediaCommands"] == 1
             assert current["media"]["metadata"]["studio"] == "Updated"
             if item == "second":
                 assert current["items"][0]["media"]["metadata"] == current["media"]["metadata"]

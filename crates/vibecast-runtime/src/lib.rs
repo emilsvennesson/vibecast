@@ -246,10 +246,17 @@ fn playback(
 
 impl Session {
     async fn dispatch(&self, ctx: &AppContext, event: Value) -> Result<Value, MediaResolveError> {
-        self.0
+        let result = self
+            .0
             .call(ctx, event)
             .await
-            .map_err(|_| MediaResolveError::internal("RECEIVER_SCRIPT_FAILED"))
+            .map_err(|_| MediaResolveError::internal("RECEIVER_SCRIPT_FAILED"))?;
+        if let Some(error) = result.get("receiverError") {
+            let mut failure = MediaResolveError::invalid_request("RECEIVER_REJECTED_REQUEST");
+            failure.response = serde_json::from_value(error.clone()).ok();
+            return Err(failure);
+        }
+        Ok(result)
     }
 }
 
@@ -324,6 +331,7 @@ async fn apply(
                     }
                 }
             }
+            Some("broadcastStatus") => player.broadcast_status().await,
             Some("play") => player.play().await,
             Some("pause") => player.pause().await,
             Some("stop") => player.stop().await,
@@ -400,7 +408,7 @@ impl AppSession for Session {
         let result = self
             .dispatch(ctx, json!({"type":"media","senderId":sender,"data":data}))
             .await?;
-        Ok((!result.is_null()).then_some(result))
+        Ok(result.get("message").filter(|v| !v.is_null()).cloned())
     }
 
     async fn resolve_media(
@@ -568,6 +576,76 @@ mod tests {
         assert_eq!(result.streams[0].source.as_url(), Some(url));
         assert_eq!(result.start_time, 12.5);
         assert!(!result.autoplay);
+    }
+
+    #[tokio::test]
+    async fn commands_enforce_only_when_enabled_and_track_player_limits() {
+        let (_server,resolver) = fixture(r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance();
+          const p=c.getPlayerManager(), cmd=f.messages.Command;
+          c.start({enforceSupportedCommands:true});
+          if (p.getSupportedMediaCommands() !== 12303) throw Error();
+          p.setSupportedMediaCommands(cmd.PAUSE|cmd.STREAM_MUTE|cmd.QUEUE_PREV|cmd.PLAYBACK_RATE,false);
+        "#).await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        let status = json!({"type":"MEDIA_STATUS","status":[{"mediaSessionId":1,"supportedMediaCommands":15}]});
+        let out = app
+            .session
+            .intercept_media(&ctx, None, status)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out["status"][0]["supportedMediaCommands"], 9);
+        for request in [
+            json!({"type":"SEEK"}),
+            json!({"type":"QUEUE_NEXT"}),
+            json!({"type":"QUEUE_UPDATE","jump":1}),
+            json!({"type":"SET_VOLUME","volume":{"muted":true,"level":0.5}}),
+        ] {
+            let error = app
+                .session
+                .intercept_media(&ctx, Some("sender"), request)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.response.unwrap().reason.as_deref(),
+                Some("NOT_SUPPORTED")
+            );
+        }
+        for request in [
+            json!({"type":"GET_STATUS"}),
+            json!({"type":"PLAY"}),
+            json!({"type":"STOP"}),
+            json!({"type":"QUEUE_PREV"}),
+            json!({"type":"SET_VOLUME","volume":{"muted":false}}),
+        ] {
+            assert!(app
+                .session
+                .intercept_media(&ctx, Some("sender"), request)
+                .await
+                .unwrap()
+                .is_some());
+        }
+        let (_server, resolver) = fixture(
+            "cast.framework.CastReceiverContext.getInstance().start({supportedCommands:0});",
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let seek = json!({"type":"SEEK","requestId":1,"receiverError":"unrelated"});
+        let out = app
+            .session
+            .intercept_media(&ctx, Some("sender"), seek)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out["type"], "SEEK");
     }
 
     #[tokio::test]

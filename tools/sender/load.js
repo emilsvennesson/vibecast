@@ -1,12 +1,23 @@
 // Reject a lossy adapter even if the native player can open the URL directly.
 const context = cast.framework.CastReceiverContext.getInstance();
 const player = context.getPlayerManager();
+const {Command, ErrorData, ErrorType, ErrorReason} = cast.framework.messages;
+const beforeStart = player.getSupportedMediaCommands() | player.getCurrentSupportedMediaCommands();
+function reject(type) {
+  return Object.assign(new ErrorData(type), {
+    reason: ErrorReason.NOT_AVAILABLE_IN_REGION, requestId:-1,
+    severity:cast.framework.events.ErrorSeverity.RECOVERABLE,
+    detailedErrorCode:100, playerErrorCode:42, itemId:7,
+    customData:{fixture:true}, privateField:"fixture-secret",
+  });
+}
 let app, loadSender;
 player.addEventListener("REQUEST_LOAD", e => { loadSender = e.senderId; });
 context.addEventListener(cast.framework.system.EventType.READY, () => {
   app = context.getApplicationData();
 });
 player.setMessageInterceptor("LOAD", request => {
+  if (request.media.contentId === "rejected") return reject(ErrorType.LOAD_FAILED);
   if (app?.id !== "CC1AD845" || !app.launchingSenderId ||
       !context.getSender(loadSender) || app.sessionId !== request.customData.session) throw Error();
   const {media, queueData} = request;
@@ -66,16 +77,27 @@ player.addEventListener("PLAYING", () => {
     metadata: {...info.metadata, title:"Playing " + info.contentId, studio:"Updated"},
   }, true);
 });
-context.start({playbackConfig:{shakaConfig:{fixture:{used:false}}}});
+context.start({supportedCommands:Command.PAUSE, enforceSupportedCommands:true,
+  playbackConfig:{shakaConfig:{fixture:{used:false}}}});
 
 let seeks = 0;
+player.setMessageInterceptor("PAUSE", request => {
+  player.addSupportedMediaCommands(Command.SEEK);
+  return request;
+});
+player.setMessageInterceptor("PLAY", request => {
+  player.removeSupportedMediaCommands(Command.SEEK, false);
+  return request;
+});
 player.setMessageInterceptor("SEEK", async request => {
   seeks++;
+  if (request.currentTime === 44) return reject(ErrorType.INVALID_REQUEST);
   if (request.currentTime === 45) throw Error();
   if (request.currentTime === 40) return null;
   await new Promise(resolve => setTimeout(resolve, 10));
   return {...request, requestId:-1, currentTime:12};
 });
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
-  ...status, customData:{seeks},
+  ...status, customData:{seeks,beforeStart,
+    configured:player.getSupportedMediaCommands(), current:player.getCurrentSupportedMediaCommands()},
 }));

@@ -171,10 +171,14 @@
     if (typeof text !== "string") throw TypeError("expected manifest text");
     return text;
   }
+  class ErrorData {
+    constructor(type) { this.type = type; this.requestId = 0; }
+  }
   async function prepareLoad(data, intercept) {
     config = {...defaults};
     if (config.shakaConfig) config.shakaConfig = copySettings(config.shakaConfig);
     if (intercept) data = await intercept(data);
+    if (data instanceof ErrorData) return {receiverError:data};
     if (!data?.media) return {data};
     if (playbackInfoHandler) {
       const updated = await playbackInfoHandler(data, config);
@@ -199,6 +203,55 @@
     "SEEK SESSION_STATE SET_CREDENTIALS SET_PLAYBACK_RATE SET_VOLUME SKIP_AD",
     "STOP STORE_SESSION USER_ACTION",
   ].join(" "));
+  const Command = Object.freeze({
+    PAUSE:1, SEEK:2, STREAM_VOLUME:4, STREAM_MUTE:8, ALL_BASIC_MEDIA:12303,
+    QUEUE_NEXT:64, QUEUE_PREV:128, QUEUE_SHUFFLE:256, SKIP_AD:512,
+    QUEUE_REPEAT_ALL:1024, QUEUE_REPEAT_ONE:2048, QUEUE_REPEAT:3072,
+    EDIT_TRACKS:4096, PLAYBACK_RATE:8192, LIKE:16384, DISLIKE:32768,
+    FOLLOW:65536, UNFOLLOW:131072, STREAM_TRANSFER:262144, LYRICS:524288,
+  });
+  let supported = 0, available = null, configured = false, enforce = false;
+  function currentCommands() {
+    if (!started) return 0;
+    if (available == null) return supported;
+    // In the absence of app policy, the host also manages queue navigation.
+    return configured ? available & supported : available;
+  }
+  function setCommands(mask, broadcast = true) {
+    if (!Number.isInteger(mask) || mask < 0) throw TypeError("invalid command mask");
+    const previous = currentCommands();
+    supported = mask;
+    configured = true;
+    if (broadcast && previous !== currentCommands()) enqueue({type:"broadcastStatus"});
+  }
+  function requiredCommands(data) {
+    switch (data.type) {
+      case "PAUSE": return Command.PAUSE;
+      case "SEEK": return Command.SEEK;
+      case "SET_PLAYBACK_RATE": return Command.PLAYBACK_RATE;
+      case "EDIT_AUDIO_TRACKS": case "EDIT_TRACKS_INFO": return Command.EDIT_TRACKS;
+      case "SKIP_AD": return Command.SKIP_AD;
+      case "SET_VOLUME":
+        return (data.volume?.level != null ? Command.STREAM_VOLUME : 0) |
+          (data.volume?.muted != null ? Command.STREAM_MUTE : 0);
+      case "QUEUE_SHUFFLE": return Command.QUEUE_SHUFFLE;
+      case "QUEUE_UPDATE": {
+        let mask = data.jump > 0 ? Command.QUEUE_NEXT : data.jump < 0 ? Command.QUEUE_PREV : 0;
+        if (data.shuffle != null) mask |= Command.QUEUE_SHUFFLE;
+        if (data.repeatMode === "REPEAT_SINGLE") mask |= Command.QUEUE_REPEAT_ONE;
+        if (data.repeatMode === "REPEAT_ALL") mask |= Command.QUEUE_REPEAT_ALL;
+        if (data.repeatMode === "REPEAT_ALL_AND_SHUFFLE")
+          mask |= Command.QUEUE_REPEAT_ALL | Command.QUEUE_SHUFFLE;
+        return mask;
+      }
+      case "USER_ACTION": return Command[data.userAction] ?? 0;
+      default: return 0;
+    }
+  }
+  function denied(data) {
+    return enforce && (requiredCommands(data) & ~supported) !== 0;
+  }
+  const unsupported = () => Object.assign(new ErrorData("INVALID_REQUEST"), {reason:"NOT_SUPPORTED"});
   async function interceptMedia(data, senderId) {
     let {type, requestId, mediaSessionId} = data;
     if (senderId != null && (type === "QUEUE_NEXT" || type === "QUEUE_PREV")) {
@@ -208,8 +261,11 @@
     const intercept = interceptors.get(type) ?? (type === "PRELOAD" && interceptors.get("LOAD"));
     if (senderId == null && type === "MEDIA_STATUS") {
       const status = [];
+      if (!data.status.length) available = null;
       for (const entry of data.status) {
         const id = entry.mediaSessionId;
+        available = entry.supportedMediaCommands;
+        entry.supportedMediaCommands = currentCommands();
         const updated = intercept ? await intercept(entry) : entry;
         if (updated === null) return null;
         if (!updated || typeof updated !== "object") throw TypeError("invalid media status");
@@ -219,6 +275,7 @@
       return {...data, status};
     }
     if (senderId != null) {
+      if (denied(data)) return unsupported();
       const request = {SET_VOLUME:"VOLUME_CHANGE", SET_PLAYBACK_RATE:"PLAYBACK_RATE_CHANGE"};
       const name = "REQUEST_" + (request[type] ?? type);
       if (events.EventType[name]) await emit(new events.RequestEvent(name,data,senderId));
@@ -226,9 +283,16 @@
     const updated = intercept ? await intercept(data) : data;
     if (updated === null) return null;
     if (!updated || typeof updated !== "object") throw TypeError("invalid media message");
-    return {...updated,type,requestId,mediaSessionId};
+    if (updated instanceof ErrorData) return updated;
+    const message = {...updated,type,requestId,mediaSessionId};
+    return senderId != null && denied(message) ? unsupported() : message;
   }
   const player = {
+    getSupportedMediaCommands: () => started ? supported : 0,
+    getCurrentSupportedMediaCommands: currentCommands,
+    setSupportedMediaCommands: setCommands,
+    addSupportedMediaCommands: (mask, broadcast) => setCommands(supported | mask, broadcast),
+    removeSupportedMediaCommands: (mask, broadcast) => setCommands(supported & ~mask, broadcast),
     setPlaybackConfig(options) { config = options ?? {}; },
     getPlaybackConfig: () => config,
     setMediaPlaybackInfoHandler(handler) { playbackInfoHandler = handler; },
@@ -422,6 +486,9 @@
       enqueue({type: "send", namespace, data, senderId: id, broadcast: id == null});
     },
     start(options = {}) {
+      configured = options?.supportedCommands != null;
+      supported = options?.supportedCommands ?? Command.ALL_BASIC_MEDIA;
+      enforce = options?.enforceSupportedCommands === true;
       declared = options?.customNamespaces ?? {};
       defaults = options?.playbackConfig ?? config;
       config = defaults;
@@ -535,7 +602,7 @@
       media: {
         MEDIA_NAMESPACE: mediaNamespace, Volume: Empty, PlayerState: names,
         IdleReason: names, ErrorType: names, ErrorReason: names, StreamType: names,
-        Command: {PAUSE:1, SEEK:2}, MetadataType: {GENERIC:0, MUSIC_TRACK:3},
+        Command, MetadataType: {GENERIC:0, MUSIC_TRACK:3},
       },
       logger: {setLevelValue: noop}, LoggerLevel: names, system: {DisconnectReason:names, DeviceCapabilities:capabilities},
     },
@@ -562,8 +629,8 @@
            ControlsSlot: names, ControlsButton: names},
       messages: {
         MessageType: messageTypes, StreamType: names, MediaInformation: Empty,
-        MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command: {},
-        ErrorType: names, ErrorReason: names, ErrorData: class {constructor(type) {this.type = type;}},
+        MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command,
+        ErrorType: names, ErrorReason: names, ErrorData,
       },
     },
   };
@@ -604,7 +671,8 @@
     } else if (event.type === "network") {
       result = await network(event, bytes);
     } else if (event.type === "media") {
-      result = await interceptMedia(event.data, event.senderId);
+      const message = await interceptMedia(event.data, event.senderId);
+      result = message instanceof ErrorData ? {receiverError:message} : {message};
     } else if (event.type === "message") {
       const message = new Message(event.type, event.senderId, event.data);
       message.namespace = event.namespace;

@@ -89,7 +89,7 @@ pub use capabilities::{DrmCapability, DrmSecurityLevel, Platform, PlayerCapabili
 pub use context::{
     AppContext, NoopSenderChannel, PlaybackController, ReceiverContext, SenderChannel,
 };
-pub use error::{LaunchError, MediaResolveCode, MediaResolveError};
+pub use error::{LaunchError, MediaErrorData, MediaErrorType, MediaResolveCode, MediaResolveError};
 pub use license::{LicenseForwarder, LicenseRequest, LicenseResponse, LicenseRoute};
 pub use types::{
     DrmInfo, DrmSystem, LaunchCredentials, NetworkHooks, NetworkRequest, NetworkResource,

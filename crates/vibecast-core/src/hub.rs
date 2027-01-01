@@ -79,6 +79,10 @@ impl PlaybackController for HubPlaybackController {
             .await;
     }
 
+    async fn broadcast_status(&self) {
+        self.send(AppPlaybackCommand::BroadcastStatus).await;
+    }
+
     async fn play(&self) {
         self.send(AppPlaybackCommand::Play).await;
     }
@@ -128,10 +132,17 @@ struct AppPlaybackEvent {
     command: AppPlaybackCommand,
 }
 
+fn receiver_error(failure: &MediaResolveError, request_id: i64) -> Option<Value> {
+    let mut reply = serde_json::to_value(failure.response.as_deref()?).ok()?;
+    reply["requestId"] = Value::from(request_id);
+    Some(reply)
+}
+
 enum AppPlaybackCommand {
     Load(PlaybackMedia),
     Metadata(String, MediaMetadata),
     Information(Box<MediaInfo>, bool),
+    BroadcastStatus,
     Play,
     Pause,
     Seek(f64),
@@ -210,11 +221,13 @@ async fn run_app_session(
                             .await;
                     }
                     Ok(None) => {}
-                    Err(_) => {
-                        let error = cast_messages::MediaInvalidRequestResponse::new(
-                            id,
-                            "INVALID_PARAMETER",
-                        );
+                    Err(failure) => {
+                        let error = receiver_error(&failure, id).unwrap_or_else(|| {
+                            serde_json::json!(cast_messages::MediaInvalidRequestResponse::new(
+                                id,
+                                "INVALID_PARAMETER"
+                            ))
+                        });
                         let _ = channel.reply(&sender, ns::MEDIA, &error).await;
                     }
                 }
@@ -960,6 +973,10 @@ impl DeviceHub {
                     self.broadcast(&session_id, ns::MEDIA, &status).await;
                 }
             }
+            AppPlaybackCommand::BroadcastStatus => {
+                let status = session.coordinator.status_response(0);
+                self.broadcast(&session_id, ns::MEDIA, &status).await;
+            }
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
             AppPlaybackCommand::Seek(position) => self.seek(&session_id, 0, position, None).await,
@@ -1145,8 +1162,10 @@ impl DeviceHub {
                 session.playing = false;
                 coordinator.clear_media();
                 (
-                    LoadFailedResponse::new(request_id, failure.reason()),
-                    coordinator.status_response(request_id),
+                    receiver_error(failure, request_id).unwrap_or_else(|| {
+                        serde_json::json!(LoadFailedResponse::new(request_id, failure.reason()))
+                    }),
+                    coordinator.status_response(0),
                 )
             }
             None => return,

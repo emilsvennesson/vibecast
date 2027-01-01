@@ -96,6 +96,7 @@ globalThis.__playerEvents = (() => {
       "REQUEST_STORE_SESSION", "REQUEST_USER_ACTION", "REQUEST_VOLUME_CHANGE",
     ]),
   };
-  return {EventType, EndedReason, category, Event, RequestEvent, MediaStatusEvent, MediaElementEvent, MediaPauseEvent,
+  return {ErrorSeverity:Object.freeze({UNKNOWN:0, RECOVERABLE:1, CRITICAL:2}),
+    EventType, EndedReason, category, Event, RequestEvent, MediaStatusEvent, MediaElementEvent, MediaPauseEvent,
     MediaFinishedEvent, BufferingEvent, LoadEvent, MediaInformationChangedEvent};
 })();

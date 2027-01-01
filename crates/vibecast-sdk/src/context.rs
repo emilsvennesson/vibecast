@@ -51,6 +51,8 @@ pub trait PlaybackController: Send + Sync {
             self.update_metadata(info.content_id, metadata).await;
         }
     }
+    /// Notify all connected senders of changes to the current media status.
+    async fn broadcast_status(&self) {}
     /// Resume playback.
     async fn play(&self);
     /// Pause playback.

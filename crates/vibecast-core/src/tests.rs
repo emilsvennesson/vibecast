@@ -538,6 +538,7 @@ async fn load_failure_sends_load_failed() {
     let idle = next_json(client).await;
     assert_eq!(idle["type"], "MEDIA_STATUS");
     assert_eq!(idle["status"][0]["idleReason"], "ERROR");
+    assert_eq!(idle["requestId"], 0);
 }
 
 #[tokio::test]
