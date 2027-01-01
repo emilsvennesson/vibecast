@@ -647,6 +647,12 @@
         t.language === source.language && !tracks.has(t.trackId));
       bind("TEXT", source, match);
     }
+    load.tracks = tracks;
+    await addSidecars(player, load, supplied);
+  }
+
+  async function addSidecars(player, load, supplied) {
+    const tracks = load.tracks;
     for (const track of supplied) {
       if (track.type !== "TEXT" || !track.trackContentId) continue;
       if (load !== app.activeLoad) return;
@@ -656,7 +662,8 @@
           track.subtype === "CAPTIONS" ? "captions" : "subtitles",
           track.trackContentType || "text/vtt", "", track.name || "",
         );
-        bind("TEXT", source, track);
+        if (load !== app.activeLoad) return;
+        tracks.set(track.trackId, {track,source});
         // For progressive sources Shaka adds an HTML track. Chromium can
         // leave it disabled even after selecting it through the player.
         const native = Array.from(videoEl.querySelectorAll("track"))
@@ -666,7 +673,6 @@
         pushLog("err", "Could not load a subtitle track");
       }
     }
-    load.tracks = tracks;
   }
 
   function reportTracks() {
@@ -1434,6 +1440,13 @@
         if (command.sessionId !== app.activeSessionId || !load) return;
         load.media.activeTrackIds = command.activeTrackIds;
         load.media.textTrackStyle = command.textTrackStyle;
+        if (command.addedTracks?.length) {
+          (load.media.tracks ??= []).push(...command.addedTracks);
+          if (load.ready) {
+            await addSidecars(app.player, load, command.addedTracks);
+            if (load !== app.activeLoad) return;
+          }
+        }
         if (load.ready) applyTracks(load);
         break;
       }

@@ -113,7 +113,7 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/stitched"):
+        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/stitched"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -155,6 +155,9 @@ class Origin(BaseHTTPRequestHandler):
                     "contentType": self.server.mime,
                 }
             ).encode()
+        elif self.path in ("/subtitle-on", "/subtitle-off"):
+            self.server.visibility.append(self.path)
+            body = b"{}"
         elif self.path == "/captions.vtt":
             if self.server.page == "/load" and self.headers.get("X-Caption") != "fixture":
                 self.send_error(403)
@@ -342,6 +345,11 @@ def respond(ws, root):
                     "playerState": state, "currentTime": 0, "duration": 60,
                 }))
         elif action == "tracks":
+            for track in cmd.get("addedTracks", []):
+                assert not track["trackContentId"].startswith(root)
+                with urlopen(track["trackContentId"], timeout=5) as response:
+                    assert response.read().startswith(b"WEBVTT")
+                media.setdefault("tracks", []).append(track)
             ws.send(
                 json.dumps(
                     {
@@ -700,6 +708,40 @@ def exercise_ads(cast, origin, player, cast_port):
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
     print("PASS receiver-selected breaks, watched replay, seek override and two senders", player or "simulated")
+
+
+def exercise_tracks(cast, origin, cast_port, player):
+    launch(cast, IDS["default"])
+    media_request(cast, "LOAD", autoplay=True, media={
+        "contentId": "tracks", "contentUrl": origin.root + origin.media, "contentType": origin.mime,
+    })
+    wait_for("receiver-added captions", origin.captions.is_set, 20)
+
+    def status(sender):
+        return media_request(sender, "GET_STATUS")["status"][0]
+
+    with connect("127.0.0.1", cast_port) as peer:
+        peer.media_controller.block_until_active(timeout=5)
+        wait_for("manager selection", lambda: status(peer)["customData"].get("scale") == 1.25)
+        current = status(peer)
+        report = current["customData"]
+        caption = report["caption"]
+        assert report["text"] == [caption] and caption in current["activeTrackIds"]
+        assert report["changes"] >= 1
+        assert current["media"]["textTrackStyle"]["fontScale"] == 1.25
+        track = next(t for t in current["media"]["tracks"] if t["trackId"] == caption)
+        assert track["trackContentId"] == origin.root + "/captions.vtt"
+        if origin.dash:
+            wait_for("receiver selected alternate audio", lambda: len(origin.audio_reads) == 2)
+            assert report["initialAudio"] != report["audio"] and report["audio"] in current["activeTrackIds"]
+        if player:
+            wait_for("player showing subtitles", origin.subtitle_visible)
+        media_request(peer, "EDIT_TRACKS_INFO", enableTextTracks=False)
+        if player:
+            wait_for("player hiding subtitles", lambda: not origin.subtitle_visible())
+        wait_for("text manager follows sender", lambda: status(cast)["customData"]["text"] == [])
+        media_request(cast, "STOP")
+    print("PASS receiver track managers, dynamic captions and sender edits", player or "simulated")
 
 
 def exercise_controls(cast, origin, player):
@@ -1432,6 +1474,8 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
+    if name == "tracks":
+        return exercise_tracks(cast, origin, cast_port, player)
     if name == "vast":
         return exercise_vast(cast, origin, player, cast_port, dynamic)
     if name == "stitched":
@@ -1575,7 +1619,7 @@ def relay_bridge(stack, bridge):
     return server.socket.getsockname()[1]
 
 
-def kodi_player(stack, bundle, bridge):
+def kodi_player(stack, bundle, bridge, origin):
     """Use a private macOS portable tree with the repository add-on."""
     home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
     app = Path(bundle).resolve() / "Contents"
@@ -1592,6 +1636,9 @@ def kodi_player(stack, bundle, bridge):
         addons / "service.vibecast",
         ignore=shutil.ignore_patterns("__pycache__", "tests"),
     )
+    if origin and origin.page == "/tracks":
+        import track_probe
+        track_probe.kodi(addons, origin)
     manifest = resources / "system/addon-manifest.xml"
     entries = "".join(f"<addon>{name}</addon>" for name in [*extra, "service.vibecast"])
     manifest.write_text(
@@ -1632,8 +1679,10 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
         )
-        if name in ("load","cloud","ads","vast","stitched"):
+        if name in ("load","cloud","ads","vast","tracks","stitched"):
             origin.page = "/" + name
+        origin.visibility = []
+        origin.subtitle_visible = lambda: origin.visibility[-1:] == ["/subtitle-on"]
         origin.beacons = []
         origin.meter = {}
         origin.gaps = {} if name in ("gap", "gapless") else None
@@ -1653,7 +1702,7 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if cors or (kodi and name == "controls"):
+        if cors or (kodi and name in ("controls","tracks")):
             origin.direct, origin.relay = threading.Event(), threading.Event()
             origin.video, origin.audio = threading.Event(), threading.Event()
             origin.audio_reads = set()
@@ -1666,7 +1715,7 @@ def run(
                     "-metadata:s:a:1",
                     "language=swe",
                 ]
-                if name == "controls"
+                if name in ("controls","tracks")
                 else []
             )
             origin.dash = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -1758,7 +1807,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
     elif kodi:
         if force_relay:
             bridge = relay_bridge(stack, bridge)
-        kodi_player(stack, kodi, bridge)
+        kodi_player(stack, kodi, bridge, origin)
     elif chrome:
         page = f"http://127.0.0.1:{bridge}/"
         if origin and origin.gaps is not None:
@@ -1767,6 +1816,11 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
             origin.meter = gap.pages(bridge, origin.seconds)
             page = origin.root + "/meter"
         profile = stack.enter_context(tempfile.TemporaryDirectory())
+        options = []
+        if origin and origin.page == "/tracks":
+            import track_probe
+            options = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"]
+            origin.subtitle_visible = lambda: track_probe.chrome(profile, page)
         stack.enter_context(
             process(
                 chrome,
@@ -1774,6 +1828,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                 "--mute-audio",
                 "--autoplay-policy=no-user-gesture-required",
                 f"--user-data-dir={profile}",
+                *options,
                 page,
             )
         )

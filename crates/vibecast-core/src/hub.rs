@@ -102,6 +102,10 @@ impl PlaybackController for HubPlaybackController {
         self.send(AppPlaybackCommand::Seek(position, None)).await;
     }
 
+    async fn update_tracks(&self, update: vibecast_sdk::TrackUpdate) {
+        self.send(AppPlaybackCommand::Tracks(update)).await;
+    }
+
     async fn set_play_watched_break(&self, enabled: bool) {
         self.send(AppPlaybackCommand::PlayWatchedBreak(enabled))
             .await;
@@ -201,6 +205,7 @@ enum AppPlaybackCommand {
     Queue(i64, QueueOperation),
     Play,
     Pause,
+    Tracks(vibecast_sdk::TrackUpdate),
     PlayWatchedBreak(bool),
     Seek(f64, Option<Vec<String>>),
     Stop,
@@ -371,9 +376,22 @@ async fn run_app_session(
     }
 }
 
+struct CaptionRelay {
+    base: String,
+    proxy: Arc<SessionProxy>,
+}
+
+impl CaptionRelay {
+    fn register(&self, raw: &str) -> Option<String> {
+        let path = self.proxy.relay.register_public(raw)?;
+        Some(format!("{}/{path}", self.base))
+    }
+}
+
 // Keep the next manifest and its segments alive across handoff without
 // touching the active load's routes. Aborting a resolver also drops its routes.
 struct PlayerPreload {
+    captions: Option<CaptionRelay>,
     session_id: String,
     id: u64,
     route: String,
@@ -411,6 +429,7 @@ struct Session {
     resolving: Option<tokio::task::JoinHandle<()>>,
     preload_id: u64,
     preload: Option<Preload>,
+    captions: Option<CaptionRelay>,
     active_route: Option<Box<PlayerPreload>>,
     play_watched_break: bool,
     stitched: Option<stitched::Stitched>,
@@ -780,6 +799,7 @@ impl Handler for DeviceHub {
             resolving: None,
             preload_id: 0,
             preload: None,
+            captions: None,
             active_route: None,
             play_watched_break: false,
             stitched: None,
@@ -957,6 +977,7 @@ impl DeviceHub {
                     }
                 } else {
                     PlayerCommand::Tracks {
+                        added_tracks: vec![],
                         session_id: id.into(),
                         active_track_ids: coordinator.active_track_ids.clone(),
                         text_track_style: coordinator
@@ -1340,6 +1361,48 @@ impl DeviceHub {
                     let _ = session.channel.broadcast(ns::MEDIA, &status).await;
                 }
             }
+            AppPlaybackCommand::Tracks(update) => {
+                let c = &mut session.coordinator;
+                if c.media_session_id != update.media_session_id || !session.playing {
+                    return;
+                }
+                let mut added_tracks = update.tracks.clone();
+                for track in &mut added_tracks {
+                    let Some(url) = track
+                        .track_content_id
+                        .as_deref()
+                        .and_then(|raw| session.captions.as_ref()?.register(raw))
+                    else {
+                        return;
+                    };
+                    track.track_content_id = Some(url);
+                }
+                if !c.update_tracks(
+                    update.item_id,
+                    &update.tracks,
+                    update.active_track_ids,
+                    update.text_track_style,
+                ) {
+                    return;
+                }
+                let text_track_style = c
+                    .current_media
+                    .as_ref()
+                    .and_then(|m| m.text_track_style.clone());
+                if let Some(stitched) = &mut session.stitched {
+                    stitched.main.tracks.extend_from_slice(&added_tracks);
+                    stitched.main.text_track_style.clone_from(&text_track_style);
+                }
+                let command = PlayerCommand::Tracks {
+                    session_id: session_id.clone(),
+                    added_tracks,
+                    active_track_ids: c.active_track_ids.clone(),
+                    text_track_style,
+                };
+                let response = c.status_response(0);
+                self.player.send(command).await;
+                self.broadcast(&session_id, ns::MEDIA, &response).await;
+            }
             AppPlaybackCommand::PlayWatchedBreak(enabled) => session.play_watched_break = enabled,
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
@@ -1379,14 +1442,16 @@ impl DeviceHub {
             .as_ref()
             .and_then(|p| std::num::NonZeroU64::new(p.id));
         self.unregister_proxies(session_id);
-        let (media, mut payload) =
+        let (media, mut payload, captions) =
             if let Some(payload) = prepared.as_mut().and_then(|p| p.payload.take()) {
+                let captions = prepared.as_mut().and_then(|p| p.captions.take());
                 self.sessions.get_mut(session_id).unwrap().active_route = prepared;
-                (media, payload)
+                (media, payload, captions)
             } else {
                 self.attach_proxies(session_id, session_id, load_id, media)
             };
         payload.gapless = gapless;
+        self.sessions.get_mut(session_id).unwrap().captions = captions;
         payload.preload_id = preload_id;
         payload.load_id = Some(load_id);
 
@@ -1491,7 +1556,8 @@ impl DeviceHub {
         }
         let route = format!("{session_id}-preload-{id}");
         let generation = self.sessions[session_id].coordinator.generation + 1;
-        let (_, mut payload) = self.attach_proxies(session_id, &route, generation, media.clone());
+        let (_, mut payload, captions) =
+            self.attach_proxies(session_id, &route, generation, media.clone());
         if let Some(ads) = &media.ads {
             payload.start_time = cast_media::stream_time(ads, media.start_time);
         } else if let Some(next) = coordinator.preload_request() {
@@ -1511,6 +1577,7 @@ impl DeviceHub {
             media: Some(Box::new(payload.clone())),
         });
         Some(Box::new(PlayerPreload {
+            captions,
             session_id: session_id.into(),
             id,
             route,
@@ -1526,15 +1593,19 @@ impl DeviceHub {
         route: &str,
         media_session_id: i64,
         mut media: PlaybackMedia,
-    ) -> (PlaybackMedia, vibecast_player_api::PlaybackMediaPayload) {
+    ) -> (
+        PlaybackMedia,
+        vibecast_player_api::PlaybackMediaPayload,
+        Option<CaptionRelay>,
+    ) {
         let (manifest_routes, license_routes) = collect_routes(&media);
         let has_manifest = !manifest_routes.is_empty();
         let has_license = !license_routes.is_empty();
         if !has_manifest && !has_license {
-            return (media.clone(), to_payload(&media));
+            return (media.clone(), to_payload(&media), None);
         }
         let Some(session) = self.sessions.get(session_id) else {
-            return (media.clone(), to_payload(&media));
+            return (media.clone(), to_payload(&media), None);
         };
         let mut proxy = SessionProxy::new(
             session.app.clone(),
@@ -1554,15 +1625,20 @@ impl DeviceHub {
             media_session_id,
         );
         let mut payload = to_payload(&media);
-        if let Some(base) = manifest_base {
+        let captions = manifest_base.map(|base| CaptionRelay {
+            base,
+            proxy: proxy.clone(),
+        });
+        if let Some(relay) = &captions {
+            let base = &relay.base;
             // Sidecar captions are a separate origin and must never inherit the
             // stream's authentication headers.
             for track in &mut payload.tracks {
                 if track.kind == cast_messages::TrackType::Text {
-                    track.track_content_id = track.track_content_id.as_deref().and_then(|raw| {
-                        let path = proxy.relay.register_public(raw)?;
-                        Some(format!("{base}/{path}"))
-                    });
+                    track.track_content_id = track
+                        .track_content_id
+                        .as_deref()
+                        .and_then(|raw| relay.register(raw));
                 }
             }
             for (index, stream) in payload.streams.iter_mut().enumerate() {
@@ -1589,7 +1665,7 @@ impl DeviceHub {
                 }
             }
         }
-        (media, payload)
+        (media, payload, captions)
     }
 
     async fn fail_load(
@@ -1942,6 +2018,7 @@ impl DeviceHub {
 
     fn unregister_proxies(&mut self, session_id: &str) {
         if let Some(session) = self.sessions.get_mut(session_id) {
+            session.captions = None;
             session.active_route = None;
             session.stitched = None;
         }

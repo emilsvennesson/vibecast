@@ -407,12 +407,23 @@ Still required by the [ad guide](https://developers.google.com/cast/docs/web_rec
 
 ### Tracks and live media
 
-- [Tracks](https://developers.google.com/cast/docs/web_receiver/tracks)
-  have [native edit support](../cast/cast-media/src/controls.rs). All 7 audio
-  manager and 11 text manager methods are missing. Complete language and role
-  selection, in-band and sidecar IDs, forced captions, activation, styles,
-  preferred settings and changes across periods. Verify actual selected
-  audio and rendered captions, including WebVTT and TTML, on each player.
+[Track selection](https://developers.google.com/cast/docs/web_receiver/tracks)
+uses the shared [media controls](../cast/cast-media/src/controls.rs).
+`EDIT_AUDIO_TRACKS` selects audio by language or ID and preserves captions.
+Downloaded receivers have the seven audio and eleven text manager methods.
+They can inspect available tracks, select a single track of each kind, apply
+styles and add HTTP(S) caption files through the active media relay. Updates
+target one media session and queue item. Invalid selections reject the batch.
+
+The `test tracks` receiver adds a WebVTT track after load. The Chrome probe
+checks that the expected cue is active and showing. The Kodi probe checks
+the current subtitle and enabled flag through the player's JSON-RPC API.
+Both observe a second sender hiding captions. The DASH tests also check that
+the origin serves both audio streams. These checks do not compare rendered
+pixels or verify style fidelity. Further work includes role and regional
+language matching, forced captions, persisted preferences, TTML, Kodi style
+support and changes across periods.
+
 - [Live playback](https://developers.google.com/cast/docs/web_receiver/live)
   has a seekable-range path. Add absolute, media and raw time conversions,
   program metadata, moving DVR windows, live edge, non-seekable command masks

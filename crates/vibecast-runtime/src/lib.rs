@@ -384,6 +384,11 @@ async fn apply(
             Some("play") => player.play().await,
             Some("pause") => player.pause().await,
             Some("stop") => player.stop().await,
+            Some("tracks") => {
+                if let Ok(update) = serde_json::from_value(data.clone()) {
+                    player.update_tracks(update).await;
+                }
+            }
             Some("playWatchedBreak") => {
                 if let Some(enabled) = data.as_bool() {
                     player.set_play_watched_break(enabled).await;
@@ -746,6 +751,54 @@ mod tests {
         assert_eq!(result.streams[0].source.as_url(), Some(url));
         assert_eq!(result.start_time, 12.5);
         assert!(!result.autoplay);
+    }
+
+    #[tokio::test]
+    async fn receiver_track_managers_filter_by_kind_and_reject_invalid_edits() {
+        let (_server, resolver) = fixture(
+            r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance();
+          const p=c.getPlayerManager(), a=p.getAudioTracksManager(), t=p.getTextTracksManager();
+          p.setMessageInterceptor("MEDIA_STATUS", entry=>{
+            let errors=0;
+            for (const invalid of [()=>new f.AudioTracksManager(),()=>new f.TextTracksManager(),
+                ()=>a.setActiveById(3),()=>t.setActiveByIds([3,4]),()=>t.getTrackById(2),
+                ()=>t.setActiveByLanguage("es"),()=>t.addTracks([a.getActiveTrack()])]) {
+              try { invalid(); } catch { errors++; }
+            }
+            a.setActiveByLanguage("EN");
+            t.setActiveByIds([4]);
+            entry.customData = [errors, a.getActiveId(), t.getActiveTracks()[0].isInband,
+              a.getTracksByLanguage("en").length, t.getTracks().length];
+            return entry;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        app.session
+            .resolve_media(&ctx, &load("https://example.test/item"))
+            .await
+            .unwrap();
+        let status = json!({"type":"MEDIA_STATUS","status":[{
+            "mediaSessionId":1,"currentItemId":1,"playerState":"PLAYING","activeTrackIds":[2,3],
+            "media":{"tracks":[{"type":"AUDIO","trackId":1,"language":"en"},
+                {"type":"AUDIO","trackId":2,"language":"en","roles":["commentary"]},
+                {"type":"TEXT","trackId":3,"language":"sv"},
+                {"type":"TEXT","trackId":4,"language":"en"}]}
+        }]});
+        let result = app
+            .session
+            .intercept_media(&ctx, None, status)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["status"][0]["customData"], json!([7, 1, true, 2, 2]));
     }
 
     #[tokio::test]

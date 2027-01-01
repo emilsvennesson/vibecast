@@ -94,6 +94,49 @@ impl MediaSession {
         Some(())
     }
 
+    /// Atomically apply a receiver edit to the current queue item.
+    pub fn update_tracks(
+        &mut self,
+        item_id: i64,
+        added: &[Track],
+        ids: Option<Vec<i64>>,
+        style: Option<serde_json::Value>,
+    ) -> bool {
+        if self.loading
+            || self.client_break.is_some()
+            || !self.track_control
+            || self.queue.current.max(1) != item_id
+            || style.as_ref().is_some_and(|s| !s.is_object())
+            || added
+                .iter()
+                .any(|t| t.kind != TrackType::Text || t.track_content_id.is_none())
+        {
+            return false;
+        }
+        let Some(media) = self.current_media.as_mut() else {
+            return false;
+        };
+        let count = media.tracks.len();
+        media.tracks.extend_from_slice(added);
+        if !valid_tracks(
+            &media.tracks,
+            ids.as_deref().unwrap_or(&self.active_track_ids),
+        ) {
+            media.tracks.truncate(count);
+            return false;
+        }
+        let mut changed = !added.is_empty();
+        if let Some(ids) = ids {
+            changed |= self.active_track_ids != ids;
+            self.active_track_ids = ids;
+        }
+        if style.is_some() {
+            changed |= media.text_track_style != style;
+            media.text_track_style = style;
+        }
+        changed
+    }
+
     /// Update the selectable in-band track list after the player reads the manifest.
     pub fn report_tracks(&mut self, mut tracks: Vec<Track>, active: Vec<i64>) -> bool {
         if !self.track_control || !valid_tracks(&tracks, &active) {
@@ -129,6 +172,24 @@ mod tests {
     use super::*;
     use crate::{media_command, PlayerState, Volume};
     use serde_json::json;
+
+    #[test]
+    fn receiver_track_edits_reject_stale_items_and_roll_back_invalid_selections() {
+        let mut session = MediaSession::new(Volume::default());
+        session.track_control = true;
+        session.current_media = Some(serde_json::from_value(json!({"contentId":"one"})).unwrap());
+        let added: Vec<Track> = serde_json::from_value(json!([{"trackId":3,"type":"TEXT",
+            "trackContentId":"https://example.test/test.vtt"}]))
+        .unwrap();
+        assert!(!session.update_tracks(2, &added, Some(vec![3]), None));
+        assert!(!session.update_tracks(1, &added, Some(vec![4]), Some(json!({"fontScale":2}))));
+        let media = session.current_media.as_ref().unwrap();
+        assert!(media.tracks.is_empty() && media.text_track_style.is_none());
+        assert!(session.update_tracks(1, &added, Some(vec![3]), None));
+        assert!(!session.update_tracks(1, &added, Some(vec![]), None));
+        assert_eq!(session.active_track_ids, [3]);
+        assert_eq!(session.current_media.unwrap().tracks, added);
+    }
 
     #[test]
     fn audio_edit_preserves_captions_and_language_overrides_id() {

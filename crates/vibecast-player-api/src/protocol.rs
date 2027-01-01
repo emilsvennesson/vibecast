@@ -186,6 +186,8 @@ pub enum PlayerCommand {
     /// Select audio and subtitle tracks on the active item.
     Tracks {
         session_id: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        added_tracks: Vec<Track>,
         active_track_ids: Vec<i64>,
         text_track_style: Option<Value>,
     },

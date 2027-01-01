@@ -642,6 +642,8 @@ class VibecastService:
                     return
                 key = "activeTrackIds" if command_type == "tracks" else "playbackRate"
                 media[key] = payload[key]
+                if command_type == "tracks" and payload.get("addedTracks"):
+                    media.setdefault("tracks", []).extend(payload["addedTracks"])
                 if not self._av_started:
                     return
             self._apply_controls(media, command_type)

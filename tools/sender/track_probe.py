@@ -1,0 +1,54 @@
+"""Playback observations independent of receiver MEDIA_STATUS."""
+
+
+import json
+from pathlib import Path
+from urllib.request import urlopen
+
+from websockets.sync.client import connect
+
+
+def chrome(profile, page):
+    # Only inspect the fixture's own headless instance and its bridge page.
+    port = int((Path(profile) / "DevToolsActivePort").read_text().splitlines()[0])
+    with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
+        target = next(t for t in json.load(response) if t["url"] == page and t["type"] == "page")
+    expression = """Array.from(document.querySelector("video").textTracks).some(t =>
+      t.mode === "showing" && Array.from(t.activeCues || []).some(c => c.text === "Sender caption"))"""
+    with connect(target["webSocketDebuggerUrl"], proxy=None) as ws:
+        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate",
+                            "params": {"expression": expression, "returnByValue": True}}))
+        while True:
+            result = json.loads(ws.recv(timeout=2))
+            if result.get("id") == 1:
+                return result["result"]["result"]["value"]
+
+
+def kodi(addons, origin):
+    # Poll the actual video player from the disposable portable copy.
+    service = addons / "service.vibecast/service.py"
+    observer = '''
+class ObservedService(VibecastService):
+    seen = False
+
+    def _tick(self):
+        super()._tick()
+        if not self._player.isPlayingVideo():
+            return
+        props = self._execute_json_rpc("Player.GetProperties", {
+            "playerid": 1, "properties": ["subtitleenabled", "currentsubtitle"],
+        })
+        if "subtitleenabled" not in props:
+            return
+        showing = bool(props["subtitleenabled"] and props.get("currentsubtitle"))
+        if showing == self.seen:
+            return
+        self.seen = showing
+        from urllib.request import urlopen
+        urlopen(ORIGIN + ("/subtitle-on" if showing else "/subtitle-off"), timeout=2).close()
+
+if __name__ == "__main__":
+    ObservedService().run()
+'''
+    service.write_text(service.read_text().split('if __name__ == "__main__":')[0]
+                       + observer.replace("ORIGIN", repr(origin.root)))

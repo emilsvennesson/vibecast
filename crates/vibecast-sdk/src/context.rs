@@ -63,6 +63,17 @@ pub enum QueueOperation {
     },
 }
 
+/// Receiver track edits scoped to one active queue item.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackUpdate {
+    pub media_session_id: i64,
+    pub item_id: i64,
+    pub tracks: Vec<crate::Track>,
+    pub active_track_ids: Option<Vec<i64>>,
+    pub text_track_style: Option<Value>,
+}
+
 /// Per-message selection for a receiver-initiated MEDIA_STATUS.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +104,8 @@ pub trait PlaybackController: Send + Sync {
     async fn edit_queue(&self, _session_id: i64, _operation: QueueOperation) {}
     /// Deliver the current status to the selected sender or all connected senders.
     async fn send_status(&self, _delivery: StatusDelivery) {}
+    /// Add sidecar tracks and apply a selection without reloading playback.
+    async fn update_tracks(&self, _update: TrackUpdate) {}
     /// Resume playback.
     async fn play(&self);
     /// Pause playback.

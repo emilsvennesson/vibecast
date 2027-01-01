@@ -86,7 +86,7 @@ pub(super) struct Stitched {
     retry: Option<(std::time::Instant, PlaybackMedia)>,
     selected: Vec<usize>,
     omitted: Vec<String>,
-    main: PlaybackMediaPayload,
+    pub(super) main: PlaybackMediaPayload,
     clips: VecDeque<Clip>,
     post: bool,
     elapsed: f64,

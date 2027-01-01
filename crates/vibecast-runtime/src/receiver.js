@@ -107,6 +107,7 @@
         if (idleReason === "FINISHED") await element("ENDED");
         await emit(new events.MediaFinishedEvent(time,reason[idleReason] ?? "STOPPED"));
         loading = false;
+        tracks.reset();
         media = publicId = null;
       }
     }
@@ -199,7 +200,7 @@
       await emit(new events.LoadEvent("PLAYER_PRELOADING",data.media));
       prepared = {id:preload.id, publicId:preload.contentId, media:data.media, config, network:nextNetworkId};
     } else {
-      ads.reset();
+      ads.reset(); tracks.reset();
       media = data.media;
       loading = true;
       await emit(new events.LoadEvent("PLAYER_LOADING",media));
@@ -281,6 +282,7 @@
       for (const entry of data.status) {
         const id = entry.mediaSessionId;
         await queue.status(entry);
+        await tracks.status(entry,loading);
         await ads.status(entry,requestId);
         available = entry.supportedMediaCommands;
         entry.supportedMediaCommands = currentCommands();
@@ -308,6 +310,8 @@
     ads.request(message);
     return queue.request(message);
   }
+  const tracks = globalThis.__tracks(() => media, enqueue, emit, events);
+  delete globalThis.__tracks;
   const ads = globalThis.__breaks(() => media, (...args) => player.setMediaInformation(...args), emit, events, enqueue);
   const player = {
     broadcastStatus(includeMedia = false, requestId = 0, customData = null, includeQueueItems = false) {
@@ -347,6 +351,8 @@
         data:{...info, contentId:publicId, contentUrl:undefined}});
     },
     getQueueManager: () => queue.manager,
+    getAudioTracksManager: () => tracks.audio,
+    getTextTracksManager: () => tracks.text,
     getBreakManager: () => ads.manager,
     getBreaks: () => ads.manager.getBreaks(),
     getBreakClipCurrentTimeSec: () => ads.manager.getBreakClipCurrentTimeSec(),
@@ -653,6 +659,7 @@
       CastReceiverContext: singleton(context),
       ContentProtection: {WIDEVINE: "com.widevine.alpha", PLAYREADY: "com.microsoft.playready",
                           CLEARKEY: "org.w3.clearkey"},
+      AudioTracksManager:tracks.AudioTracksManager, TextTracksManager:tracks.TextTracksManager,
       NetworkRequestInfo, NetworkResponseInfo,
       CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: queue.QueueBase, QueueManager: queue.QueueManager,
       LoggerLevel: names, events, breaks:{CreativeInformation:ads.CreativeInformation,BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData,
@@ -671,6 +678,8 @@
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
       messages: {
+        Track:tracks.Track, TextTrackStyle:tracks.TextTrackStyle,
+        TrackType:values("AUDIO TEXT VIDEO"), TextTrackType:values("SUBTITLES CAPTIONS DESCRIPTIONS CHAPTERS METADATA"),
         ...ads.messages, QueueData:queue.QueueData, QueueItem:queue.QueueItem, RepeatMode:values("REPEAT_OFF REPEAT_ALL REPEAT_SINGLE REPEAT_ALL_AND_SHUFFLE"),
         QueueType: names, ContainerMetadata: Empty,
         GetStatusOptions: Object.freeze({NO_METADATA:1, NO_QUEUE_ITEMS:2}),
@@ -705,6 +714,7 @@
     binaryOutput = undefined;
     const event = JSON.parse(input);
     actions = [];
+    tracks.begin();
     result = undefined;
     if (event.type === "timer") {
       await __tick();
@@ -724,7 +734,7 @@
         const next = prepared;
         prepared = undefined;
         if (event.activate) {
-          ads.reset();
+          ads.reset(); tracks.reset();
           media = next.media;
           publicId = next.publicId;
           config = next.config;
