@@ -45,6 +45,58 @@ pub struct Channel {
     outbox: Option<(&'static str, Outbox)>,
 }
 
+// Include the real sender IDs and protobuf fields in the budget. A status may
+// grow again in an app interceptor, so check both sides of the outbox.
+fn outbound(
+    source: &str,
+    dest: &str,
+    namespace: &str,
+    data: &mut Value,
+) -> Result<CastMessage, SessionError> {
+    let build = |value: &Value| -> Result<CastMessage, SessionError> {
+        Ok(cast_transport::message::build_string(
+            source,
+            dest,
+            namespace,
+            serde_json::to_string(value)?,
+        ))
+    };
+    let mut message = build(data)?;
+    if namespace != ns::MEDIA || cast_proto::checked_size(&message).is_ok() {
+        return Ok(message);
+    }
+    if data["type"] == "MEDIA_STATUS" {
+        // Keep playback controls usable. Queue IDs and items are independently pageable.
+        for keys in [
+            &["items"][..],
+            &["customData", "queueData"],
+            &["media", "extendedStatus"],
+        ] {
+            let Some(statuses) = data.get_mut("status").and_then(Value::as_array_mut) else {
+                break;
+            };
+            for status in statuses.iter_mut().filter_map(Value::as_object_mut) {
+                for key in keys {
+                    status.remove(*key);
+                }
+            }
+            message = build(data)?;
+            if cast_proto::checked_size(&message).is_ok() {
+                return Ok(message);
+            }
+        }
+    }
+    // Never return a silently truncated page. Requesters can retry fewer IDs.
+    if dest != "*" && data["type"] == "QUEUE_ITEMS" {
+        *data = serde_json::to_value(MediaInvalidRequestResponse::new(
+            extract_request_id(data),
+            "INVALID_PARAMS",
+        ))?;
+        message = build(data)?;
+    }
+    Ok(message)
+}
+
 impl Channel {
     /// Route one namespace through an ordered session outbox. Retain the
     /// original channel for delivery after the application transforms a message.
@@ -75,14 +127,14 @@ impl Channel {
         namespace: &str,
         data: &T,
     ) -> Result<(), SessionError> {
+        let mut data = serde_json::to_value(data)?;
+        let message = outbound(&self.id, &to.id, namespace, &mut data)?;
         if let Some(send) = self.outbox(namespace) {
-            return send(Some(to.clone()), serde_json::to_value(data)?);
+            return send(Some(to.clone()), data);
         }
         let peers = self.peers()?;
         let handle = peers.get(to).ok_or(SessionError::Closed)?;
-        handle
-            .send_json(&self.id, &to.id, namespace, &serde_json::to_value(data)?)
-            .await?;
+        handle.send(message).await?;
         Ok(())
     }
     pub async fn broadcast<T: Serialize>(
@@ -90,14 +142,15 @@ impl Channel {
         namespace: &str,
         data: &T,
     ) -> Result<(), SessionError> {
-        let data = serde_json::to_value(data)?;
+        let mut data = serde_json::to_value(data)?;
+        let message = outbound(&self.id, "*", namespace, &mut data)?;
         if let Some(send) = self.outbox(namespace) {
             return send(None, data);
         }
         let mut sent = HashSet::new();
         for handle in self.peers()?.into_values() {
             if sent.insert(handle.id()) {
-                handle.send_json(&self.id, "*", namespace, &data).await?;
+                handle.send(message.clone()).await?;
             }
         }
         Ok(())
@@ -603,4 +656,28 @@ impl<H: Handler> Router<H> {
 fn parse_payload(message: &CastMessage) -> Option<serde_json::Value> {
     let text = message.payload_utf8.as_deref()?;
     serde_json::from_str(text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn protobuf_envelope_controls_status_paging() {
+        let mut data = json!({"type":"MEDIA_STATUS","requestId":7,
+            "status":[{"mediaSessionId":1,"playerState":"PLAYING",
+                       "media":{"contentId":"item"},"items":[{"itemId":1,"customData":"x".repeat(65000)}]}]});
+        let full = outbound("app", "sender", ns::MEDIA, &mut data).unwrap();
+        assert!(cast_proto::encode_frame(&full).is_ok());
+        assert_eq!(data["status"][0]["items"][0]["itemId"], 1);
+        let reduced = outbound("app", &"s".repeat(600), ns::MEDIA, &mut data).unwrap();
+        let frame = cast_proto::encode_frame(&reduced).unwrap();
+        let decoded = cast_proto::decode_frame(&frame).unwrap();
+        let status = parse_payload(&decoded).unwrap();
+        assert_eq!(status["requestId"], 7);
+        assert!(status["status"][0].get("items").is_none());
+        assert_eq!(status["status"][0]["media"]["contentId"], "item");
+        assert_eq!(status["status"][0]["playerState"], "PLAYING");
+    }
 }

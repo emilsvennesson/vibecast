@@ -111,11 +111,17 @@ impl Encoder<&CastMessage> for CastCodec {
     }
 }
 
-fn put_frame(msg: &CastMessage, dst: &mut BytesMut) -> Result<(), FramingError> {
+/// Check the exact protobuf size before handing a frame to an asynchronous writer.
+pub fn checked_size(msg: &CastMessage) -> Result<usize, FramingError> {
     let size = msg.encoded_len();
     if size > MAX_MESSAGE_SIZE {
         return Err(FramingError::TooLarge { size });
     }
+    Ok(size)
+}
+
+fn put_frame(msg: &CastMessage, dst: &mut BytesMut) -> Result<(), FramingError> {
+    let size = checked_size(msg)?;
     dst.reserve(PREFIX_LEN + size);
     dst.put_u32(size as u32);
     // Infallible: we reserved exactly enough capacity above.

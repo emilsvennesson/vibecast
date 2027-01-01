@@ -173,6 +173,34 @@ async fn dropping_client_emits_disconnected() {
     }
 }
 
+#[tokio::test]
+async fn oversized_output_does_not_close_the_writer() {
+    let (mut client, _events, handle) = connect(dummy_auth()).await;
+    let oversized = message::build_string(
+        "receiver",
+        "sender",
+        ns::MEDIA,
+        "x".repeat(cast_proto::MAX_MESSAGE_SIZE),
+    );
+    assert!(matches!(
+        handle.send(oversized).await,
+        Err(crate::CastError::Framing(
+            cast_proto::FramingError::TooLarge { .. }
+        ))
+    ));
+    handle
+        .send_json(
+            "receiver",
+            "sender",
+            ns::MEDIA,
+            &serde_json::json!({"ok":true}),
+        )
+        .await
+        .unwrap();
+    let reply = client.next().await.unwrap().unwrap();
+    assert_eq!(reply.payload_utf8.as_deref(), Some(r#"{"ok":true}"#));
+}
+
 // --- TLS roundtrip --------------------------------------------------------
 
 fn real_auth_material() -> (AuthMaterial, Vec<u8>) {

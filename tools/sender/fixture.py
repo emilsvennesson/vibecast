@@ -591,6 +591,19 @@ def exercise_queue(cast, origin, player, cast_port):
     media_request(cast, "QUEUE_REMOVE", "INVALID_REQUEST", itemIds=[first, 999])
     media_request(cast, "STOP", "INVALID_REQUEST", mediaSessionId=session + 1)
     assert ids() == [fourth, first, second]
+    # Two individually valid metadata entries exceed a single Cast frame together.
+    large = ["A" * 34000, "B" * 34000]
+    for title in large:
+        media_request(cast, "QUEUE_INSERT", items=[item(title)])
+    oversized = ids()[-2:]
+    snapshot = media_request(cast, "GET_STATUS")["status"][0]
+    assert snapshot["currentItemId"] == second and "items" not in snapshot
+    media_request(cast, "QUEUE_GET_ITEMS", "INVALID_REQUEST", itemIds=oversized)
+    for item_id, title in zip(oversized, large):
+        page = media_request(cast, "QUEUE_GET_ITEMS", "QUEUE_ITEMS", itemIds=[item_id])
+        assert page["items"][0]["media"]["metadata"]["title"] == title
+    media_request(cast, "QUEUE_REMOVE", itemIds=oversized)
+    assert ids() == [fourth, first, second]
     media_request(
         cast,
         "LOAD",

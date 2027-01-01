@@ -54,6 +54,7 @@ impl ConnectionHandle {
 
     /// Send a pre-built message to this sender.
     pub async fn send(&self, message: CastMessage) -> Result<(), CastError> {
+        cast_proto::checked_size(&message)?;
         self.tx.send(message).await.map_err(|_| CastError::Closed)
     }
 
