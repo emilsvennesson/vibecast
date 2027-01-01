@@ -2,7 +2,7 @@
 const f = cast.framework, context = f.CastReceiverContext.getInstance();
 const player = context.getPlayerManager();
 const manager = player.getQueueManager();
-let current = 0, loads = 0;
+let current = 0, loads = 0, changes = [];
 async function page(ids) {
   await new Promise(resolve => setTimeout(resolve, 20));
   return ids.map(id => {
@@ -31,14 +31,31 @@ class Collection extends f.QueueBase {
   }
   async prevItems(id) { return id === 30 ? page([10,20]) : null; }
   onCurrentItemIdChanged(id) { current = id; }
+  onItemsInserted(items,before) { changes.push(["insert",items.map(i=>i.itemId),before]); }
+  onItemsRemoved(ids) { changes.push(["remove",ids]); }
+  onItemsReordered(items,before) { changes.push(["reorder",items.map(i=>i.itemId),before]); }
 }
 player.setMessageInterceptor("LOAD", request => {
   loads++;
   request.media.contentUrl = location.origin + "/audio.wav";
   return request;
 });
+player.setMessageInterceptor("GET_STATUS", async request => {
+  switch (request.customData?.edit) {
+    case "insert":
+      manager.setQueueStatusLimit(false);
+      manager.insertItems(await page([40]),50);
+      break;
+    case "update":
+      manager.updateItems([{itemId:40, autoplay:false}]);
+      manager.setContainerMetadata({title:"Edited"});
+      break;
+    case "remove": manager.removeItems([40]); break;
+  }
+  return request;
+});
 player.setMessageInterceptor("MEDIA_STATUS", status => {
-  status.customData = {current,loads,index:manager.getCurrentItemIndex(),
+  status.customData = {current,loads,changes,index:manager.getCurrentItemIndex(),
     active:manager.getCurrentItem()?.itemId, title:manager.getContainerMetadata()?.title,
     order:manager.getItems().map(item=>item.itemId)};
   return status;

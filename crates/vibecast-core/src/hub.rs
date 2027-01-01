@@ -18,7 +18,7 @@ use vibecast_player_api::{Player, PlayerCommand, PlayerReport, ProxyRegistrar};
 use vibecast_sdk::{
     AppContext, AppSession, LaunchCredentials, MediaResolveError, MessageDisposition,
     NoopSenderChannel, PlaybackController, PlaybackMedia, PlaybackState, PlayerCapabilities,
-    ReceiverContext, SenderChannel, StatusDelivery,
+    QueueOperation, ReceiverContext, SenderChannel, StatusDelivery,
 };
 use vibecast_settings::PlayerSettings;
 
@@ -77,6 +77,10 @@ impl PlaybackController for HubPlaybackController {
     async fn set_media_information(&self, info: MediaInfo, broadcast: bool) {
         self.send(AppPlaybackCommand::Information(Box::new(info), broadcast))
             .await;
+    }
+
+    async fn edit_queue(&self, id: i64, edit: QueueOperation) {
+        self.send(AppPlaybackCommand::Queue(id, edit)).await;
     }
 
     async fn send_status(&self, delivery: StatusDelivery) {
@@ -144,6 +148,7 @@ enum AppPlaybackCommand {
     Metadata(String, MediaMetadata),
     Information(Box<MediaInfo>, bool),
     Status(StatusDelivery),
+    Queue(i64, QueueOperation),
     Play,
     Pause,
     Seek(f64),
@@ -1006,6 +1011,47 @@ impl DeviceHub {
                     let status = coordinator.status_response(0);
                     self.broadcast(&session_id, ns::MEDIA, &status).await;
                 }
+            }
+            AppPlaybackCommand::Queue(id, edit) => {
+                if id != session.coordinator.media_session_id {
+                    return;
+                }
+                use serde_json::json;
+                let mut data = match edit {
+                    QueueOperation::Insert {
+                        items,
+                        insert_before,
+                    } => json!({"type":"QUEUE_INSERT","items":items,"insertBefore":insert_before}),
+                    QueueOperation::Remove { item_ids } => {
+                        json!({"type":"QUEUE_REMOVE","itemIds":item_ids})
+                    }
+                    QueueOperation::Update { items } => {
+                        json!({"type":"QUEUE_UPDATE","items":items})
+                    }
+                    QueueOperation::Metadata { container_metadata } => {
+                        session
+                            .coordinator
+                            .set_container_metadata(container_metadata);
+                        let status = session.coordinator.status_response(0);
+                        self.broadcast(&session_id, ns::MEDIA, &status).await;
+                        return;
+                    }
+                    QueueOperation::Limit { enabled } => {
+                        session.coordinator.limit_queue_status = enabled;
+                        return;
+                    }
+                };
+                data["mediaSessionId"] = json!(id);
+                data["requestId"] = json!(0);
+                self.handle_media(
+                    &session_id,
+                    Sender {
+                        connection: 0,
+                        id: String::new(),
+                    },
+                    data,
+                )
+                .await;
             }
             AppPlaybackCommand::Status(delivery) => {
                 let status = session.coordinator.status_message(

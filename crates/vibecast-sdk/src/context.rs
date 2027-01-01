@@ -37,6 +37,32 @@ impl SenderChannel for NoopSenderChannel {
     async fn broadcast_custom(&self, _namespace: &str, _data: Value) {}
 }
 
+/// A receiver-originated queue operation on the current media session.
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    rename_all_fields = "camelCase"
+)]
+pub enum QueueOperation {
+    Insert {
+        items: Vec<Value>,
+        insert_before: Option<i64>,
+    },
+    Update {
+        items: Vec<Value>,
+    },
+    Remove {
+        item_ids: Vec<i64>,
+    },
+    Metadata {
+        container_metadata: Option<Value>,
+    },
+    Limit {
+        enabled: bool,
+    },
+}
+
 /// Per-message selection for a receiver-initiated MEDIA_STATUS.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +89,8 @@ pub trait PlaybackController: Send + Sync {
             self.update_metadata(info.content_id, metadata).await;
         }
     }
+    /// Apply a local queue edit scoped to the current media session.
+    async fn edit_queue(&self, _session_id: i64, _operation: QueueOperation) {}
     /// Deliver the current status to the selected sender or all connected senders.
     async fn send_status(&self, _delivery: StatusDelivery) {}
     /// Resume playback.

@@ -62,6 +62,8 @@ pub struct MediaSession {
     queue: Queue,
     /// Allow a receiver-managed queue to supply stable item IDs.
     pub receiver_queue: bool,
+    /// Keep long playlists pageable unless the app requests a full list.
+    pub limit_queue_status: bool,
     /// Changes on every physical load, including transitions inside one media session.
     pub generation: i64,
     pub loading: bool,
@@ -84,6 +86,7 @@ impl MediaSession {
             volume,
             queue: Queue::default(),
             receiver_queue: false,
+            limit_queue_status: true,
             generation: 0,
             loading: false,
             pending: None,
@@ -316,10 +319,16 @@ impl MediaSession {
         }
         // Large queues are paged by QUEUE_GET_ITEMS. Avoid repeating a full
         // playlist on every clock tick.
-        if self.queue.items.len() > 20 {
+        if self.limit_queue_status && self.queue.items.len() > 20 {
             return self.queue.active().cloned().into_iter().collect();
         }
         self.queue.items.clone()
+    }
+
+    /// Update the public container without touching the current playback source.
+    pub fn set_container_metadata(&mut self, metadata: Option<Value>) {
+        self.queue.explicit = true;
+        self.queue.description.container_metadata = metadata;
     }
 
     fn queue_status(&self) -> Option<Value> {

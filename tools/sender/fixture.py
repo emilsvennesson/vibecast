@@ -794,6 +794,7 @@ def exercise_cloud(cast, cast_port, origin):
         status = media_request(client, "GET_STATUS")["status"][0]
         assert status["queueData"]["id"] == "collection"
         assert status["currentItemId"] == current
+        status["customData"].pop("changes")
         assert status["customData"] == {
             "current": current, "active": current, "index": order.index(current),
             "order": order, "title": "Season", "loads": loads,
@@ -822,6 +823,23 @@ def exercise_cloud(cast, cast_port, origin):
         check(peer, [30,50], 50, 6)
         assert pending.replies["INVALID_REQUEST"]["reason"] == "INVALID_MEDIA_SESSION_ID"
         peer.unregister_handler(pending)
+
+        def edit(action):
+            media_request(peer, "GET_STATUS", customData={"edit": action})
+            return media_request(cast, "GET_STATUS")["status"][0]
+
+        inserted = edit("insert")
+        assert inserted["customData"]["order"] == [30, 40, 50]
+        updated = edit("update")
+        assert updated["items"][1]["autoplay"] is False
+        assert updated["queueData"]["containerMetadata"]["title"] == "Edited"
+        media_request(peer, "QUEUE_REORDER", itemIds=[40], insertBefore=30)
+        removed = edit("remove")
+        assert removed["customData"]["order"] == [30, 50]
+        assert removed["customData"]["changes"][-3:] == [
+            ["insert", [40], 50], ["reorder", [40], 30], ["remove", [40]],
+        ]
+        assert removed["customData"]["loads"] == 6
     cast.media_controller.stop()
     wait_for("stop", lambda: cast.media_controller.status.player_state == "IDLE")
     print("PASS receiver queue, asynchronous pages, stable IDs and two senders")

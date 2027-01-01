@@ -21,13 +21,24 @@ globalThis.__queue = (() => {
     onItemsReordered() {}
   }
   let provider, sessionId, current, container, pending, sequence;
-  let items = [];
+  let items = [], enqueue, limit = true;
+  function edit(type, fields) {
+    if (sessionId != null) enqueue({type:"queue", sessionId, data:{type,...fields}});
+  }
   class QueueManager {
     constructor() { throw TypeError("use getQueueManager()"); }
     getItems() { return items.slice(); }
     getCurrentItemIndex() { return items.findIndex(item => item.itemId === current); }
     getCurrentItem() { return items[this.getCurrentItemIndex()] ?? null; }
     getContainerMetadata() { return container ?? null; }
+    insertItems(items,insertBefore) { edit("INSERT",{items,insertBefore}); }
+    removeItems(itemIds) { edit("REMOVE",{itemIds}); }
+    updateItems(items) { edit("UPDATE",{items}); }
+    setContainerMetadata(containerMetadata) { edit("METADATA",{containerMetadata}); }
+    setQueueStatusLimit(enabled) {
+      limit = !!enabled;
+      edit("LIMIT",{enabled:limit});
+    }
   }
   const manager = Object.create(QueueManager.prototype);
   async function initialize(request) {
@@ -43,6 +54,7 @@ globalThis.__queue = (() => {
       items = [];
       current = container = sequence = undefined;
       sessionId = entry.mediaSessionId;
+      if (changed && !limit) edit("LIMIT",{enabled:false});
     }
     const data = entry.queueData;
     if (data) {
@@ -82,6 +94,7 @@ globalThis.__queue = (() => {
       insertBefore:previous ? first : undefined};
   }
   return {QueueBase, QueueData, QueueItem, QueueManager, manager, initialize, status, request,
+    bind(send) { enqueue = send; },
     change(event) { pending = event; },
     enabled: () => !!provider, start(value) { provider = value; }};
 })();

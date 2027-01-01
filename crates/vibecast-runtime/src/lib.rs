@@ -331,6 +331,14 @@ async fn apply(
                     }
                 }
             }
+            Some("queue") => {
+                if let (Some(id), Ok(operation)) = (
+                    action["sessionId"].as_i64(),
+                    serde_json::from_value(data.clone()),
+                ) {
+                    player.edit_queue(id, operation).await;
+                }
+            }
             Some("status") => {
                 if let Ok(delivery) = serde_json::from_value(data.clone()) {
                     player.send_status(delivery).await;

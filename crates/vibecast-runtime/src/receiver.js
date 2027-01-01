@@ -76,6 +76,7 @@
   };
   const queue = globalThis.__queue;
   delete globalThis.__queue;
+  queue.bind(enqueue);
   globalThis.__managesQueue = () => queue.enabled();
   const events = globalThis.__playerEvents;
   delete globalThis.__playerEvents;
