@@ -3,6 +3,8 @@
 target/
 cast/examples/target/
 dist/
+# Use the builder image toolchain without downloading a second copy of Rust.
+rust-toolchain.toml
 android/
 kodi/
 tests/

@@ -165,7 +165,7 @@ jobs:
           shared-key: rust-msrv
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: build (declared MSRV)
-        run: cargo build --all-targets --all-features --locked
+        run: cargo +1.91 build --all-targets --all-features --locked
 
   deny:
     needs: changes
