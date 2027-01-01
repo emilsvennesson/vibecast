@@ -99,6 +99,14 @@ pub type Preparation<H> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<Activation<H>, SessionError>> + Send>,
 >;
 
+/// Identity reserved for a launch, before the current application is replaced.
+#[derive(Clone, Default)]
+pub struct LaunchIdentity {
+    pub session_id: String,
+    pub sender_id: String,
+    pub device_id: String,
+}
+
 /// Calls are ordered per receiver. Delegate slow work to a task and return its
 /// result through next_input, which must be safe to cancel while waiting.
 #[async_trait]
@@ -114,6 +122,13 @@ pub trait Handler: Send + Sync + 'static {
         Self: Sized,
     {
         None
+    }
+    /// Prepare an application that needs the launch identity during startup.
+    fn prepare_launch(&self, app_id: &str, _identity: &LaunchIdentity) -> Option<Preparation<Self>>
+    where
+        Self: Sized,
+    {
+        self.prepare(app_id)
     }
     async fn launch(
         &mut self,
@@ -135,6 +150,7 @@ struct Session {
 }
 
 struct Pending<H> {
+    session_id: String,
     connection: u64,
     source: String,
     request: LaunchRequest,
@@ -175,7 +191,7 @@ pub async fn run<H: Handler>(
                 let pending = router.pending.take().unwrap();
                 if let Ok(Ok(activate))=prepared {
                     activate(&mut router.host);
-                    router.activate(pending.connection,&pending.source,pending.request).await;
+                    router.activate(pending.connection,&pending.source,pending.request,pending.session_id).await;
                 } else {
                     router.reject(&pending).await;
                 }
@@ -365,8 +381,14 @@ impl<H: Handler> Router<H> {
             return;
         }
 
-        if let Some(work) = self.host.prepare(&request.app_id) {
+        let identity = LaunchIdentity {
+            session_id: Uuid::new_v4().to_string(),
+            sender_id: source.into(),
+            device_id: self.identity.device_id.clone(),
+        };
+        if let Some(work) = self.host.prepare_launch(&request.app_id, &identity) {
             self.pending = Some(Pending {
+                session_id: identity.session_id,
                 connection: conn_id,
                 source: source.into(),
                 request,
@@ -374,7 +396,8 @@ impl<H: Handler> Router<H> {
             });
             return;
         }
-        self.activate(conn_id, source, request).await;
+        self.activate(conn_id, source, request, identity.session_id)
+            .await;
     }
 
     async fn reject(&self, p: &Pending<H>) {
@@ -383,13 +406,17 @@ impl<H: Handler> Router<H> {
             .await;
     }
 
-    async fn activate(&mut self, conn_id: u64, source: &str, request: LaunchRequest) {
+    async fn activate(
+        &mut self,
+        conn_id: u64,
+        source: &str,
+        request: LaunchRequest,
+        session_id: String,
+    ) {
         // LAUNCH replaces the current app: stop existing sessions first.
         for session_id in self.sessions.keys().cloned().collect::<Vec<_>>() {
             self.stop_session(&session_id).await;
         }
-
-        let session_id = Uuid::new_v4().to_string();
 
         let (peers, rx) = watch::channel(Peers::new());
         let channel = Channel {

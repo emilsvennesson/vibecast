@@ -596,7 +596,11 @@ def exercise_load(cast, origin, cast_port):
         request = {
             "credentials": "fixture-secret",
             "credentialsType": "fixture",
-            "customData": {"source": "request", "url": origin.root + origin.media},
+            "customData": {
+                "source": "request",
+                "url": origin.root + origin.media,
+                "session": cast.status.transport_id,
+            },
             "loadOptions": {"fixture": True},
             "sequenceNumber": 0,
             "mediaSessionId": 0,

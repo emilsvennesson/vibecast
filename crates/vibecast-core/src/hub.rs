@@ -297,15 +297,20 @@ impl Handler for DeviceHub {
                 .as_ref()
                 .is_some_and(|r| r.supports(id))
     }
-    fn prepare(&self, id: &str) -> Option<cast_receiver::Preparation<Self>> {
+    fn prepare_launch(
+        &self,
+        id: &str,
+        identity: &cast_receiver::LaunchIdentity,
+    ) -> Option<cast_receiver::Preparation<Self>> {
         if self.registry.get(id).is_some() {
             return None;
         }
         let resolver = self.registry.resolver.clone()?;
         let id = id.to_owned();
         let player = self.capabilities.clone();
+        let identity = identity.clone();
         Some(Box::pin(async move {
-            let prepared = resolver.prepare(&id, &player).await?;
+            let prepared = resolver.prepare_launch(&id, &player, &identity).await?;
             Ok(
                 Box::new(move |hub: &mut Self| hub.prepared = Some(prepared))
                     as cast_receiver::Activation<Self>,

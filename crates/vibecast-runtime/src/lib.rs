@@ -80,11 +80,19 @@ impl AppResolver for Resolver {
         id: &str,
         player: &vibecast_sdk::PlayerCapabilities,
     ) -> Result<PreparedApp, SessionError> {
+        self.prepare_launch(id, player, &Default::default()).await
+    }
+    async fn prepare_launch(
+        &self,
+        id: &str,
+        player: &vibecast_sdk::PlayerCapabilities,
+        identity: &cast_receiver::LaunchIdentity,
+    ) -> Result<PreparedApp, SessionError> {
         if !self.supports(id) {
             return Err(SessionError::Rejected);
         }
         let (worker, display_name, namespaces) =
-            worker::start(&self.registry, id, player, &self.profile)
+            worker::start(&self.registry, id, player, &self.profile, identity)
                 .await
                 .map_err(|error| {
                     tracing::warn!(%error, "web receiver preparation failed");
@@ -785,6 +793,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receiver_readiness_and_namespaces_follow_the_application_lifecycle() {
+        let (_server, resolver) = fixture(r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance(), s=f.system;
+          const p=c.getPlayerManager(), ns="urn:x-cast:test.ready";
+          if (c.isSystemReady() || c.getSystemState()!==s.SystemState.NOT_STARTED ||
+              c.getDeviceInformation() || c.getApplicationData() || c.getDeviceCapabilities())
+            throw Error();
+          const seen=[];
+          const removed=()=>seen.push("removed");
+          p.addEventListener("READY", removed);
+          c.addEventListener(s.EventType.READY, async event=>{
+            if (!c.isSystemReady() || c.getSystemState()!==s.SystemState.READY ||
+                !(event instanceof s.Event) || c.getApplicationData().id!=="ABCDEF01" ||
+                c.getDeviceInformation()[s.DeviceInformation.MODEL_NAME]!=="Chromecast" ||
+                c.getDeviceCapabilities()[s.DeviceCapabilities.IS_DV_SUPPORTED]!==false ||
+                !c.getApplicationData().namespaces.includes("urn:x-cast:test.declared")) throw Error();
+            await new Promise(resolve=>setTimeout(resolve,10));
+            seen.push(event.type);
+            c.addCustomMessageListener(ns, removed);
+            c.addCustomMessageListener(ns, e=>seen.push(e.data.value));
+            c.addCustomMessageListener(ns, e=>seen.push(e.type));
+            c.removeCustomMessageListener(ns,removed);
+          });
+          c.addEventListener(s.EventType.SENDER_CONNECTED, e=>seen.push(c.getSender(e.senderId).id));
+          c.addEventListener(s.EventType.SENDER_DISCONNECTED, e=>{
+            if (!c.getSender(e.senderId)) seen.push(e.reason);
+          });
+          p.setMessageInterceptor("LOAD", r=>{
+            if (seen.join()!=="READY,a,42,message,UNKNOWN") throw Error();
+            r.media.contentUrl="https://media.example/ok";
+            return r;
+          });
+          c.start({customNamespaces:{"urn:x-cast:test.declared":s.MessageType.JSON}});
+        "#).await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        assert!(app
+            .namespaces
+            .iter()
+            .any(|ns| ns == "urn:x-cast:test.ready"));
+        let ctx = context();
+        app.session.on_sender_connected(&ctx, "a").await;
+        let message = json!({"value":42});
+        app.session
+            .on_message(&ctx, "urn:x-cast:test.ready", &message)
+            .await;
+        app.session.on_sender_disconnected(&ctx, "a").await;
+        app.session.resolve_media(&ctx, &load("id")).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn module_bootstrap_can_await_fetch_and_change_same_document_history() {
         let (server, resolver) = page(
             r#"<script type="module">
@@ -1299,7 +1360,15 @@ mod tests {
     async fn live_registry_launch() {
         let id = std::env::var("VIBECAST_PROBE_APP").expect("set VIBECAST_PROBE_APP");
         assert!(Resolver::remote().supports(&id));
-        match worker::start(REGISTRY, &id, &Default::default(), &Default::default()).await {
+        match worker::start(
+            REGISTRY,
+            &id,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        {
             Ok((worker, _, names)) => {
                 println!("receiver started with {} custom namespaces", names.len());
                 if let Ok(content) = std::env::var("VIBECAST_PROBE_MEDIA") {

@@ -29,15 +29,52 @@
   const noop = () => {};
   const singleton = instance => ({getInstance: () => instance});
   const names = new Proxy({}, {get: (_, key) => key});
-  const messages = new Map(), listeners = new Map(), interceptors = new Map();
+  const values = keys => Object.freeze(Object.fromEntries(keys.split(" ").map(k => [k,k])));
+  const keys = names => Object.freeze(Object.fromEntries(names.split(" ").map(k => [k.toUpperCase(),k])));
+  class Listeners extends Map {
+    add(types, fn) {
+      if (typeof fn !== "function") throw TypeError("expected listener");
+      for (const type of [].concat(types)) {
+        if (!this.has(type)) this.set(type, new Set());
+        this.get(type).add(fn);
+      }
+    }
+    remove(types, fn) {
+      for (const type of [].concat(types)) {
+        const set = this.get(type);
+        if (set?.delete(fn) && !set.size) this.delete(type);
+      }
+    }
+    async fire(type, event) {
+      const set = this.get(type);
+      if (set) for (const fn of [...set]) if (set.has(fn)) await fn(event);
+    }
+  }
+  class SystemEvent { constructor(type) { this.type = type; } }
+  class SenderConnectedEvent extends SystemEvent {
+    constructor(senderId, userAgent = "") {
+      super("SENDER_CONNECTED");
+      Object.assign(this, {senderId, userAgent});
+    }
+  }
+  class SenderDisconnectedEvent extends SystemEvent {
+    constructor(senderId, userAgent = "", reason = "UNKNOWN") {
+      super("SENDER_DISCONNECTED");
+      Object.assign(this, {senderId, userAgent, reason});
+    }
+  }
+  class Message {
+    constructor(type, senderId, data) { Object.assign(this, {type, senderId, data}); }
+  }
+  const messages = new Listeners(), listeners = new Listeners(), system = new Listeners();
+  const interceptors = new Map();
+  let ready = false, declared = {};
   let started = false, actions = [], state = {}, media = null;
   const enqueue = action => {
     if (actions.length >= 32) throw Error("action limit");
     actions.push(action);
   };
-  const emit = async type => {
-    for (const listener of listeners.get(type) || []) await listener({...state, type});
-  };
+  const emit = type => listeners.fire(type, {...state, type});
   let config = {}, defaults = {}, playbackInfoHandler, urlResolver, publicId;
   // Copy nested Shaka settings per load, retaining functions and native objects.
   function copySettings(value) {
@@ -68,11 +105,8 @@
     getPlaybackConfig: () => config,
     setMediaPlaybackInfoHandler(handler) { playbackInfoHandler = handler; },
     setMediaUrlResolver(resolver) { urlResolver = resolver; },
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, new Set());
-      listeners.get(type).add(fn);
-    },
-    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    addEventListener: listeners.add.bind(listeners),
+    removeEventListener: listeners.remove.bind(listeners),
     setMessageInterceptor(type, fn) { interceptors.set(type, fn); },
     getMediaInformation: () => media,
     setMediaInformation(info, broadcast = true) {
@@ -113,9 +147,14 @@
     display_supported: caps.device.display_supported ?? true,
     dpad_input_supported: caps.device.remote_control_input_supported ?? false,
     is_hdr_supported: caps.hdr.length > 0,
+    is_dv_supported: caps.hdr.includes("dolbyvision"),
+    cast_lite_only: caps.device.cast_lite_only ?? caps.device.display_supported === false,
+    is_group: false,
     is_dolby_atmos_supported: caps.audio.includes("atmos"),
   };
-  const capabilities = Object.fromEntries(Object.keys(device).map(key => [key.toUpperCase(),key]));
+  const capabilities = keys("audio_assistant bluetooth_supported display_supported hi_res_audio_supported is_dv_supported is_hdr_supported cast_lite_only dpad_input_supported touch_input_supported is_group is_device_registered is_cbcs_supported is_dolby_atmos_supported");
+  const information = keys("model_name brand_name os_name os_version environment device_id metadata_from_firmware");
+  const namespaces = () => [...new Set([...Object.keys(declared), ...messages.keys()])];
   const codecs = {
     avc1:"h264", avc3:"h264", hev1:"hevc", hvc1:"hevc", vp09:"vp9", av01:"av1",
     mp4a:"aac", "ac-3":"ac3", "ec-3":"eac3",
@@ -215,13 +254,24 @@
     fire("timeupdate");
   }
   const context = {
-    canDisplayType, setLoggerLevel: noop, getDeviceCapabilities: () => ({...device}),
-    addEventListener: player.addEventListener,
-    removeEventListener: player.removeEventListener,
+    canDisplayType, setLoggerLevel: noop,
+    isSystemReady: () => ready,
+    getSystemState: () => ready ? "READY" : started ? "STARTING" : "NOT_STARTED",
+    getVisibilityState: () => "UNKNOWN",
+    getStandbyState: () => "UNKNOWN",
+    getApplicationData: () => ready ? {...caps.application, namespaces:[...namespaces(), mediaNamespace]} : null,
+    getDeviceCapabilities: () => ready ? {...device} : null,
+    getDeviceInformation: () => ready ? {
+      model_name:caps.model, brand_name:caps.brand, device_id:caps.deviceId,
+      os_name:"", os_version:"", metadata_from_firmware:false,
+    } : null,
+    addEventListener: system.add.bind(system),
+    removeEventListener: system.remove.bind(system),
     getSenders: () => [...senders.values()],
     getSender: id => senders.get(id),
     getPlayerManager: () => player,
-    addCustomMessageListener(namespace, fn) { messages.set(namespace, fn); },
+    addCustomMessageListener: messages.add.bind(messages),
+    removeCustomMessageListener: messages.remove.bind(messages),
     sendCustomMessage(namespace, id, data) {
       // Legacy receivers can publish metadata separately from HTMLMediaElement.play().
       // The host owns playback state, session IDs and replies on this namespace.
@@ -238,6 +288,7 @@
       enqueue({type: "send", namespace, data, senderId: id, broadcast: id == null});
     },
     start(options = {}) {
+      declared = options?.customNamespaces ?? {};
       defaults = options?.playbackConfig ?? config;
       config = defaults;
       started = true;
@@ -326,7 +377,7 @@
       context.start(options);
       Promise.resolve().then(() => manager.onReady?.({type:"ready"}));
     },
-    canDisplayType, getDeviceCapabilities: context.getDeviceCapabilities,
+    canDisplayType, getDeviceCapabilities: () => ({...device}),
     getGroupCapabilities: () => [], getSenders: () => [...senders.keys()],
     getCastMessageBus(namespace) {
       if (!buses.has(namespace)) {
@@ -336,7 +387,7 @@
         };
         buses.set(namespace, bus);
         // The core already owns the standard media namespace and player state.
-        if (namespace !== mediaNamespace) messages.set(namespace, event => bus.onMessage?.(event));
+        if (namespace !== mediaNamespace) messages.add(namespace, event => bus.onMessage?.(event));
       }
       return buses.get(namespace);
     },
@@ -361,7 +412,16 @@
                           CLEARKEY: "org.w3.clearkey"},
       CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: Empty,
       LoggerLevel: names, events: {EventType: names, category: names},
-      system: {EventType: names, DeviceCapabilities:capabilities},
+      system: {
+        Event:SystemEvent, SenderConnectedEvent, SenderDisconnectedEvent, Message,
+        EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
+        SystemState:values("NOT_STARTED STARTING_IN_BACKGROUND STARTING READY STOPPING_IN_BACKGROUND STOPPING"),
+        MessageType:values("JSON STRING"), LaunchedFrom:values("UNKNOWN DIAL CAST CLOUD"),
+        StandbyState:values("STANDBY NOT_STANDBY UNKNOWN"),
+        VisibilityState:values("VISIBLE NOT_VISIBLE UNKNOWN"),
+        DisconnectReason:values("REQUESTED_BY_SENDER ERROR UNKNOWN APPLICATION_STOP ABRUPT_SHUTDOWN NO_SENDERS TRANSPORT_CLOSED TRANSPORT_ABORTED TRANSPORT_TOO_LONG_INACTIVE CLOSED_BY_SELF"),
+        DeviceCapabilities:capabilities, DeviceInformation:information,
+      },
       ui: {PlayerData: Empty, PlayerDataBinder: class {addEventListener() {}},
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
@@ -381,10 +441,15 @@
     }
     if (typeof window.onload === "function") await window.onload();
   };
+  globalThis.__ready = async () => {
+    if (!started || ready) return;
+    ready = true;
+    await system.fire("READY", new SystemEvent("READY"));
+  };
   globalThis.__started = () => started;
   globalThis.__namespaces = () => {
     if (!started) throw Error("receiver did not start");
-    return [...messages.keys()];
+    return namespaces();
   };
   let result;
   globalThis.__take = () => JSON.stringify({result, actions, delay: __delay()});
@@ -400,14 +465,18 @@
       result = await prepareLoad(event.data, interceptors.get("LOAD"));
       if (result.data?.media) publicId = event.contentId;
     } else if (event.type === "message") {
-      await messages.get(event.namespace)(event);
+      const message = new Message(event.type, event.senderId, event.data);
+      message.namespace = event.namespace;
+      await messages.fire(event.namespace, message);
     } else if (event.type === "SENDER_CONNECTED" || event.type === "SENDER_DISCONNECTED") {
       const senderId = event.senderId;
-      if (event.type === "SENDER_CONNECTED") senders.set(senderId, {id: senderId});
+      const connected = event.type === "SENDER_CONNECTED";
+      const change = connected ? new SenderConnectedEvent(senderId) : new SenderDisconnectedEvent(senderId);
+      if (connected) senders.set(senderId, {id: senderId, userAgent:change.userAgent});
       else senders.delete(senderId);
       const callback = event.type === "SENDER_CONNECTED" ? "onSenderConnected" : "onSenderDisconnected";
       await manager[callback]?.(event);
-      for (const listener of listeners.get(event.type) || []) await listener(event);
+      await system.fire(event.type, change);
     } else if (event.type === "state") {
       const previous = state.playerState;
       state = event.data;

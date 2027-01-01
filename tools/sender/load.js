@@ -1,7 +1,13 @@
 // Reject a lossy adapter even if the native player can open the URL directly.
 const context = cast.framework.CastReceiverContext.getInstance();
 const player = context.getPlayerManager();
+let app;
+context.addEventListener(cast.framework.system.EventType.READY, () => {
+  app = context.getApplicationData();
+});
 player.setMessageInterceptor("LOAD", request => {
+  if (app?.id !== "CC1AD845" || !app.launchingSenderId ||
+      app.sessionId !== request.customData.session) throw Error();
   const {media, queueData} = request;
   if (request.credentials !== "fixture-secret" || request.credentialsType !== "fixture" ||
       request.loadOptions?.fixture !== true || request.sequenceNumber !== 0 ||

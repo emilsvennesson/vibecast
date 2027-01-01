@@ -55,6 +55,14 @@ pub trait AppResolver: Send + Sync {
         id: &str,
         player: &vibecast_sdk::PlayerCapabilities,
     ) -> Result<PreparedApp, cast_receiver::SessionError>;
+    async fn prepare_launch(
+        &self,
+        id: &str,
+        player: &vibecast_sdk::PlayerCapabilities,
+        _identity: &cast_receiver::LaunchIdentity,
+    ) -> Result<PreparedApp, cast_receiver::SessionError> {
+        self.prepare(id, player).await
+    }
 }
 
 /// Maps Cast application ids to explicitly registered apps.

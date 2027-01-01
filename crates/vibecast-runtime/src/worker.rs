@@ -220,8 +220,9 @@ pub(super) async fn start(
     id: &str,
     player: &PlayerCapabilities,
     profile: &super::DeviceProfile,
+    identity: &cast_receiver::LaunchIdentity,
 ) -> Result<(Worker, String, Vec<String>)> {
-    tokio::time::timeout(TIME, prepare(registry, id, player, profile))
+    tokio::time::timeout(TIME, prepare(registry, id, player, profile, identity))
         .await
         .map_err(|_| Error::Limit)?
 }
@@ -231,6 +232,7 @@ async fn prepare(
     id: &str,
     player: &PlayerCapabilities,
     profile: &super::DeviceProfile,
+    identity: &cast_receiver::LaunchIdentity,
 ) -> Result<(Worker, String, Vec<String>)> {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -299,6 +301,10 @@ async fn prepare(
     let device: Value =
         serde_json::from_str(&profile.device_capabilities).map_err(|_| Error::Invalid)?;
     let capabilities = serde_json::json!({
+        "application":{"id":id,"name":name,"sessionId":identity.session_id,
+            "launchingSenderId":identity.sender_id,"launchedFrom":"CAST",
+            "iconUrl":app["icon_url"].as_str().unwrap_or_default()},
+        "deviceId":identity.device_id,"brand":profile.manufacturer,
         "volume":{"level":profile.volume_level,"muted":profile.muted},
         "audio":player.audio_codecs, "video":profile.video_codecs.as_ref().unwrap_or(&player.video_codecs),
         "width":width, "height":height, "frameRates":player.frame_rates, "hdr":player.hdr_formats,
@@ -752,6 +758,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
             tick(&ctx, &host)?;
         }
         if ctx.eval::<bool, _>("location.href === document.URL")? {
+            finish(&ctx, &host, ctx.eval::<Promise, _>("__ready()")?)?;
             return Ok(host.page.clone());
         }
         let href: String = ctx.eval("location.href")?;
