@@ -224,6 +224,17 @@ pub trait AppSession: Send + Sync {
         request: &LoadRequest,
     ) -> Result<PlaybackMedia, MediaResolveError>;
 
+    /// Resolve the client-stitched clips for one break, in playback order.
+    /// These playback URLs are private to the receiver and player.
+    async fn resolve_break_clips(
+        &self,
+        _ctx: &AppContext,
+        _br: Value,
+        clips: Vec<Value>,
+    ) -> Vec<Value> {
+        clips
+    }
+
     /// Resolve the next queue item without replacing active playback or its network hooks.
     async fn prepare_preload(
         &self,

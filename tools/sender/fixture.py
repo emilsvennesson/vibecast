@@ -71,7 +71,7 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads"):
+        elif self.path in ("/load", "/cloud", "/ads", "/stitched"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -441,11 +441,13 @@ def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
         cast.unregister_handler(channel)
 
 
-def exercise_stitched(cast, origin, player, cast_port):
+def exercise_stitched(cast, origin, player, cast_port, dynamic):
     extra = [
         {"id": "missing", "contentId": origin.root + "/ad-error.wav", "contentType": "audio/wav"},
         {"id": "short", "contentId": origin.root + "/short-ad.wav", "contentType": "audio/wav"},
     ] if player else []
+    if dynamic:
+        extra.insert(0, {"id": "omit", "contentId": origin.root + "/third.wav", "contentType": "audio/wav"})
     launch(cast, IDS["default"])
     mc = cast.media_controller
     media_request(
@@ -461,8 +463,8 @@ def exercise_stitched(cast, origin, player, cast_port):
                 {"id": "post", "position": -1, "breakClipIds": ["last"]},
             ],
             "breakClips": [
-                {"id": name, "contentId": origin.root + "/second.wav",
-                 "contentType": "audio/wav", "title": name,
+                {"id": name, "contentId": "opaque" if dynamic else origin.root + "/second.wav",
+                 "contentType": "" if dynamic else "audio/wav", "title": name,
                  "whenSkippable": 2 if player and name == "second" else 0}
                 for name in ("first", "second", "last")
             ] + extra,
@@ -479,6 +481,13 @@ def exercise_stitched(cast, origin, player, cast_port):
 
     wait_for("pre-roll", lambda: playing(cast, "first"), 20)
     initial = status(cast)
+    if dynamic:
+        pre = ["pre/" + c["id"] for c in extra] + ["pre/first"]
+        assert initial["customData"]["resolved"] == pre
+        assert "/second.wav" not in json.dumps(initial)
+        events = initial["customData"]["events"]
+        assert "BREAK_CLIP_LOADING/omit" not in events
+        assert events[-2:] == ["BREAK_CLIP_LOADING/first", "BREAK_CLIP_STARTED/first"]
     if player:
         assert origin.failed_ad.is_set() and origin.short_ad.is_set()
         assert initial["breakStatus"]["currentBreakTime"] >= 2
@@ -489,6 +498,8 @@ def exercise_stitched(cast, origin, player, cast_port):
         media_request(peer, "SKIP_AD")
         wait_for("main content", lambda: playing(cast, None) if not player else
                  mc.status.current_time > 0.5 and "breakStatus" not in status(cast))
+        if dynamic:
+            assert status(peer)["customData"]["resolved"] == pre + ["mid/second"]
         media_request(cast, "SEEK", currentTime=15)
         wait_for("mid-roll", lambda: playing(peer, "second"))
         mid = status(peer)
@@ -505,6 +516,8 @@ def exercise_stitched(cast, origin, player, cast_port):
         media_request(peer, "SEEK", currentTime=58 if player else 60)
         wait_for("post-roll", lambda: playing(cast, "last"))
         assert status(peer)["mediaSessionId"] == initial["mediaSessionId"]
+        if dynamic:
+            assert status(peer)["customData"]["resolved"] == pre + ["mid/second", "post/last"]
         media_request(cast, "SKIP_AD")
         wait_for("end after post-roll", lambda: mc.status.player_state == "IDLE")
     print("PASS stitched pre-, mid- and post-roll with two senders", player or "simulated")
@@ -1294,7 +1307,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
     if name == "load":
         return exercise_load(cast, origin, cast_port)
     if name == "stitched":
-        return exercise_stitched(cast, origin, player, cast_port)
+        return exercise_stitched(cast, origin, player, cast_port, dynamic)
     if name == "ads":
         return exercise_ads(cast, origin, player, cast_port)
     if name == "controls":
@@ -1491,7 +1504,7 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
         )
-        if name in ("load","cloud","ads"):
+        if name in ("load","cloud","ads","stitched"):
             origin.page = "/" + name
         origin.meter = {}
         origin.gaps = {} if name in ("gap", "gapless") else None

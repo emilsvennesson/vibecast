@@ -199,6 +199,7 @@
       await emit(new events.LoadEvent("PLAYER_PRELOADING",data.media));
       prepared = {id:preload.id, publicId:preload.contentId, media:data.media, config, network:nextNetworkId};
     } else {
+      ads.reset();
       media = data.media;
       loading = true;
       await emit(new events.LoadEvent("PLAYER_LOADING",media));
@@ -654,7 +655,8 @@
                           CLEARKEY: "org.w3.clearkey"},
       NetworkRequestInfo, NetworkResponseInfo,
       CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: queue.QueueBase, QueueManager: queue.QueueManager,
-      LoggerLevel: names, events, breaks:{BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData},
+      LoggerLevel: names, events, breaks:{BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData,
+        BreakClipLoadInterceptorContext:ads.BreakClipLoadInterceptorContext},
       system: {
         Event:SystemEvent, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
@@ -722,6 +724,7 @@
         const next = prepared;
         prepared = undefined;
         if (event.activate) {
+          ads.reset();
           media = next.media;
           publicId = next.publicId;
           config = next.config;
@@ -738,6 +741,8 @@
       await emit(new events.RequestEvent("REQUEST_LOAD", event.data, event.senderId));
       result = await prepareLoad(event.data, interceptors.get("LOAD"));
       if (result.data?.media) publicId = event.contentId;
+    } else if (event.type === "resolveBreak") {
+      result = await ads.resolve(event.br,event.clips);
     } else if (event.type === "queueItems") {
       queue.snapshot(event);
     } else if (event.type === "nextItems") {

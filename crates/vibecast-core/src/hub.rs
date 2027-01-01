@@ -134,6 +134,7 @@ struct QueueBoundary {
 }
 
 enum HubEvent {
+    BreakResolved(String, stitched::Resolution),
     Prepared(String, u64, Box<PlaybackMedia>),
     QueuePage(
         QueueBoundary,
@@ -212,6 +213,7 @@ struct MediaResolved {
 /// slow app (HTTP auth, token exchange, ...) never blocks the hub mailbox. Jobs
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
+    ResolveBreak(stitched::Resolution),
     Prepare(u64, Box<LoadRequest>),
     CancelPreload(u64),
     NextPage(QueueBoundary),
@@ -288,6 +290,12 @@ async fn run_app_session(
                         let _ = channel.reply(&sender, ns::MEDIA, &error).await;
                     }
                 }
+            }
+            AppJob::ResolveBreak(mut resolution) => {
+                resolution.resolve(app.as_ref(), &ctx).await;
+                let _ = hub
+                    .send(HubEvent::BreakResolved(channel.id.clone(), resolution))
+                    .await;
             }
             AppJob::Prepare(id, load) => {
                 if let Some(mut media) = app
@@ -577,6 +585,15 @@ impl Handler for DeviceHub {
                 }
                 self.handle_media(&session_id, sender, data, breaks.as_deref())
                     .await;
+            }
+            HubEvent::BreakResolved(id, resolution) => {
+                if let Some(request) = self
+                    .sessions
+                    .get_mut(&id)
+                    .and_then(|s| s.accept_break(resolution))
+                {
+                    self.next_clip(&id, request).await;
+                }
             }
             HubEvent::QueuePage(boundary, result) => self.on_queue_page(boundary, result).await,
             HubEvent::Prepared(session_id, id, media) => {
@@ -904,7 +921,7 @@ impl DeviceHub {
                 let autoplay =
                     resume.unwrap_or(session.coordinator.player_state != PlayerState::Paused);
                 if session.start_break(time, false, autoplay, breaks) {
-                    self.next_clip(id, r).await;
+                    self.resolve_break(id, r).await;
                 } else {
                     self.seek(id, r, time, resume).await;
                 }
@@ -1303,7 +1320,7 @@ impl DeviceHub {
                     .seek_with_breaks(position, breaks.as_deref());
                 let autoplay = session.coordinator.player_state != PlayerState::Paused;
                 if session.start_break(raw, false, autoplay, breaks.as_deref()) {
-                    self.next_clip(&session_id, 0).await;
+                    self.resolve_break(&session_id, 0).await;
                 } else {
                     self.seek(&session_id, 0, raw, None).await;
                 }
@@ -1402,7 +1419,7 @@ impl DeviceHub {
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.prepare_stitched(&mut payload);
             if session.start_break(payload.start_time, false, payload.autoplay, None) {
-                self.next_clip(session_id, 0).await;
+                self.resolve_break(session_id, 0).await;
                 return;
             }
         }
@@ -1616,7 +1633,7 @@ impl DeviceHub {
                 if (player_state == PlayerState::Playing || finished)
                     && session.start_break(current_time, finished, true, None)
                 {
-                    self.next_clip(&session_id, 0).await;
+                    self.resolve_break(&session_id, 0).await;
                     return;
                 }
                 let coordinator = &mut session.coordinator;

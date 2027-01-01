@@ -450,6 +450,20 @@ impl AppSession for Session {
             .ok_or_else(network::invalid)
     }
 
+    async fn resolve_break_clips(
+        &self,
+        ctx: &AppContext,
+        br: Value,
+        clips: Vec<Value>,
+    ) -> Vec<Value> {
+        let event = json!({"type":"resolveBreak", "br":br, "clips":clips});
+        self.dispatch(ctx, event)
+            .await
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
+
     async fn prepare_preload(
         &self,
         ctx: &AppContext,
@@ -1081,6 +1095,47 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply, Some(json!(["first",{"value":42}])));
+    }
+
+    #[tokio::test]
+    async fn clip_interceptor_isolates_failures_expands_results_and_can_be_removed() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const manager=c.getPlayerManager().getBreakManager();
+          manager.setBreakClipLoadInterceptor(async (clip,context)=>{
+            if (context.break.id!=="pre") throw Error();
+            if (clip.id==="bad") throw Error();
+            if (clip.id==="omit") return null;
+            manager.setBreakClipLoadInterceptor(null);
+            return [clip,{id:"extra"}];
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        let clips = vec![
+            json!({"id":"bad"}),
+            json!({"id":"omit"}),
+            json!({"id":"good"}),
+        ];
+        let br = json!({"id":"pre"});
+        let resolved = app
+            .session
+            .resolve_break_clips(&ctx, br.clone(), clips.clone())
+            .await;
+        assert_eq!(resolved, vec![json!({"id":"good"}), json!({"id":"extra"})]);
+        assert_eq!(
+            app.session
+                .resolve_break_clips(&ctx, br, clips.clone())
+                .await,
+            clips
+        );
     }
 
     #[tokio::test]

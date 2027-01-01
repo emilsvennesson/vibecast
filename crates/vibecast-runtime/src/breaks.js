@@ -17,8 +17,57 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
   class BreakSeekData {
     constructor(seekFrom, seekTo, breaks) { Object.assign(this,{seekFrom,seekTo,breaks}); }
   }
-  let active, pending, seekInterceptor;
+  class BreakClipLoadInterceptorContext {
+    constructor(brk) { this.break = brk; }
+  }
+  let active, pending, seekInterceptor, clipInterceptor, prepared;
+  const resolved = new Map();
+  function reset() {
+    active = pending = prepared = undefined;
+    resolved.clear();
+  }
+  async function prepare(br, clips) {
+    if (!clipInterceptor || br.isEmbedded) return clips;
+    const context = new BreakClipLoadInterceptorContext(br);
+    const result = [];
+    for (const original of clips) {
+      // A receiver may resolve a signed URL. Keep it off the public MediaInformation.
+      const copy = JSON.parse(JSON.stringify(original));
+      try {
+        const updated = await clipInterceptor(copy,context);
+        for (const clip of Array.isArray(updated) ? updated : [updated]) {
+          if (clip && typeof clip.id === "string" && clip.id) result.push(clip);
+        }
+      } catch {
+        // A failed clip does not prevent subsequent clips or the main load.
+      }
+    }
+    return result;
+  }
+  async function resolve(br, clips) {
+    const current = manager.getBreakById(br.id) ?? br;
+    const result = prepared?.br === current ? prepared.clips : await prepare(current,clips);
+    prepared = undefined;
+    resolved.set(br.id,result);
+    return result;
+  }
+  async function prepareNext(id) {
+    const previous = manager.getBreakById(id);
+    if (!clipInterceptor || !previous || previous.isEmbedded || previous.position < 0) return;
+    const br = manager.getBreaks().filter(b => !b.isEmbedded && !b.isWatched &&
+      (b.position === -1 || b.position > previous.position))
+      .sort((a,b) => (a.position === -1 ? Infinity : a.position) -
+                     (b.position === -1 ? Infinity : b.position))[0];
+    if (!br || resolved.has(br.id)) return;
+    const clips = (br.breakClipIds ?? []).map(key => manager.getBreakClipById(key)).filter(Boolean);
+    prepared = {br,clips:await prepare(br,clips)};
+  }
   class BreakManager {
+    setBreakClipLoadInterceptor(callback) {
+      if (callback != null && typeof callback !== "function") throw TypeError("expected clip interceptor");
+      clipInterceptor = callback;
+      prepared = undefined;
+    }
     setBreakSeekInterceptor(callback) {
       if (callback != null && typeof callback !== "function") throw TypeError("expected seek interceptor");
       seekInterceptor = callback;
@@ -102,18 +151,29 @@ globalThis.__breaks = (getMedia, update, emit, events) => {
       const interrupted = !manager.getBreakById(previous.breakId) ||
         (entry.idleReason && entry.idleReason !== "FINISHED");
       const reason = pending && pending.requestId === requestId ? pending.reason :
-        interrupted ? "BREAK_INTERRUPTED" : "END_OF_STREAM";
+        interrupted ? "BREAK_INTERRUPTED" : !previous.started ? "ERROR" : "END_OF_STREAM";
       await fire("BREAK_CLIP_ENDED",previous,reason);
       if (!sameBreak) await fire("BREAK_ENDED",previous,reason);
     }
     if (!sameClip || pending?.requestId === requestId) pending = null;
     active = null;
-    if (!next) return;
-    const ids = manager.getBreakById(next.breakId)?.breakClipIds ?? [];
+    if (!next) {
+      if (previous && entry.playerState !== "IDLE") await prepareNext(previous.breakId);
+      return;
+    }
+    const br = manager.getBreakById(next.breakId);
+    const clips = resolved.get(next.breakId);
+    const ids = clips?.map(c => c.id) ?? br?.breakClipIds ?? [];
     active = {...next,index:ids.indexOf(next.breakClipId),total:ids.length,
-      duration:manager.getBreakClipById(next.breakClipId)?.duration};
+      started:sameClip && previous.started,
+      duration:clips?.find(c => c.id === next.breakClipId)?.duration ??
+        manager.getBreakClipById(next.breakClipId)?.duration};
     if (!sameBreak) await fire("BREAK_STARTED",active);
-    if (!sameClip) await fire("BREAK_CLIP_STARTED",active);
+    if (!sameClip && !br?.isEmbedded) await fire("BREAK_CLIP_LOADING",active);
+    if (!active.started && (br?.isEmbedded || entry.playerState === "PLAYING")) {
+      active.started = true;
+      await fire("BREAK_CLIP_STARTED",active);
+    }
   }
-  return {BreakManager,BreakSeekData,manager,status,request,select,messages:{Break,BreakClip,BreakStatus}};
+  return {BreakManager,BreakSeekData,BreakClipLoadInterceptorContext,resolve,reset,manager,status,request,select,messages:{Break,BreakClip,BreakStatus}};
 };

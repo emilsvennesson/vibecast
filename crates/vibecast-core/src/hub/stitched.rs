@@ -1,7 +1,8 @@
 // The Cast session and main proxy survive physical player loads for ad clips.
-use super::{DeviceHub, Session};
+use super::{AppJob, DeviceHub, Session};
 use cast_media::ClientBreak;
 use cast_messages::{IdleReason, PlayerState, StreamType};
+use serde_json::Value;
 use std::collections::VecDeque;
 use vibecast_player_api::{PlaybackMediaPayload, PlayerCommand, PlayerReport};
 use vibecast_sdk::{PlaybackMedia, PlaybackStream};
@@ -11,7 +12,29 @@ struct Clip {
     media: PlaybackMedia,
 }
 
+pub(super) struct Resolution {
+    generation: i64,
+    request: i64,
+    groups: Vec<(Value, Vec<Value>)>,
+}
+
+impl Resolution {
+    pub(super) async fn resolve(
+        &mut self,
+        app: &dyn vibecast_sdk::AppSession,
+        ctx: &vibecast_sdk::AppContext,
+    ) {
+        for (br, clips) in &mut self.groups {
+            *clips = app
+                .resolve_break_clips(ctx, br.clone(), std::mem::take(clips))
+                .await;
+        }
+    }
+}
+
 pub(super) struct Stitched {
+    selected: Vec<usize>,
+    omitted: Vec<String>,
     main: PlaybackMediaPayload,
     clips: VecDeque<Clip>,
     post: bool,
@@ -30,6 +53,8 @@ impl Session {
         payload.preload_id = None;
         self.stitched = Some(Stitched {
             main: payload.clone(),
+            selected: vec![],
+            omitted: vec![],
             clips: VecDeque::new(),
             post: false,
             elapsed: 0.,
@@ -73,18 +98,40 @@ impl Session {
             }
         }
         choices.sort_by(|a, b| a.1.total_cmp(&b.1));
-        for (i, _) in choices {
-            let br = &mut ads.breaks[i];
+        stitched.selected = choices
+            .into_iter()
+            .map(|(i, _)| i)
+            .filter(|&i| {
+                ads.breaks[i]["id"]
+                    .as_str()
+                    .is_some_and(|id| !stitched.omitted.iter().any(|key| key == id))
+            })
+            .collect();
+        if selection.is_none() {
+            stitched.selected.truncate(1);
+        }
+        if stitched.selected.is_empty() {
+            return false;
+        }
+        stitched.post = post;
+        stitched.main.start_time = position;
+        stitched.main.autoplay = autoplay;
+        stitched.elapsed = 0.;
+        self.discard_preload();
+        true
+    }
+    pub(super) fn accept_break(&mut self, resolution: Resolution) -> Option<i64> {
+        if self.coordinator.generation != resolution.generation {
+            return None;
+        }
+        let stitched = self.stitched.as_mut()?;
+        for (br, clips) in resolution.groups {
             let Some(id) = br["id"].as_str() else {
                 continue;
             };
-            let Some(items) = br["breakClipIds"].as_array() else {
-                continue;
-            };
             let before = stitched.clips.len();
-            for key in items {
-                let Some(key) = key.as_str() else { continue };
-                let Some(clip) = ads.break_clips.iter().find(|clip| clip["id"] == key) else {
+            for clip in clips {
+                let Some(key) = clip["id"].as_str() else {
                     continue;
                 };
                 let Some(url) = clip["contentUrl"]
@@ -93,12 +140,18 @@ impl Session {
                 else {
                     continue;
                 };
-                let Some(mime) = clip["contentType"].as_str() else {
+                let Some(mime) = clip["contentType"]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty())
+                else {
                     continue;
                 };
-                if !url::Url::parse(url)
-                    .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
-                {
+                if !url::Url::parse(url).is_ok_and(|u| {
+                    matches!(u.scheme(), "http" | "https")
+                        && u.has_host()
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                }) {
                     continue;
                 }
                 let mut media = PlaybackMedia::new(
@@ -108,7 +161,7 @@ impl Session {
                 );
                 media.title = clip["title"].as_str().map(str::to_owned);
                 media.duration = clip["duration"].as_f64();
-                media.autoplay = autoplay;
+
                 stitched.clips.push_back(Clip {
                     media,
                     status: ClientBreak {
@@ -120,23 +173,73 @@ impl Session {
                     },
                 });
             }
-            if stitched.clips.len() > before && selection.is_none() {
-                break;
+            if before == stitched.clips.len() {
+                stitched.omitted.push(id.to_owned());
             }
         }
-        if stitched.clips.is_empty() {
-            return false;
-        }
-        stitched.post = post;
-        stitched.main.start_time = position;
-        stitched.main.autoplay = autoplay;
-        stitched.elapsed = 0.;
-        self.discard_preload();
-        true
+        Some(resolution.request)
     }
 }
 
 impl DeviceHub {
+    pub(super) async fn resolve_break(&mut self, id: &str, request: i64) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let Some(stitched) = session.stitched.as_mut() else {
+            return;
+        };
+        let c = &mut session.coordinator;
+        let Some(info) = &c.current_media else { return };
+        let ads = &info.ads;
+        let groups = stitched
+            .selected
+            .drain(..)
+            .filter_map(|index| {
+                let br = ads.breaks.get(index)?;
+                let mut seen = std::collections::HashSet::new();
+                let clips = br["breakClipIds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|id| seen.insert(*id))
+                    .filter_map(|id| {
+                        ads.break_clips
+                            .iter()
+                            .find(|clip| clip["id"] == id)
+                            .cloned()
+                    })
+                    .collect();
+                Some((br.clone(), clips))
+            })
+            .collect();
+        // Ignore late reports from the programme as well as late resolutions
+        // after another LOAD or STOP. The ordered worker runs receiver JS off-hub.
+        c.generation += 1;
+        let job = Resolution {
+            generation: c.generation,
+            request,
+            groups,
+        };
+        if c.player_state == PlayerState::Playing && !stitched.post {
+            self.player
+                .send(PlayerCommand::Pause {
+                    session_id: id.into(),
+                })
+                .await;
+        }
+        if let Err(err) = session.jobs.try_send(AppJob::ResolveBreak(job)) {
+            if let AppJob::ResolveBreak(mut failed) = err.into_inner() {
+                for (_, clips) in &mut failed.groups {
+                    clips.clear();
+                }
+                session.accept_break(failed);
+            }
+            self.next_clip(id, request).await;
+        }
+    }
+
     pub(super) async fn next_clip(&mut self, id: &str, request: i64) {
         let route = format!("{id}-ad");
         self.proxy.unregister_manifest(&route);

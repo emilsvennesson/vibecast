@@ -356,10 +356,17 @@ a seek across a mid-roll, post-roll and two senders. With a real player it
 also tries a missing clip followed by a two-second clip that ends naturally.
 This approach reloads the main stream and does not guarantee seamless splices.
 
+Downloaded receivers can resolve opaque IDs with an asynchronous
+`setBreakClipLoadInterceptor`. The receiver can omit a clip, replace it or
+return multiple clips. A rejected callback skips that clip. Resolved media
+stays private to playback. The `test stitched --dynamic` fixture checks this
+with two senders, including preparation of the next break and the ordering
+of clip loading and playback events. It has passed on Chrome and Kodi.
+
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
-- Resolve VAST/VMAP requests. Implement creative information, tracking,
-  clip interception and detailed error events.
+- Resolve VAST/VMAP requests. Implement creative information, tracking
+  and detailed error events.
 - Apply receiver replay preferences to client-stitched breaks.
 
 - **Proof** — Run pre-, mid- and post-roll with a failed clip, a seek over
