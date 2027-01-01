@@ -98,7 +98,7 @@ def main():
     test = sub.add_parser("test")
     test.add_argument(
         "scenario",
-        choices=[*IDS, "custom", "reference", "queue", "controls", "load"],
+        choices=[*IDS, "custom", "reference", "queue", "controls", "load", "cloud"],
         nargs="?",
     )
     test.add_argument(
@@ -203,12 +203,12 @@ def main():
             )
         scenarios = [*IDS, "queue", "controls"]
         if args.dynamic:
-            scenarios.extend(["custom", "load"])
+            scenarios.extend(["custom", "load", "cloud"])
         for name in scenarios if args.all else [args.scenario]:
             run(
                 name,
                 args.chrome,
-                args.dynamic or name in ("custom", "reference", "load"),
+                args.dynamic or name in ("custom", "reference", "load", "cloud"),
                 args.cors,
                 args.reference,
                 args.android,

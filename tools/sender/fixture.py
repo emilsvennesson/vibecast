@@ -61,9 +61,9 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path == "/load":
+        elif self.path in ("/load", "/cloud"):
             mime = "text/html"
-            body = b"<script>" + Path(__file__).with_name("load.js").read_bytes() + b"</script>"
+            body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
             mime = "text/html"
             body = b"<script>throw Error('fixture');</script>"
@@ -779,7 +779,42 @@ def exercise_load(cast, origin, cast_port):
     print("PASS load fields, queue context, two senders, seek and status interception")
 
 
+def exercise_cloud(cast, cast_port):
+    launch(cast, IDS["default"])
+    media_request(cast, "LOAD", queueData={"id": "collection"})
+
+    def check(client, order, current, loads):
+        mc = client.media_controller
+        wait_for("receiver queue playback", lambda: mc.status.title == f"Episode {current}"
+                 and mc.status.player_state == "PLAYING", 30)
+        status = media_request(client, "GET_STATUS")["status"][0]
+        assert status["queueData"]["id"] == "collection"
+        assert status["currentItemId"] == current
+        assert status["customData"] == {
+            "current": current, "active": current, "index": order.index(current),
+            "order": order, "title": "Season", "loads": loads,
+        }
+        assert media_request(client,"QUEUE_GET_ITEM_IDS","QUEUE_ITEM_IDS")["itemIds"] == order
+        return status["queueData"]["sequenceNumber"]
+
+    check(cast, [30, 50], 50, 1)
+    with connect("127.0.0.1", cast_port) as peer:
+        peer.media_controller.block_until_active(timeout=5)
+        media_request(peer,"QUEUE_NEXT")
+        check(cast, [30,50,70,90],70,2)
+        media_request(peer,"QUEUE_UPDATE",currentItemId=30)
+        check(peer, [30,50,70,90],30,3)
+        media_request(peer,"QUEUE_PREV")
+        order=[10,20,30,50,70,90]
+        assert check(cast,order,20,4) == check(peer,order,20,4)
+    cast.media_controller.stop()
+    wait_for("stop", lambda: cast.media_controller.status.player_state == "IDLE")
+    print("PASS receiver queue, asynchronous pages, stable IDs and two senders")
+
+
 def exercise(cast, name, origin, player, cast_port, dynamic):
+    if name == "cloud":
+        return exercise_cloud(cast, cast_port)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
     if name == "controls":
@@ -976,8 +1011,8 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls") else "/index.html"
         )
-        if name == "load":
-            origin.page = "/load"
+        if name in ("load","cloud"):
+            origin.page = "/" + name
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
         origin.manifest_hook = threading.Event()

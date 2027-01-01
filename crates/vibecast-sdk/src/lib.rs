@@ -236,6 +236,11 @@ pub trait AppSession: Send + Sync {
         self.resolve_media(ctx, request).await
     }
 
+    /// A receiver queue initializes LOAD before the host selects and resolves an item.
+    fn manages_queue(&self) -> bool {
+        false
+    }
+
     /// Enable ordered interception of standard media traffic. LOAD resolution
     /// stays on its cancellable task so a slow load cannot hold up the router.
     fn intercepts_media(&self) -> bool {

@@ -64,6 +64,7 @@ struct Job {
 }
 
 pub(super) struct Worker {
+    pub(super) manages_queue: bool,
     pub(super) origin: String,
     pub(super) client: Client,
     pub(super) cookies: Arc<Jar>,
@@ -306,7 +307,8 @@ async fn prepare(
     let (ready, rx) = oneshot::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
     let cookies = Arc::new(Jar::default());
-    let worker = Worker {
+    let mut worker = Worker {
+        manages_queue: false,
         cookies: cookies.clone(),
         origin: page.origin().ascii_serialization(),
         client: client.clone(),
@@ -351,7 +353,10 @@ async fn prepare(
                     return;
                 }
             };
-            if ready.send(Ok(names.clone())).is_err() {
+            let manages_queue = context
+                .with(|ctx| ctx.eval::<bool, _>("__managesQueue()"))
+                .unwrap_or(false);
+            if ready.send(Ok((names.clone(), manages_queue))).is_err() {
                 return;
             }
             // Resume background timers once a sender has activated this session.
@@ -446,10 +451,11 @@ async fn prepare(
             }
         })
         .map_err(|_| Error::Closed)?;
-    let names = tokio::time::timeout(TIME, rx)
+    let (names, manages_queue) = tokio::time::timeout(TIME, rx)
         .await
         .map_err(|_| Error::Limit)?
         .map_err(|_| Error::Closed)??;
+    worker.manages_queue = manages_queue;
     Ok((worker, name, names))
 }
 
@@ -722,6 +728,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.globals().set("__elements", elements)?;
         ctx.eval::<(), _>(include_str!("browser.js"))?;
         ctx.eval::<(), _>(include_str!("events.js"))?;
+        ctx.eval::<(), _>(include_str!("queue.js"))?;
         ctx.eval::<(), _>(include_str!("receiver.js"))?;
         let selector = Selector::parse("script").map_err(|_| Error::Invalid)?;
         for (i, tag) in document.select(&selector).enumerate() {

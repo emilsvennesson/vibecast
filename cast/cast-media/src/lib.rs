@@ -60,6 +60,8 @@ pub struct MediaSession {
     pub current_media: Option<MediaInfo>,
     pub volume: Volume,
     queue: Queue,
+    /// Allow a receiver-managed queue to supply stable item IDs.
+    pub receiver_queue: bool,
     /// Changes on every physical load, including transitions inside one media session.
     pub generation: i64,
     pub loading: bool,
@@ -81,6 +83,7 @@ impl MediaSession {
             current_media: None,
             volume,
             queue: Queue::default(),
+            receiver_queue: false,
             generation: 0,
             loading: false,
             pending: None,
@@ -399,7 +402,7 @@ impl MediaSession {
         if rate != 1.0 && !self.supports_rate(rate) {
             return None;
         }
-        let (queue, mut load) = Queue::from_load(request)?;
+        let (queue, mut load) = Queue::from_load(request, self.receiver_queue)?;
         load.playback_rate = Some(rate);
         self.playback_rate = rate;
         self.queue = queue;

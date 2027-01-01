@@ -412,6 +412,10 @@ impl AppSession for Session {
             .ok_or_else(network::invalid)
     }
 
+    fn manages_queue(&self) -> bool {
+        self.0.manages_queue
+    }
+
     fn intercepts_media(&self) -> bool {
         true
     }
@@ -456,7 +460,19 @@ impl AppSession for Session {
         // media fields alongside the receiver's full queue context.
         if data["type"] == "QUEUE_LOAD" {
             let mut queue = json!({});
-            for key in ["items", "startIndex", "startTime", "repeatMode", "shuffle"] {
+            for key in [
+                "items",
+                "startIndex",
+                "startTime",
+                "repeatMode",
+                "shuffle",
+                "id",
+                "entity",
+                "queueType",
+                "name",
+                "description",
+                "containerMetadata",
+            ] {
                 if let Some(value) = data.as_object_mut().and_then(|obj| obj.remove(key)) {
                     queue[key] = value;
                 }

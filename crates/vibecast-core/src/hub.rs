@@ -205,7 +205,7 @@ async fn run_app_session(
                 let id = data["requestId"].as_i64().unwrap_or_default();
                 // LOAD must wait for sender registration too. Its interceptor
                 // runs once, on the separate cancellable resolution task.
-                let result = if data["type"] == "LOAD" {
+                let result = if data["type"] == "LOAD" && !app.manages_queue() {
                     Ok(Some(data))
                 } else {
                     app.intercept_media(&ctx, Some(&sender_id), data).await
@@ -526,6 +526,7 @@ impl Handler for DeviceHub {
         };
 
         let mut coordinator = Coordinator::new(volume);
+        coordinator.receiver_queue = app.manages_queue();
         coordinator.playback_rate_range = self.capabilities.playback_rate_range;
         coordinator.track_control = self.capabilities.track_control;
         let session = Session {

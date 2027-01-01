@@ -17,6 +17,7 @@ pub(super) struct Queue {
     original_order: Option<Vec<i64>>,
     next_id: i64,
     pub explicit: bool,
+    receiver_ids: bool,
     pub custom_data: Option<Value>,
 }
 
@@ -46,15 +47,17 @@ impl Default for Queue {
             original_order: None,
             next_id: 1,
             explicit: false,
+            receiver_ids: false,
             custom_data: None,
         }
     }
 }
 
 impl Queue {
-    pub fn from_load(request: QueueLoadRequest) -> Option<(Self, LoadRequest)> {
+    pub fn from_load(request: QueueLoadRequest, receiver_ids: bool) -> Option<(Self, LoadRequest)> {
         let mut queue = Self {
             explicit: true,
+            receiver_ids,
             sequence: 1,
             description: request.description,
             repeat: request.repeat_mode.unwrap_or(RepeatMode::RepeatOff),
@@ -95,12 +98,25 @@ impl Queue {
         if items.is_empty() || self.items.len() + items.len() > MAX_ITEMS {
             return None;
         }
-        for item in items {
-            if item.item_id != 0 || !valid(item) {
+        let mut assigned: HashSet<_> = self.ids().into_iter().collect();
+        for item in items.iter() {
+            if !valid(item)
+                || (item.item_id != 0
+                    && (!self.receiver_ids
+                        || !(1..=i32::MAX as i64).contains(&item.item_id)
+                        || !assigned.insert(item.item_id)))
+            {
                 return None;
             }
-            item.item_id = self.next_id;
-            self.next_id += 1;
+        }
+        for item in items {
+            if item.item_id == 0 {
+                while assigned.contains(&self.next_id) {
+                    self.next_id += 1;
+                }
+                item.item_id = self.next_id;
+                self.next_id += 1;
+            }
             if item.media.content_id.trim().is_empty() {
                 item.media.content_id = format!("item-{}", item.item_id);
             }
@@ -426,7 +442,7 @@ mod tests {
             "requestId":1, "startIndex":1, "currentTime":8.0,
             "items":[{"media":{"contentId":"first"}},{"media":{"contentId":"second"},"startTime":3.0}]
         })).unwrap();
-        let (queue, load) = Queue::from_load(request).unwrap();
+        let (queue, load) = Queue::from_load(request, false).unwrap();
         assert_eq!(load.current_time, 8.0);
         queue
     }
@@ -435,6 +451,18 @@ mod tests {
         fields["requestId"] = json!(7);
         fields["mediaSessionId"] = json!(2);
         serde_json::from_value(fields).unwrap()
+    }
+
+    #[test]
+    fn receiver_can_mix_stable_and_automatic_ids_without_collisions() {
+        let request: QueueLoadRequest = serde_json::from_value(json!({"requestId":1,
+            "items":[{"media":{"contentId":"first"}},{"itemId":1,"media":{"contentId":"second"}}]}))
+        .unwrap();
+        assert!(Queue::from_load(request.clone(), false).is_none());
+        let (mut queue, _) = Queue::from_load(request.clone(), true).unwrap();
+        assert_eq!(queue.ids(), [2, 1]);
+        let mut duplicate = request.items;
+        assert!(queue.assign_ids(&mut duplicate).is_none());
     }
 
     #[test]

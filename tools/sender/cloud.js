@@ -1,0 +1,40 @@
+// The sender knows only the collection ID. Each page has non-sequential IDs.
+const f = cast.framework, context = f.CastReceiverContext.getInstance();
+const player = context.getPlayerManager();
+const manager = player.getQueueManager();
+let current = 0, loads = 0;
+async function page(ids) {
+  await new Promise(resolve => setTimeout(resolve, 20));
+  return ids.map(id => {
+    const item = new f.messages.QueueItem(id);
+    item.media = new f.messages.MediaInformation();
+    item.media.contentId = "episode-" + id;
+    item.media.contentType = "audio/wav";
+    item.media.metadata = {title:"Episode " + id};
+    return item;
+  });
+}
+class Collection extends f.QueueBase {
+  async initialize(request) {
+    if (request.queueData?.id !== "collection") return null;
+    const queue = new f.messages.QueueData("collection", "Episodes", "Test",
+      f.messages.RepeatMode.REPEAT_OFF, await page([30, 50]), 1, 0);
+    queue.containerMetadata = {title:"Season"};
+    return queue;
+  }
+  async nextItems(id) { return id === 50 ? page([70,90]) : null; }
+  async prevItems(id) { return id === 30 ? page([10,20]) : null; }
+  onCurrentItemIdChanged(id) { current = id; }
+}
+player.setMessageInterceptor("LOAD", request => {
+  loads++;
+  request.media.contentUrl = location.origin + "/audio.wav";
+  return request;
+});
+player.setMessageInterceptor("MEDIA_STATUS", status => {
+  status.customData = {current,loads,index:manager.getCurrentItemIndex(),
+    active:manager.getCurrentItem()?.itemId, title:manager.getContainerMetadata()?.title,
+    order:manager.getItems().map(item=>item.itemId)};
+  return status;
+});
+context.start({queue:new Collection()});

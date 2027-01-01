@@ -74,6 +74,9 @@
     if (actions.length >= 32) throw Error("action limit");
     actions.push(action);
   };
+  const queue = globalThis.__queue;
+  delete globalThis.__queue;
+  globalThis.__managesQueue = () => queue.enabled();
   const events = globalThis.__playerEvents;
   delete globalThis.__playerEvents;
   async function emit(event) {
@@ -254,6 +257,8 @@
   const unsupported = () => Object.assign(new ErrorData("INVALID_REQUEST"), {reason:"NOT_SUPPORTED"});
   async function interceptMedia(data, senderId) {
     let {type, requestId, mediaSessionId} = data;
+    if (senderId != null && type === "LOAD") return queue.initialize(data);
+    if (senderId == null && type === "QUEUE_CHANGE") queue.change(data);
     if (senderId != null && (type === "QUEUE_NEXT" || type === "QUEUE_PREV")) {
       data.jump = type === "QUEUE_NEXT" ? 1 : -1;
       type = data.type = "QUEUE_UPDATE";
@@ -264,6 +269,7 @@
       if (!data.status.length) available = null;
       for (const entry of data.status) {
         const id = entry.mediaSessionId;
+        await queue.status(entry);
         available = entry.supportedMediaCommands;
         entry.supportedMediaCommands = currentCommands();
         const updated = intercept ? await intercept(entry) : entry;
@@ -285,7 +291,9 @@
     if (!updated || typeof updated !== "object") throw TypeError("invalid media message");
     if (updated instanceof ErrorData) return updated;
     const message = {...updated,type,requestId,mediaSessionId};
-    return senderId != null && denied(message) ? unsupported() : message;
+    if (senderId == null) return message;
+    if (denied(message)) return unsupported();
+    return queue.request(message);
   }
   const player = {
     broadcastStatus(includeMedia = false, requestId = 0, customData = null, includeQueueItems = false) {
@@ -324,7 +332,7 @@
       if (publicId) enqueue({type:"information", broadcast,
         data:{...info, contentId:publicId, contentUrl:undefined}});
     },
-    getQueueManager: () => null,
+    getQueueManager: () => queue.manager,
     getBreakManager: () => ({}),
     getCurrentTimeSec: () => state.currentTime ?? 0,
     getDurationSec: () => state.duration ?? 0,
@@ -497,6 +505,7 @@
       enqueue({type: "send", namespace, data, senderId: id, broadcast: id == null});
     },
     start(options = {}) {
+      queue.start(options?.queue);
       configured = options?.supportedCommands != null;
       supported = options?.supportedCommands ?? Command.ALL_BASIC_MEDIA;
       enforce = options?.enforceSupportedCommands === true;
@@ -623,7 +632,7 @@
       ContentProtection: {WIDEVINE: "com.widevine.alpha", PLAYREADY: "com.microsoft.playready",
                           CLEARKEY: "org.w3.clearkey"},
       NetworkRequestInfo, NetworkResponseInfo,
-      CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: Empty,
+      CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: queue.QueueBase, QueueManager: queue.QueueManager,
       LoggerLevel: names, events,
       system: {
         Event:SystemEvent, SenderConnectedEvent, SenderDisconnectedEvent, Message,
@@ -639,6 +648,8 @@
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
       messages: {
+        QueueData:queue.QueueData, QueueItem:queue.QueueItem, RepeatMode:values("REPEAT_OFF REPEAT_ALL REPEAT_SINGLE REPEAT_ALL_AND_SHUFFLE"),
+        QueueType: names, ContainerMetadata: Empty,
         GetStatusOptions: Object.freeze({NO_METADATA:1, NO_QUEUE_ITEMS:2}),
         MessageType: messageTypes, StreamType: names, MediaInformation: Empty,
         MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command,
