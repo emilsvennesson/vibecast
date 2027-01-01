@@ -1,5 +1,5 @@
 //! XHR runs off the JS thread. A response can stay open while
-//! senders issue commands. Only bounded text chunks cross back into the realm.
+//! senders issue commands. Binary chunks travel separately from JSON.
 use super::{media_url, Error, Host, Result, MAX};
 use reqwest::{cookie::CookieStore, header};
 use serde_json::json;
@@ -9,10 +9,13 @@ use tokio::{
     task::JoinHandle,
 };
 
+type Event = (u32, String, Option<Vec<u8>>, bool);
+const BINARY_LIMIT: usize = 16 * 1024 * 1024;
+
 pub(super) struct Requests {
     pending: RefCell<HashMap<u32, JoinHandle<()>>>,
-    tx: mpsc::Sender<(u32, String, bool)>,
-    rx: Mutex<mpsc::Receiver<(u32, String, bool)>>,
+    tx: mpsc::Sender<Event>,
+    rx: Mutex<mpsc::Receiver<Event>>,
 }
 
 impl Default for Requests {
@@ -45,36 +48,37 @@ impl Requests {
         !self.pending.borrow().is_empty()
     }
 
-    pub(super) async fn next(&self) -> String {
+    pub(super) async fn next(&self) -> (String, Option<Vec<u8>>) {
         loop {
-            let (id, event, done) = self.rx.lock().await.recv().await.expect("host owns sender");
+            let (id, event, bytes, done) =
+                self.rx.lock().await.recv().await.expect("host owns sender");
             if self.pending.borrow().contains_key(&id) {
                 if done {
                     self.pending.borrow_mut().remove(&id);
                 }
-                return event;
+                return (event, bytes);
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         &self,
         host: &Host,
         id: u32,
         raw: &str,
         fields: &str,
-        body: Option<String>,
+        body: Option<Vec<u8>>,
         mode: &str,
+        binary: bool,
     ) -> Result<()> {
         let url = media_url(raw).ok_or(Error::Invalid)?;
         let cross = url.origin() != host.page.origin();
-        let preflight = cross && (body.is_some() || fields != "[]");
-        let cost = if preflight { 2 } else { 1 };
+
         if host.expired()
             || self.pending.borrow().len() >= 8
             || self.pending.borrow().contains_key(&id)
             || fields.len() > 8192
-            || host.requests.get() + cost > 32
         {
             return Err(Error::Limit);
         }
@@ -82,6 +86,11 @@ impl Requests {
             return Err(Error::Limit);
         }
         let headers = super::request_headers(fields)?;
+        let preflight = cross && (body.is_some() || headers.keys().any(|k| k != header::RANGE));
+        let cost = if preflight { 2 } else { 1 };
+        if host.requests.get() + cost > 32 {
+            return Err(Error::Limit);
+        }
         let jar = match mode {
             "include" => Some(host.cookies.clone()),
             "same-origin" if !cross => Some(host.cookies.clone()),
@@ -105,11 +114,11 @@ impl Requests {
                     )
                     .await?;
                 }
-                let mut request = if let Some(text) = body {
+                let mut request = if let Some(bytes) = body {
                     client
                         .post(url.clone())
                         .header(header::ORIGIN, &origin)
-                        .body(text)
+                        .body(bytes)
                 } else if cross {
                     client.get(url.clone()).header(header::ORIGIN, &origin)
                 } else {
@@ -130,18 +139,29 @@ impl Requests {
                 if cross {
                     super::check_origin(response.headers(), &origin, jar.is_some())?;
                 }
-                if let Some(jar) = jar {
+                if let Some(jar) = &jar {
                     jar.set_cookies(
                         &mut response.headers().get_all(header::SET_COOKIE).iter(),
                         &url,
                     );
                 }
-                read(response, id, &tx).await
+                let expose_range = !cross
+                    || response
+                        .headers()
+                        .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                        .iter()
+                        .filter_map(|v| v.to_str().ok())
+                        .flat_map(|v| v.split(','))
+                        .any(|v| {
+                            v.trim().eq_ignore_ascii_case("content-range")
+                                || (v.trim() == "*" && jar.is_none())
+                        });
+                read(response, id, binary, expose_range, &tx).await
             }
             .await;
             let ok = result.is_ok();
             let event = json!({"type":"xhr","id":id,"done":true,"ok":ok}).to_string();
-            let _ = tx.send((id, event, true)).await;
+            let _ = tx.send((id, event, None, true)).await;
         });
         self.pending.borrow_mut().insert(id, task);
         Ok(())
@@ -151,7 +171,9 @@ impl Requests {
 async fn read(
     mut response: reqwest::Response,
     id: u32,
-    tx: &mpsc::Sender<(u32, String, bool)>,
+    binary: bool,
+    expose_range: bool,
+    tx: &mpsc::Sender<Event>,
 ) -> Result<()> {
     let status = response.status().as_u16();
     let headers: std::collections::BTreeMap<_, _> = response
@@ -167,18 +189,31 @@ async fn read(
                     | "expires"
                     | "content-language"
                     | "pragma"
-            )
+            ) || (expose_range && *k == header::CONTENT_RANGE)
         })
         .filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?)))
         .collect();
     let event = json!({"type":"xhr","id":id,"status":status,"headers":headers}).to_string();
-    tx.send((id, event, false))
+    tx.send((id, event, None, false))
         .await
         .map_err(|_| Error::Closed)?;
     let mut total = 0;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::Fetch)? {
         total += chunk.len();
+        if binary {
+            if total > BINARY_LIMIT {
+                return Err(Error::Limit);
+            }
+            // Bound queued bytes even when a server sends a very large chunk.
+            for part in chunk.chunks(64 * 1024) {
+                let event = json!({"type":"xhr","id":id}).to_string();
+                tx.send((id, event, Some(part.to_vec()), false))
+                    .await
+                    .map_err(|_| Error::Closed)?;
+            }
+            continue;
+        }
         if total > MAX {
             return Err(Error::Limit);
         }
@@ -192,7 +227,7 @@ async fn read(
         if len > 0 {
             let text = std::str::from_utf8(&bytes[..len]).map_err(|_| Error::Invalid)?;
             let event = json!({"type":"xhr","id":id,"chunk":text}).to_string();
-            tx.send((id, event, false))
+            tx.send((id, event, None, false))
                 .await
                 .map_err(|_| Error::Closed)?;
             bytes.drain(..len);

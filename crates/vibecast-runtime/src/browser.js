@@ -266,18 +266,38 @@
 (() => {
   const pending = new Map();
   let nextId = 1;
-  // Text payloads only. Binary responses and object URLs are unsupported.
+  const blobs = new WeakMap();
+  function bytesOf(value) {
+    if (blobs.has(value)) return blobs.get(value);
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
+    return __encodeUtf8(String(value));
+  }
+  function join(parts) {
+    const data = new Uint8Array(parts.reduce((size,part) => size + part.byteLength,0));
+    let offset = 0;
+    for (const part of parts) {
+      data.set(part,offset);
+      offset += part.byteLength;
+    }
+    return data;
+  }
   globalThis.Blob = class Blob {
     constructor(parts = [], options = {}) {
-      this.type = options.type ?? "";
-      this.data = parts.join("");
-      this.size = encodeURIComponent(this.data).replace(/%../g,"_").length;
+      const type = String(options.type ?? "");
+      this.type = /[^\x20-\x7e]/.test(type) ? "" : type.toLowerCase();
+      blobs.set(this,join(Array.from(parts,bytesOf)));
     }
-    async text() { return this.data; }
+    get size() { return blobs.get(this).byteLength; }
+    slice(start, end, type = "") {
+      return new Blob([blobs.get(this).subarray(start,end)],{type});
+    }
+    async arrayBuffer() { return blobs.get(this).slice().buffer; }
+    async text() { return __decodeUtf8(blobs.get(this).toBase64()); }
   };
-  globalThis.__xhrEvent = raw => {
+  globalThis.__xhrEvent = (raw, bytes) => {
     const event = JSON.parse(raw);
-    pending.get(event.id)?.(event);
+    pending.get(event.id)?.(event,bytes);
   };
   globalThis.XMLHttpRequest = class XMLHttpRequest extends EventTarget {
     static HEADERS_RECEIVED = 2;
@@ -286,6 +306,9 @@
     readyState = 0;
     status = 0;
     responseText = "";
+    responseType = "";
+    #parts = [];
+    #loaded = 0;
     #headers = {};
     #responseHeaders = new Map();
     #id;
@@ -301,6 +324,8 @@
       this.url = new URL(url,location.href);
       this.#headers = {};
       this.#responseHeaders.clear();
+      this.#parts = [];
+      this.#loaded = 0;
       this.responseText = "";
       this.response = null;
       this.status = 0;
@@ -315,28 +340,39 @@
       if (this.#id) {
         pending.delete(this.#id);
         __xhrAbort(this.#id);
+        this.#parts = [];
         this.#id = null;
       }
       this.readyState = 0;
       this.dispatchEvent({type:"abort", target:this});
     }
-    #receive(event) {
+    #receive(event, bytes) {
       if (event.status) {
         this.status = event.status;
         this.#responseHeaders = new Map(Object.entries(event.headers ?? {}));
         this.#change(2);
-      } else if (event.chunk) {
-        this.responseText += event.chunk;
-        if (!this.responseType || this.responseType === "text") this.response = this.responseText;
+      } else if (bytes || event.chunk) {
+        if (bytes) {
+          this.#parts.push(bytes);
+          this.#loaded += bytes.byteLength;
+        } else {
+          this.responseText += event.chunk;
+          if (!this.responseType || this.responseType === "text") this.response = this.responseText;
+          this.#loaded += __encodeUtf8(event.chunk).byteLength;
+        }
         this.#change(3);
-        this.dispatchEvent({type:"progress",target:this});
+        this.dispatchEvent({type:"progress",target:this,loaded:this.#loaded});
       } else if (event.done) {
         pending.delete(this.#id);
         this.#id = null;
         if (event.ok && this.responseType === "json") {
           try { this.response = JSON.parse(this.responseText); } catch { this.response = null; }
         }
-        if (!event.ok) this.status = 0;
+        if (event.ok && this.responseType === "arraybuffer") this.response = join(this.#parts).buffer;
+        if (event.ok && this.responseType === "blob")
+          this.response = new Blob(this.#parts,{type:this.getResponseHeader("content-type") ?? ""});
+        this.#parts = [];
+        if (!event.ok) { this.status = 0; this.response = null; }
         this.#change(4);
         this.dispatchEvent({type:event.ok ? "load" : "error",target:this});
         this.dispatchEvent({type:"loadend",target:this});
@@ -345,14 +381,15 @@
     send(body, mode = this.withCredentials ? "include" : "same-origin") {
       if (this.readyState !== 1 || this.#id) throw Error("request not open");
       const id = this.#id = nextId++;
-      pending.set(id, event => this.#receive(event));
+      pending.set(id, (event,bytes) => this.#receive(event,bytes));
       const fail = () => pending.get(id)?.({done:true, ok:false});
-      if (body instanceof Blob) {
-        if (body.type) this.setRequestHeader("content-type",body.type);
-        body = body.data;
-      }
-      const data = this.#method === "POST" ? String(body ?? "") : null;
-      if (!__xhrStart(id,this.url.href,JSON.stringify(Object.entries(this.#headers)),data,mode))
+      if (body instanceof Blob && body.type &&
+          !Object.keys(this.#headers).some(k => k.toLowerCase() === "content-type"))
+        this.setRequestHeader("content-type",body.type);
+      const data = this.#method === "POST" ? bytesOf(body ?? "") : null;
+      const binary = this.responseType === "arraybuffer" || this.responseType === "blob";
+      if (data?.length > 256*1024 ||
+          !__xhrStart(id,this.url.href,JSON.stringify(Object.entries(this.#headers)),data?.toBase64() ?? null,mode,binary))
         Promise.resolve().then(fail);
     }
   };

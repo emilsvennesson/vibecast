@@ -1587,6 +1587,140 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn binary_fetch_and_xhr_preserve_views_blobs_and_invalid_utf8() {
+        use wiremock::matchers::{header, method};
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const res=await fetch("/bytes");
+            const copy=res.clone();
+            const buf=await res.arrayBuffer();
+            if (!res.bodyUsed || buf.byteLength!==3000000) throw Error();
+            let consumed=false;
+            try { await res.text(); } catch { consumed=true; }
+            if (!consumed) throw Error();
+            const data=new Uint8Array(buf);
+            if (data[2999999]!==255 || data[4]!==128) throw Error();
+            data[4]=42;
+            const blob=await copy.blob();
+            if (blob.type!=="application/octet-stream" || blob.size!==3000000) throw Error();
+            const part=blob.slice(2,5);
+            const view=new Uint8Array([0,255,1,0]).subarray(1,3);
+            const request=new Blob(["å",part,view], {type:"application/octet-stream"});
+            view[0]=0;
+            const bytes=await new Promise((resolve,reject)=>{
+              const x=new XMLHttpRequest();
+              x.open("POST","/upload");
+              x.responseType="blob";
+              x.onerror=reject;
+              x.onload=()=>resolve(x.response.arrayBuffer());
+              x.send(request);
+            });
+            const result=await fetch("/view",{method:"POST",body:new DataView(bytes,1,2)});
+            r.media.contentUrl=await result.text();
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let mut bytes = vec![0xff; 3_000_000];
+        bytes[2..5].copy_from_slice(&[0, 254, 128]);
+        Mock::given(path("/bytes"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(bytes)
+                    .insert_header("content-type", "application/octet-stream"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/upload"))
+            .and(header("content-type", "application/octet-stream"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![9, 255, 0, 9]))
+            .mount(&server)
+            .await;
+        Mock::given(path("/view"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("https://media.example/stream"),
+            )
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let media = session
+            .resolve_media(&context(), &load("binary"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some("https://media.example/stream")
+        );
+        let requests = server.received_requests().await.unwrap();
+        let body = |p: &str| &requests.iter().find(|r| r.url.path() == p).unwrap().body;
+        assert_eq!(body("/upload"), &[195, 165, 0, 254, 128, 255, 1]);
+        assert_eq!(body("/view"), &[255, 0]);
+    }
+
+    #[tokio::test]
+    async fn single_range_reads_check_origin_and_header_visibility() {
+        use wiremock::matchers::{header, method};
+        let cdn = MockServer::start().await;
+        let script = r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const name=r.media.contentId;
+            const range=name==="multiple"?"bytes=1-2,4-5":"bytes=1-2";
+            const res=await fetch("CDN/"+name,{headers:{Range:range}});
+            const visible=res.headers.get("Content-Range");
+            if (visible !== (name==="open" ? "bytes 1-2/3" : null)) throw Error();
+            if (res.status!==206 || new Uint8Array(await res.arrayBuffer())[1]!==255) throw Error();
+            r.media.contentUrl="https://media.example/stream";
+            return r;
+          });
+          c.start();
+        "#
+        .replace("CDN", &cdn.uri());
+        let (_server, resolver) = fixture(&script).await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        for name in ["open", "hidden", "denied"] {
+            let mut response = ResponseTemplate::new(206)
+                .insert_header("content-range", "bytes 1-2/3")
+                .set_body_bytes(vec![0, 255]);
+            if name != "denied" {
+                response = response.insert_header("access-control-allow-origin", "*");
+            }
+            if name == "open" {
+                response = response.insert_header("access-control-expose-headers", "Content-Range");
+            }
+            Mock::given(method("GET"))
+                .and(path(format!("/{name}")))
+                .and(header("range", "bytes=1-2"))
+                .respond_with(response)
+                .expect(1)
+                .mount(&cdn)
+                .await;
+            assert_eq!(
+                session.resolve_media(&context(), &load(name)).await.is_ok(),
+                name != "denied"
+            );
+        }
+        assert!(session
+            .resolve_media(&context(), &load("multiple"))
+            .await
+            .is_err());
+        assert_eq!(cdn.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
     async fn xhr_requires_preflight_for_remote_posts_and_exposes_loading_state() {
         use wiremock::matchers::{body_string, header, method};
         let other = MockServer::start().await;

@@ -622,6 +622,7 @@
     return new Promise((resolve,reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open(req.method, req.url);
+      xhr.responseType = "blob";
       for (const [k,v] of req.headers) xhr.setRequestHeader(k,v);
       xhr.onerror = () => reject(new TypeError("fetch failed"));
       xhr.onload = () => {
@@ -630,11 +631,21 @@
           const index = line.indexOf(":");
           if (index > 0) headers.set(line.slice(0,index),line.slice(index+1).trim());
         }
-        const {status,responseText:text} = xhr;
-        const response = () => ({
-          url:req.url, ok:status>=200 && status<300, status, headers, clone:response,
-          text:async () => text, json:async () => JSON.parse(text),
-        });
+        const {status,response:body} = xhr;
+        const response = () => {
+          let used = false;
+          const check = () => { if (used) throw TypeError("body already consumed"); };
+          const consume = () => { check(); used = true; return body; };
+          return {
+            url:req.url, ok:status>=200 && status<300, status, headers:new Headers(headers),
+            get bodyUsed() { return used; },
+            clone() { check(); return response(); },
+            async blob() { return consume(); },
+            async arrayBuffer() { return consume().arrayBuffer(); },
+            async text() { return consume().text(); },
+            async json() { return JSON.parse(await consume().text()); },
+          };
+        };
         resolve(response());
       };
       xhr.send(req.body,req.credentials);
@@ -743,7 +754,7 @@
     if (event.type === "timer") {
       await __tick();
     } else if (event.type === "xhr") {
-      __xhrEvent(input);
+      __xhrEvent(input,bytes);
     } else if (event.type === "PRELOAD") {
       const current = config;
       try {

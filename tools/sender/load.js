@@ -44,6 +44,25 @@ player.setMessageInterceptor("LOAD", request => {
 player.setMediaPlaybackInfoHandler(async (request, config) => {
   if (!request.resolved || config.shakaConfig.fixture.used) return null;
   config.shakaConfig.fixture.used = true;
+  // Read a RIFF header through each binary API before allowing the load.
+  const range = await fetch("/audio.wav",{headers:{Range:"bytes=0-43"}});
+  if (range.status !== 206 || !range.headers.get("content-range")?.startsWith("bytes 0-43/"))
+    throw Error();
+  const header = new DataView(await range.arrayBuffer());
+  if (header.byteLength !== 44 || header.getUint32(0) !== 0x52494646) throw Error();
+  await new Promise((resolve,reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET","/audio.wav");
+    xhr.responseType = "arraybuffer";
+    xhr.setRequestHeader("Range","bytes=8-11");
+    xhr.onload = () => {
+      if (xhr.response.byteLength !== 4 || new DataView(xhr.response).getUint32(0) !== 0x57415645)
+        reject(Error());
+      else resolve();
+    };
+    xhr.onerror = reject;
+    xhr.send();
+  });
   if (request.customData.url.endsWith("/unresolved.mpd")) {
     config.segmentRequestHandler = async info => {
       if (!info.url.includes("/hook-")) throw Error();

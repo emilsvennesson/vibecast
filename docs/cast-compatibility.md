@@ -478,15 +478,19 @@ support and changes across periods.
    streams to the registered player.
 
 [Browser emulation](../crates/vibecast-runtime/src/browser.js) provides a
-partial DOM, timers, storage and text-oriented networking. The
-[XHR reader](../crates/vibecast-runtime/src/worker/xhr.rs) assumes UTF-8.
-The [worker](../crates/vibecast-runtime/src/worker.rs) has a 2 MiB response
-limit on this path, an 8-second execution budget and a 64 MiB JS heap. Four
-seconds at 20 Mb/s is about 10 MB. The JS limit does not apply to ordinary
-native stream relay. Increasing it alone would still corrupt binary data.
+partial DOM, timers, storage and binary networking. The
+[XHR reader](../crates/vibecast-runtime/src/worker/xhr.rs) delivers binary
+chunks of at most 64 KiB outside JSON. Binary responses (including fetch)
+are capped at 16 MiB, streaming text XHR at 2 MiB and POST bodies at 256 KiB.
+The worker has an 8-second execution budget and a 64 MiB JS heap. Four
+seconds at 20 Mb/s is about 10 MB. Concurrent requests and copies share the
+heap. Ordinary native stream relay is independent of these limits.
 
-- Add binary fetch/XHR, typed-array and Blob bodies, streaming and cancellation,
-  correct response types and object URL lifetime. Test cookie scope, preflight,
+`test load` requires single-range binary fetch and XHR before playback.
+Runtime tests cover a 3 MB binary response, sliced views, Blob uploads,
+response consumption, clones, cross-origin range reads and preflight.
+
+- Add streaming and cancellation, object URL lifetime and tests for
   redirects, abort and timeout. Check app dependencies on persistent storage,
   DOM events, workers and other browser APIs separately from the CAF inventory.
 - Follow the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)

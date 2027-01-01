@@ -371,7 +371,7 @@ async fn prepare(
                         job = jobs.recv() => Ok(job),
                         event = host.xhr.next(), if active.is_some() => Err(event),
                         _ = tokio::time::sleep(Duration::from_millis(delay.unwrap_or_default())),
-                            if delay.is_some() => Err(r#"{"type":"timer"}"#.into()),
+                            if delay.is_some() => Err((r#"{"type":"timer"}"#.into(), None)),
                     }
                 });
                 if host.cancelled.load(Ordering::Relaxed) {
@@ -397,7 +397,7 @@ async fn prepare(
                         active = Some(ctx);
                         (input, body, Some(reply))
                     }
-                    Err(event) => (event, None, None),
+                    Err((event, bytes)) => (event, bytes, None),
                 };
                 host.deadline.set(Instant::now() + TIME);
                 host.requests.set(0);
@@ -608,9 +608,12 @@ fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
         let event = host.handle.block_on(async {
             tokio::time::timeout(delay.min(Duration::from_millis(50)), host.xhr.next()).await
         });
-        if let Ok(event) = event {
+        if let Ok((event, body)) = event {
             let handler: Function = ctx.globals().get("__xhrEvent")?;
-            handler.call::<_, ()>((event,))?;
+            let bytes = body
+                .map(|v| rquickjs::TypedArray::<u8>::new_copy(ctx.clone(), v))
+                .transpose()?;
+            handler.call::<_, ()>((event, bytes))?;
             break;
         }
     }
@@ -676,12 +679,32 @@ fn request_headers(fields: &str) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
     for (key, value) in pairs {
         let name = header::HeaderName::from_bytes(key.as_bytes()).map_err(|_| Error::Invalid)?;
-        if name != header::CONTENT_TYPE && !name.as_str().starts_with("x-") {
+        if name == header::RANGE {
+            // Permit only a CORS-safelisted single byte range.
+            let (start, end) = value
+                .strip_prefix("bytes=")
+                .and_then(|v| v.split_once('-'))
+                .ok_or(Error::Invalid)?;
+            if value.len() > 128
+                || headers.contains_key(header::RANGE)
+                || !start.bytes().chain(end.bytes()).all(|b| b.is_ascii_digit())
+                || start.is_empty()
+                || (!end.is_empty()
+                    && start.parse::<u64>().map_err(|_| Error::Invalid)?
+                        > end.parse::<u64>().map_err(|_| Error::Invalid)?)
+            {
+                return Err(Error::Invalid);
+            }
+        } else if name != header::CONTENT_TYPE && !name.as_str().starts_with("x-") {
             return Err(Error::Invalid);
         }
         headers.insert(name, value.parse().map_err(|_| Error::Invalid)?);
     }
     Ok(headers)
+}
+
+fn encode_utf8(ctx: Ctx<'_>, value: String) -> rquickjs::Result<rquickjs::TypedArray<'_, u8>> {
+    rquickjs::TypedArray::new_copy(ctx, value.as_bytes())
 }
 
 fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
@@ -700,13 +723,34 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
             .set("__capabilities", host.capabilities.as_str())?;
         ctx.globals()
             .set("__url", Function::new(ctx.clone(), parse_url)?)?;
+        ctx.globals()
+            .set("__encodeUtf8", Function::new(ctx.clone(), encode_utf8)?)?;
+        ctx.globals().set(
+            "__decodeUtf8",
+            Function::new(ctx.clone(), |encoded: String| {
+                STANDARD
+                    .decode(encoded)
+                    .ok()
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            })?,
+        )?;
         let xhr = host.clone();
         ctx.globals().set(
             "__xhrStart",
             Function::new(
                 ctx.clone(),
-                move |id: u32, raw: String, fields: String, body: Option<String>, mode: String| {
-                    xhr.xhr.start(&xhr, id, &raw, &fields, body, &mode).is_ok()
+                move |id: u32,
+                      raw: String,
+                      fields: String,
+                      body: Option<String>,
+                      mode: String,
+                      binary: bool| {
+                    let Ok(bytes) = body.map(|s| STANDARD.decode(s)).transpose() else {
+                        return false;
+                    };
+                    xhr.xhr
+                        .start(&xhr, id, &raw, &fields, bytes, &mode, binary)
+                        .is_ok()
                 },
             )?,
         )?;
