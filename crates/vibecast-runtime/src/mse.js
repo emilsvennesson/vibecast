@@ -1,5 +1,5 @@
 // One attached media element per receiver. Native storage outlives the URL.
-globalThis.__installMediaSource = (canDisplayType, position, load, windowChanged) => {
+globalThis.__installMediaSource = (canDisplayType, position, load, windowChanged, durationChanged) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const makeRoom = __makeMediaRoom;
   for (const key of ["__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
@@ -14,7 +14,18 @@ globalThis.__installMediaSource = (canDisplayType, position, load, windowChanged
     if (!source.requested || source.sent || !source.sourceBuffers.length ||
         source.sourceBuffers.some(b => !b.buffered.length)) return;
     source.sent = true;
-    load(source.element,source.id);
+    load(source.element,source.id,source.duration);
+  }
+  function setDuration(source, duration) {
+    const el = source.element;
+    const changed = !Object.is(el.duration,duration);
+    el.duration = duration;
+    const end = duration === Infinity && el.buffered.length ? el.buffered.end(0) : duration;
+    el.seekable = ranges(Number.isFinite(end) ? [0,end] : null);
+    if (changed) {
+      if (source.sent && Number.isFinite(duration)) durationChanged(el,duration);
+      fire(el,"durationchange");
+    }
   }
   function updateRanges(source) {
     const tracks = source.sourceBuffers;
@@ -22,6 +33,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, windowChanged
       const a = Math.max(...tracks.map(b => b.buffered.start(0)));
       const b = Math.min(...tracks.map(b => b.buffered.end(0)));
       source.element.buffered = ranges(b>a ? [a,b] : null);
+      const duration = Number.isNaN(source.duration) ? Infinity : source.duration;
+      setDuration(source,Math.max(duration,...tracks.map(t => t.buffered.end(0))));
     }
   }
   class SourceBuffer extends EventTarget {
@@ -100,7 +113,15 @@ globalThis.__installMediaSource = (canDisplayType, position, load, windowChanged
     readyState = "closed";
     sourceBuffers = [];
     activeSourceBuffers = this.sourceBuffers;
-    duration = NaN;
+    get duration() {
+      return this.readyState === "closed" ? NaN : this.element.duration;
+    }
+    set duration(value) {
+      if (typeof value !== "number" || !(value >= 0)) throw TypeError();
+      if (this.readyState !== "open" || this.sourceBuffers.some(b => b.updating ||
+          (b.buffered.length && b.buffered.end(0) > value))) throw Error("InvalidStateError");
+      setDuration(this,value);
+    }
     addSourceBuffer(type) {
       if (this.readyState !== "open") throw Error("InvalidStateError");
       if (!MediaSource.isTypeSupported(type)) throw Error("NotSupportedError");
@@ -114,7 +135,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, windowChanged
       if (error || this.readyState !== "open" || this.sourceBuffers.some(b=>b.updating) ||
           !end(this.id,false)) throw Error("InvalidStateError");
       this.readyState = "ended";
-      this.duration = Math.max(...this.sourceBuffers.map(b => b.buffered.end(0)));
+      setDuration(this,Math.max(...this.sourceBuffers.map(b => b.buffered.end(0))));
       fire(this,"sourceended");
     }
   }
@@ -130,12 +151,16 @@ globalThis.__installMediaSource = (canDisplayType, position, load, windowChanged
         old.sourceBuffers.length = 0;
         end(old.id,true);
         old.readyState = "closed";
+        old.element.duration = NaN;
+        old.element.buffered = old.element.seekable = ranges(null);
         fire(old,"sourceclose");
       }
       if (!(source instanceof MediaSource)) return;
       active = source;
       source.id = open();
       source.element = el;
+      el.duration = NaN;
+      el.buffered = el.seekable = ranges(null);
       el.currentSrc = el.src;
       source.requested = el.autoplay || el.hasAttribute("autoplay");
       source.sent = false;

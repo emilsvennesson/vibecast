@@ -381,7 +381,7 @@ impl MediaResources for Presentation {
             "index.m3u8"
         }
     }
-    fn seekable_range(&self) -> Option<vibecast_sdk::LiveSeekableRange> {
+    fn buffered(&self) -> Option<vibecast_sdk::MediaBuffer> {
         let state = self.0.lock().ok()?;
         let mut start = 0.0_f64;
         let mut end = f64::INFINITY;
@@ -390,12 +390,7 @@ impl MediaResources for Presentation {
             start = start.max(first);
             end = end.min(last);
         }
-        (end.is_finite() && start < end).then_some(vibecast_sdk::LiveSeekableRange {
-            start,
-            end,
-            is_moving_window: true,
-            is_live_done: state.ended,
-        })
+        (end.is_finite() && start < end).then_some(vibecast_sdk::MediaBuffer { start, end })
     }
 
     fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
@@ -608,7 +603,7 @@ mod tests {
             .unwrap();
         assert_eq!(starts[1], 6.0);
         assert!((starts[0] - starts[1]).abs() < 0.01);
-        let range = source.seekable_range().unwrap();
+        let range = source.buffered().unwrap();
         assert_eq!((range.start, range.end), (starts[0], 20.0));
     }
 
@@ -663,9 +658,8 @@ mod tests {
         assert_eq!(final_list.media_sequence, 6);
         assert_eq!(final_list.segments.num_elements(), 3);
         assert!(source.end());
-        let range = source.seekable_range().unwrap();
+        let range = source.buffered().unwrap();
         assert_eq!((range.start, range.end), (12., 18.));
-        assert!(range.is_live_done && range.is_moving_window);
         assert_eq!(final_list.segments[2].uri(), "audio-8.m4s");
     }
 

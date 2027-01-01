@@ -61,12 +61,20 @@ pub enum StreamSource {
     Files(MediaFiles),
 }
 
+/// Presentation seconds retained in a generated media source. This describes
+/// the local cache, independent of any live DVR window or decoder buffer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MediaBuffer {
+    pub start: f64,
+    pub end: f64,
+}
+
 /// A load-local resource provider. Return only files owned by this presentation.
 pub trait MediaResources: Send + Sync {
     /// Relative name of the initial manifest.
     fn entry(&self) -> &'static str;
-    /// Available presentation time when the provider owns a sliding window.
-    fn seekable_range(&self) -> Option<cast_messages::LiveSeekableRange> {
+    /// Current retained media, if the provider manages a buffer.
+    fn buffered(&self) -> Option<MediaBuffer> {
         None
     }
     /// Snapshot a file by exact relative name and return its MIME type.

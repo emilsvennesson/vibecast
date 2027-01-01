@@ -537,8 +537,13 @@ cannot fit raises `QuotaExceededError` without discarding the old window.
 These limits cover media payloads. Allocator capacity, in-flight responses
 and JavaScript copies can require additional memory.
 
-The media provider reports the intersection of retained audio and video
-ranges. Cast status and seek bounds refresh even when the player is paused.
+The media provider tracks the intersection of retained audio and video
+separately from the decoder buffer and the duration. Buffered presentations
+do not advertise a Cast live window. A finite duration set by the receiver
+applies immediately. Otherwise the Cast duration is unknown until the
+presentation ends. For a finite duration the media element exposes a
+seekable range from zero to the duration. Physical seeks are still limited
+to retained fragments until the receiver can replenish missing ranges.
 Eviction triggers a load-scoped `window` message through the bridge
 with `windowStart` in presentation seconds. Players using absolute time
 can ignore it. The Kodi add-on keeps the old offset while buffered segments
@@ -549,7 +554,7 @@ pending clock change could look like a change of origin.
 
 `test mse-window` and `test mse-window-dash` generate 40 seconds at 24 Mb/s
 and force three evictions.
-The simulated player checks the Cast range after each one, retirement of old
+The simulated player checks the Cast duration after each one, retirement of old
 URLs and byte identity of retained segments. For real players the sender
 requires playback to reach 36 seconds, a seek back to 30 seconds, replay
 past 37 seconds and natural completion after at least 42 seconds elapsed.

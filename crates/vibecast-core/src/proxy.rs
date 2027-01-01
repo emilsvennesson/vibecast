@@ -242,11 +242,11 @@ impl Timeline {
 }
 
 impl SessionProxy {
-    pub(crate) fn resource_range(&self) -> Option<LiveSeekableRange> {
+    pub(crate) fn resource_buffer(&self) -> Option<vibecast_sdk::MediaBuffer> {
         self.manifest_routes
             .values()
             .find_map(|route| match &route.source {
-                ManifestSource::Files { files, .. } => files.0.seekable_range(),
+                ManifestSource::Files { files, .. } => files.0.buffered(),
                 _ => None,
             })
     }

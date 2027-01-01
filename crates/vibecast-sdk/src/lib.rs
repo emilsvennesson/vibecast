@@ -93,14 +93,15 @@ pub use context::{
 pub use error::{LaunchError, MediaErrorData, MediaErrorType, MediaResolveCode, MediaResolveError};
 pub use license::{LicenseForwarder, LicenseRequest, LicenseResponse, LicenseRoute};
 pub use types::{
-    DrmInfo, DrmSystem, InlineMedia, LaunchCredentials, MediaFiles, MediaResources, NetworkHooks,
-    NetworkRequest, NetworkResource, PlaybackMedia, PlaybackState, PlaybackStream, StreamSource,
+    DrmInfo, DrmSystem, InlineMedia, LaunchCredentials, MediaBuffer, MediaFiles, MediaResources,
+    NetworkHooks, NetworkRequest, NetworkResource, PlaybackMedia, PlaybackState, PlaybackStream,
+    StreamSource,
 };
 
 // Re-export the Cast protocol types apps need so they depend on this crate only.
 pub use cast_messages::{
-    IdleReason, LiveSeekableRange, LoadRequest, MediaImage, MediaInfo, MediaMetadata, PlayerState,
-    QueueItem, StreamType, Track, TrackType,
+    IdleReason, LoadRequest, MediaImage, MediaInfo, MediaMetadata, PlayerState, QueueItem,
+    StreamType, Track, TrackType,
 };
 
 // Re-export the HTTP header types used in the license proxy API so app crates

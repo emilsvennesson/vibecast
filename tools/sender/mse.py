@@ -85,7 +85,7 @@ def exercise(cast, origin, player):
                if n.startswith(f"chunk-stream{i}-"))] for i in [0, 1]]
 
     def feed(start, stop, last=False):
-        request = {"last": last, "tracks": [t[start:stop] for t in tracks]}
+        request = {"duration": 40 if origin.rolling else None, "last": last, "tracks": [t[start:stop] for t in tracks]}
         channel = send(cast, "urn:x-cast:test.fragments", request)
         try:
             wait_for("receiver append", lambda: bool(channel.received), 12)
@@ -100,6 +100,13 @@ def exercise(cast, origin, player):
     feed(0, 4)
     mc = cast.media_controller
     wait_for("initial playback", lambda: mc.status.player_state == "PLAYING", 18)
+    def check_timeline(duration):
+        current = media_request(cast, "GET_STATUS")["status"][0]
+        assert "liveSeekableRange" not in current, current.get("liveSeekableRange")
+        assert current["media"]["streamType"] == "BUFFERED"
+        assert current["media"].get("duration") == duration, current["media"].get("duration")
+
+    check_timeline(40 if origin.rolling else None)
     started = time.monotonic()
     if origin.rolling:
         assert sum(map(len, origin.fragments.values())) > 100 * 1024 * 1024
@@ -116,10 +123,7 @@ def exercise(cast, origin, player):
             if not player:
                 wait_for("window update before next player report",
                          lambda: abs(origin.window_start - start) < 0.1, 2)
-                window = media_request(cast, "GET_STATUS")["status"][0]["liveSeekableRange"]
-                assert abs(window["start"] - start) < 0.1, window
-                assert abs(window["end"] - (first + 1) * 2) < 0.1, window
-                assert window["isMovingWindow"] and window["isLiveDone"] == (index == 2)
+            check_timeline(40)
             if index < 2:
                 feed(first + 2, first + 4)
             previous = start
@@ -130,6 +134,7 @@ def exercise(cast, origin, player):
             return
     else:
         feed(4, 7, True)
+        check_timeline(12)
     if player:
         if origin.rolling:
             wait_for("tail of final window", lambda: mc.status.current_time >= 36, 20)

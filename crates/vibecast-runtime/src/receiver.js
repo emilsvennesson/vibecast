@@ -466,16 +466,21 @@
   let activeElement, elementMedia, statusContentId, nextLoad = 1;
   const proto = HTMLMediaElement.prototype;
   const playSource = __installMediaSource(canDisplayType,
-    el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id) => {
+    el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration) => {
     activeElement = el;
     statusContentId = null;
     publicId = "media-element-" + nextLoad++;
     media = elementMedia = {contentId:publicId,contentUrl:el.currentSrc,
+      duration:Number.isFinite(duration) ? duration : undefined,
       contentType:caps.mseDash ? "application/dash+xml" : "application/vnd.apple.mpegurl",streamType:"BUFFERED",
       metadata:{title:el.title || el.getAttribute("title")}};
     loading = true;
     enqueue({type:"load",presentation:id,data:{data:{media,currentTime:el.currentTime,autoplay:true}}});
-  }, () => enqueue({type:"window"}));
+  }, () => enqueue({type:"window"}), (el,duration) => {
+    if (el === activeElement && media && media.duration !== duration) {
+      player.setMediaInformation({...media,duration});
+    }
+  });
   delete globalThis.__installMediaSource;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {

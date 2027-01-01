@@ -26,6 +26,7 @@ context.addCustomMessageListener(namespace,async event=>{
       const url = URL.createObjectURL(source);
       video.src = url;
       await opened;
+      if (event.data.duration) source.duration = event.data.duration;
       URL.revokeObjectURL(url);
       step = "types";
       if (MediaSource.isTypeSupported('video/webm; codecs="vp9"')) throw Error();
@@ -50,6 +51,12 @@ context.addCustomMessageListener(namespace,async event=>{
     step = "play";
     if (event.data.last) source.endOfStream();
     else if (video.paused) await video.play();
+    step = "presentation duration";
+    const duration = event.data.duration ?? (event.data.last ? 12 : Infinity);
+    if (source.duration !== duration || video.duration !== duration ||
+        video.seekable.length !== 1 || video.seekable.start(0) !== 0 ||
+        video.seekable.end(0) !== (duration === Infinity ? video.buffered.end(0) : duration))
+      throw Error("incorrect duration or seek bounds");
     reply({type:"ready",start:video.buffered.start(0),end:video.buffered.end(0),state:source.readyState});
   } catch(e) {reply({type:"failure",step,reason:e.message});}
 });
