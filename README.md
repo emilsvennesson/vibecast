@@ -41,7 +41,7 @@ flowchart LR
 ## Install
 
 You need [device certificates](#certificates) from a real Cast device.
-They aren't included with vibecast.
+They are not included with vibecast.
 
 ### Linux and macOS
 
