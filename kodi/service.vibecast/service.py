@@ -1182,6 +1182,7 @@ class VibecastService:
     def _report_error(self, session_id: str, code: str, message: str) -> None:
         payload = {
             "type": "error",
+            "loadId": (self._active_media or {}).get("loadId"),
             "sessionId": session_id,
             "code": code,
             "message": message,
@@ -1229,6 +1230,7 @@ class VibecastService:
 
         payload: dict[str, Any] = {
             "type": "state",
+            "loadId": (self._active_media or {}).get("loadId"),
             "sessionId": session_id,
             "playerState": player_state,
             "currentTime": current_time,

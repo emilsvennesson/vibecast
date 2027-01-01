@@ -65,6 +65,9 @@ pub struct PlaybackStreamPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackMediaPayload {
+    /// Echo in player reports to discard events from a previous queue item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_id: Option<i64>,
     /// Stream candidates in preference order.
     #[serde(default)]
     pub streams: Vec<PlaybackStreamPayload>,
@@ -96,6 +99,7 @@ pub struct PlaybackMediaPayload {
 impl Default for PlaybackMediaPayload {
     fn default() -> Self {
         Self {
+            load_id: None,
             streams: Vec::new(),
             stream_type: StreamType::default(),
             title: None,
@@ -204,6 +208,8 @@ pub enum PlayerReport {
     State {
         /// Owning session id.
         session_id: String,
+        #[serde(default)]
+        load_id: Option<i64>,
         /// Current playback state.
         player_state: PlayerState,
         /// Current position in seconds.
@@ -220,6 +226,8 @@ pub enum PlayerReport {
     Error {
         /// Owning session id.
         session_id: String,
+        #[serde(default)]
+        load_id: Option<i64>,
         /// Error code.
         code: String,
         /// Human-readable message.
@@ -228,6 +236,12 @@ pub enum PlayerReport {
 }
 
 impl PlayerReport {
+    pub fn load_id(&self) -> Option<i64> {
+        match self {
+            Self::State { load_id, .. } | Self::Error { load_id, .. } => *load_id,
+        }
+    }
+
     /// The session this report concerns.
     #[must_use]
     pub fn session_id(&self) -> &str {
@@ -320,6 +334,8 @@ pub enum ClientMessage {
     #[serde(rename = "state")]
     State {
         session_id: String,
+        #[serde(default)]
+        load_id: Option<i64>,
         player_state: PlayerState,
         #[serde(default)]
         current_time: f64,
@@ -331,6 +347,8 @@ pub enum ClientMessage {
     #[serde(rename = "error")]
     Error {
         session_id: String,
+        #[serde(default)]
+        load_id: Option<i64>,
         code: String,
         message: String,
     },
@@ -348,12 +366,14 @@ impl ClientMessage {
         match self {
             Self::State {
                 session_id,
+                load_id,
                 player_state,
                 current_time,
                 duration,
                 idle_reason,
             } => Some(PlayerReport::State {
                 session_id,
+                load_id,
                 player_state,
                 current_time,
                 duration,
@@ -361,10 +381,12 @@ impl ClientMessage {
             }),
             Self::Error {
                 session_id,
+                load_id,
                 code,
                 message,
             } => Some(PlayerReport::Error {
                 session_id,
+                load_id,
                 code,
                 message,
             }),

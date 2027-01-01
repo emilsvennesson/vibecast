@@ -1,0 +1,435 @@
+//! A sender-managed queue. The Cast media session survives item transitions.
+use cast_receiver::messages::{
+    media_command as flags, LoadRequest, QueueItem, QueueLoadRequest, QueueRequest, RepeatMode,
+};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+
+const MAX_ITEMS: usize = 1000;
+
+#[derive(Clone)]
+pub(super) struct Queue {
+    pub items: Vec<QueueItem>,
+    pub current: i64,
+    pub repeat: RepeatMode,
+    pub sequence: i64,
+    next_id: i64,
+    pub explicit: bool,
+    pub custom_data: Option<Value>,
+}
+
+pub(super) enum Edit {
+    Insert,
+    Update,
+    Remove,
+    Reorder,
+}
+
+pub(super) enum Action {
+    Load(Box<LoadRequest>),
+    Seek(f64),
+    Stop,
+    Status,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            current: 0,
+            repeat: RepeatMode::RepeatOff,
+            sequence: 0,
+            next_id: 1,
+            explicit: false,
+            custom_data: None,
+        }
+    }
+}
+
+impl Queue {
+    pub fn from_load(request: QueueLoadRequest) -> Option<(Self, LoadRequest)> {
+        let mut queue = Self {
+            explicit: true,
+            sequence: 1,
+            repeat: request.repeat_mode.unwrap_or(RepeatMode::RepeatOff),
+            custom_data: request.custom_data,
+            ..Self::default()
+        };
+        let mut items = request.items;
+        queue.assign_ids(&mut items)?;
+        queue.current = items.get(request.start_index)?.item_id;
+        queue.items = items;
+        if queue.repeat == RepeatMode::RepeatAllAndShuffle {
+            queue.shuffle();
+        }
+        let load = queue.load(request.request_id, request.current_time)?;
+        Some((queue, load))
+    }
+
+    pub fn single(load: &LoadRequest) -> Self {
+        Self {
+            items: vec![QueueItem {
+                media: load.media.clone(),
+                item_id: 1,
+                autoplay: load.autoplay,
+                start_time: 0.0,
+                preload_time: 0.0,
+                playback_duration: None,
+                active_track_ids: None,
+                custom_data: None,
+            }],
+            current: 1,
+            next_id: 2,
+            custom_data: load.custom_data.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn assign_ids(&mut self, items: &mut [QueueItem]) -> Option<()> {
+        if items.is_empty() || self.items.len() + items.len() > MAX_ITEMS {
+            return None;
+        }
+        for item in items {
+            if item.item_id != 0 || !valid(item) {
+                return None;
+            }
+            item.item_id = self.next_id;
+            self.next_id += 1;
+            if item.media.content_id.trim().is_empty() {
+                item.media.content_id = format!("item-{}", item.item_id);
+            }
+        }
+        Some(())
+    }
+
+    pub fn ids(&self) -> Vec<i64> {
+        self.items.iter().map(|item| item.item_id).collect()
+    }
+    fn index(&self, id: i64) -> Option<usize> {
+        self.items.iter().position(|item| item.item_id == id)
+    }
+    pub fn active(&self) -> Option<&QueueItem> {
+        self.items.get(self.index(self.current)?)
+    }
+    fn load(&self, request_id: i64, time: Option<f64>) -> Option<LoadRequest> {
+        let item = self.active()?;
+        let current_time = time.unwrap_or(item.start_time);
+        if current_time < 0.0 {
+            return None;
+        }
+        Some(LoadRequest {
+            request_id,
+            media: item.media.clone(),
+            autoplay: item.autoplay,
+            current_time,
+            custom_data: item
+                .custom_data
+                .clone()
+                .or_else(|| self.custom_data.clone()),
+        })
+    }
+    fn wraps(&self) -> bool {
+        matches!(
+            self.repeat,
+            RepeatMode::RepeatAll | RepeatMode::RepeatAllAndShuffle
+        )
+    }
+    pub fn flags(&self) -> i64 {
+        let Some(index) = self.index(self.current) else {
+            return 0;
+        };
+        let mut commands = flags::QUEUE_REPEAT_ALL | flags::QUEUE_REPEAT_ONE;
+        if self.items.len() > 1 {
+            commands |= flags::QUEUE_SHUFFLE;
+            if index > 0 || self.wraps() {
+                commands |= flags::QUEUE_PREVIOUS;
+            }
+            if index + 1 < self.items.len() || self.wraps() {
+                commands |= flags::QUEUE_NEXT;
+            }
+        }
+        commands
+    }
+    fn shuffle(&mut self) {
+        if let Some(index) = self.index(self.current) {
+            self.items.swap(0, index);
+            fastrand::shuffle(&mut self.items[1..]);
+        }
+    }
+
+    pub fn advance(&mut self) -> Option<LoadRequest> {
+        if self.repeat != RepeatMode::RepeatSingle {
+            let next = self.index(self.current)? + 1;
+            if next == self.items.len() && !self.wraps() {
+                return None;
+            }
+            self.current = self.items[next % self.items.len()].item_id;
+        }
+        self.load(0, None)
+    }
+
+    pub fn query(&self, request: &QueueRequest, range: bool) -> Option<Value> {
+        let mut response = json!({"requestId":request.request_id,"sequenceNumber":self.sequence});
+        if range {
+            let index = self.index(request.item_id?)?;
+            let (start, end) = match (
+                request.prev_count.unwrap_or_default(),
+                request.next_count.unwrap_or_default(),
+            ) {
+                (0, n) if n > 0 => (
+                    index + 1,
+                    index
+                        .saturating_add(n)
+                        .saturating_add(1)
+                        .min(self.items.len()),
+                ),
+                (n, 0) if n > 0 => (index.saturating_sub(n), index),
+                _ => return None,
+            };
+            response["type"] = json!("QUEUE_ITEM_IDS");
+            response["itemIds"] = json!(&self.ids()[start..end]);
+        } else {
+            if request.item_ids.len() > self.items.len() {
+                return None;
+            }
+            let mut seen = HashSet::new();
+            let items = request
+                .item_ids
+                .iter()
+                .map(|id| {
+                    seen.insert(id).then_some(())?;
+                    self.items.get(self.index(*id)?)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            response["type"] = json!("QUEUE_ITEMS");
+            response["items"] = json!(items);
+        }
+        Some(response)
+    }
+
+    // Work on a copy so a bad ID or malformed patch never leaves half an edit.
+    pub fn edit(&mut self, edit: Edit, r: QueueRequest) -> Option<(Action, Option<Value>)> {
+        let mut next = self.clone();
+        let result = next.apply(edit, r)?;
+        *self = next;
+        Some(result)
+    }
+
+    fn apply(&mut self, edit: Edit, r: QueueRequest) -> Option<(Action, Option<Value>)> {
+        let old = self.current;
+        let mut target = r.current_item_id;
+        let mut reload = false;
+        let mut ids = r.item_ids;
+        let mut reordered = None;
+        let mut change = match edit {
+            Edit::Insert => {
+                if target.is_some() && r.current_item_index.is_some() {
+                    return None;
+                }
+                let mut incoming = r
+                    .items
+                    .into_iter()
+                    .map(serde_json::from_value)
+                    .collect::<Result<Vec<QueueItem>, _>>()
+                    .ok()?;
+                self.assign_ids(&mut incoming)?;
+                ids = incoming.iter().map(|item| item.item_id).collect();
+                if let Some(i) = r.current_item_index {
+                    target = Some(*ids.get(i)?);
+                }
+                let position = r
+                    .insert_before
+                    .and_then(|id| self.index(id))
+                    .unwrap_or(self.items.len());
+                self.items.splice(position..position, incoming);
+                Some("INSERT")
+            }
+            Edit::Update => {
+                ids.clear();
+                for patch in r.items {
+                    let id = patch["itemId"].as_i64()?;
+                    if ids.contains(&id) {
+                        return None;
+                    }
+                    let index = self.index(id)?;
+                    let mut merged = json!(self.items[index]);
+                    reload |= id == old && patch.get("media").is_some();
+                    merged.as_object_mut()?.extend(patch.as_object()?.clone());
+                    let item: QueueItem = serde_json::from_value(merged).ok()?;
+                    if !valid(&item) {
+                        return None;
+                    }
+                    self.items[index] = item;
+                    ids.push(id);
+                }
+                (!ids.is_empty()).then_some("ITEMS_CHANGE")
+            }
+            Edit::Remove | Edit::Reorder => {
+                let set: HashSet<_> = ids.iter().copied().collect();
+                if ids.is_empty() || set.len() != ids.len() || set.len() > self.items.len() {
+                    return None;
+                }
+                let ordered = ids
+                    .iter()
+                    .map(|id| self.items.get(self.index(*id)?).cloned())
+                    .collect::<Option<Vec<_>>>()?;
+                let index = self.index(old)?;
+                let position = self.items[..index]
+                    .iter()
+                    .filter(|item| !set.contains(&item.item_id))
+                    .count();
+                self.items.retain(|item| !set.contains(&item.item_id));
+                if matches!(edit, Edit::Reorder) {
+                    if r.insert_before.is_some_and(|id| set.contains(&id)) {
+                        return None;
+                    }
+                    let position = r
+                        .insert_before
+                        .and_then(|id| self.index(id))
+                        .unwrap_or(self.items.len());
+                    self.items.splice(position..position, ordered);
+                    reordered = Some(ids);
+                    ids = self.ids();
+                    Some("UPDATE")
+                } else {
+                    if set.contains(&old) && !self.items.is_empty() && target.is_none() {
+                        target = Some(self.items[position.min(self.items.len() - 1)].item_id);
+                    }
+                    Some("REMOVE")
+                }
+            }
+        };
+        if let Some(mode) = r.repeat_mode {
+            self.repeat = mode;
+        }
+        if !self.items.is_empty() {
+            if let Some(jump) = r.jump {
+                if target.is_some() {
+                    return None;
+                }
+                let index = (self.index(old)? as i64).checked_add(jump)?;
+                let len = self.items.len() as i64;
+                let next = if self.wraps() {
+                    index.rem_euclid(len)
+                } else {
+                    index
+                };
+                target = Some(self.items.get(usize::try_from(next).ok()?)?.item_id);
+                reload |= jump != 0;
+            }
+            if let Some(id) = target {
+                self.index(id)?;
+                self.current = id;
+            }
+            if r.shuffle == Some(true) || r.repeat_mode == Some(RepeatMode::RepeatAllAndShuffle) {
+                self.shuffle();
+                ids = self.ids();
+                change = Some("UPDATE");
+            }
+        }
+        self.explicit = true;
+        let action = if self.items.is_empty() {
+            Action::Stop
+        } else if reload || self.current != old {
+            Action::Load(Box::new(self.load(r.request_id, r.current_time)?))
+        } else if let Some(time) = r.current_time {
+            if time < 0.0 {
+                return None;
+            }
+            Action::Seek(time)
+        } else {
+            Action::Status
+        };
+        let event = change.map(|kind| {
+            self.sequence += 1;
+            let mut event = json!({
+                "type":"QUEUE_CHANGE", "requestId":0, "changeType":kind,
+                "itemIds":ids, "sequenceNumber":self.sequence
+            });
+            if let Some(before) = r.insert_before {
+                event["insertBefore"] = json!(before);
+            }
+            if let Some(moved) = reordered {
+                event["reorderItemIds"] = json!(moved);
+            }
+            event
+        });
+        Some((action, event))
+    }
+}
+
+fn valid(item: &QueueItem) -> bool {
+    item.start_time >= 0.0
+        && item.preload_time >= 0.0
+        && item.playback_duration.is_none_or(|s| s > 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn playlist() -> Queue {
+        let request = serde_json::from_value(json!({
+            "requestId":1, "startIndex":1, "currentTime":8.0,
+            "items":[{"media":{"contentId":"first"}},{"media":{"contentId":"second"},"startTime":3.0}]
+        })).unwrap();
+        let (queue, load) = Queue::from_load(request).unwrap();
+        assert_eq!(load.current_time, 8.0);
+        queue
+    }
+
+    fn request(mut fields: Value) -> QueueRequest {
+        fields["requestId"] = json!(7);
+        fields["mediaSessionId"] = json!(2);
+        serde_json::from_value(fields).unwrap()
+    }
+
+    #[test]
+    fn repeat_uses_item_start_and_preserves_receiver_ids() {
+        let mut queue = playlist();
+        assert!(queue.advance().is_none());
+        queue
+            .edit(Edit::Update, request(json!({"repeatMode":"REPEAT_SINGLE"})))
+            .unwrap();
+        let repeated = queue.advance().unwrap();
+        assert_eq!(repeated.current_time, 3.0);
+        assert_eq!(repeated.media.content_id, "second");
+        queue
+            .edit(Edit::Update, request(json!({"repeatMode":"REPEAT_ALL"})))
+            .unwrap();
+        assert_eq!(queue.advance().unwrap().media.content_id, "first");
+        assert_eq!(queue.current, 1);
+        let before = queue.ids();
+        queue
+            .edit(Edit::Update, request(json!({"shuffle":true})))
+            .unwrap();
+        let mut shuffled = queue.ids();
+        shuffled.sort_unstable();
+        assert_eq!(shuffled, before);
+    }
+
+    #[test]
+    fn atomic_insert_selects_new_item_and_failed_patch_is_rolled_back() {
+        let mut queue = playlist();
+        let (action, _) = queue
+            .edit(
+                Edit::Insert,
+                request(json!({
+                    "items":[{"media":{"contentId":"third"},"autoplay":false}],
+                    "insertBefore":2,"currentItemIndex":0
+                })),
+            )
+            .unwrap();
+        assert!(
+            matches!(action,Action::Load(load) if !load.autoplay && load.media.content_id=="third")
+        );
+        assert_eq!(queue.ids(), [1, 3, 2]);
+        let patch =
+            request(json!({"items":[{"itemId":3,"autoplay":true},{"itemId":999,"startTime":10}]}));
+        assert!(queue.edit(Edit::Update, patch).is_none());
+        assert!(!queue.active().unwrap().autoplay);
+        assert_eq!(queue.sequence, 2);
+        let range = request(json!({"itemId":3,"nextCount":5}));
+        assert_eq!(queue.query(&range, true).unwrap()["itemIds"], json!([2]));
+    }
+}

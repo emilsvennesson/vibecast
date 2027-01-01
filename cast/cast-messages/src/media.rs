@@ -19,6 +19,13 @@ pub mod media_command {
     pub const STREAM_VOLUME: i64 = 4;
     /// Stream mute is supported.
     pub const STREAM_MUTE: i64 = 8;
+    pub const QUEUE_NEXT: i64 = 1 << 6;
+    pub const QUEUE_PREVIOUS: i64 = 1 << 7;
+    pub const QUEUE_SHUFFLE: i64 = 1 << 8;
+    pub const QUEUE_REPEAT_ALL: i64 = 1 << 10;
+    pub const QUEUE_REPEAT_ONE: i64 = 1 << 11;
+    pub const EDIT_TRACKS: i64 = 1 << 12;
+    pub const PLAYBACK_RATE: i64 = 1 << 13;
 
     /// Commands offered while IDLE (no PAUSE — nothing to pause).
     pub const IDLE: i64 = SEEK | STREAM_VOLUME;
@@ -154,12 +161,66 @@ pub struct MediaSetVolumeRequest {
     pub volume: VolumeUpdate,
 }
 
-/// QUEUE_LOAD request (accepted but not queued — single-item playback only).
+/// Sender-supplied media and per-item playback options. IDs are assigned by the receiver.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueItem {
+    #[serde(default)]
+    pub item_id: i64,
+    #[serde(deserialize_with = "load_media")]
+    pub media: MediaInfo,
+    #[serde(default = "default_true")]
+    pub autoplay: bool,
+    #[serde(default)]
+    pub start_time: f64,
+    #[serde(default)]
+    pub preload_time: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_track_ids: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_data: Option<Value>,
+}
+
+/// The same item list can arrive via QUEUE_LOAD or LOAD.queueData.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueLoadRequest {
-    /// Request id.
     pub request_id: i64,
+    pub items: Vec<QueueItem>,
+    #[serde(default)]
+    pub start_index: usize,
+    #[serde(default, alias = "startTime")]
+    pub current_time: Option<f64>,
+    #[serde(default)]
+    pub repeat_mode: Option<RepeatMode>,
+    #[serde(default)]
+    pub custom_data: Option<Value>,
+}
+
+/// Fields shared by queue mutations and lookups. QUEUE_UPDATE items can be partial.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueRequest {
+    pub request_id: i64,
+    pub media_session_id: i64,
+    #[serde(default)]
+    pub sequence_number: i64,
+    #[serde(default)]
+    pub item_ids: Vec<i64>,
+    #[serde(default)]
+    pub items: Vec<Value>,
+    pub current_item_id: Option<i64>,
+    pub current_item_index: Option<usize>,
+    pub current_time: Option<f64>,
+    pub insert_before: Option<i64>,
+    pub jump: Option<i64>,
+    pub repeat_mode: Option<RepeatMode>,
+    pub shuffle: Option<bool>,
+    pub item_id: Option<i64>,
+    pub next_count: Option<usize>,
+    pub prev_count: Option<usize>,
 }
 
 /// QUEUE_GET_ITEM_IDS request.
@@ -193,6 +254,16 @@ pub enum MediaRequest {
     SetVolume(MediaSetVolumeRequest),
     /// QUEUE_LOAD.
     QueueLoad(QueueLoadRequest),
+    QueueInsert(Box<QueueRequest>),
+    QueueUpdate(Box<QueueRequest>),
+    QueueRemove(Box<QueueRequest>),
+    QueueReorder(Box<QueueRequest>),
+    QueueGetItems(Box<QueueRequest>),
+    QueueGetItemRange(Box<QueueRequest>),
+    QueueNext(Box<QueueRequest>),
+    QueuePrev(Box<QueueRequest>),
+    QueueShuffle(Box<QueueRequest>),
+
     /// QUEUE_GET_ITEM_IDS.
     QueueGetItemIds(QueueGetItemIdsRequest),
 }
@@ -210,6 +281,15 @@ impl MediaRequest {
             MediaRequest::Stop(r) => r.request_id,
             MediaRequest::SetVolume(r) => r.request_id,
             MediaRequest::QueueLoad(r) => r.request_id,
+            Self::QueueInsert(r)
+            | Self::QueueUpdate(r)
+            | Self::QueueRemove(r)
+            | Self::QueueReorder(r)
+            | Self::QueueGetItems(r)
+            | Self::QueueGetItemRange(r)
+            | Self::QueueNext(r)
+            | Self::QueuePrev(r)
+            | Self::QueueShuffle(r) => r.request_id,
             MediaRequest::QueueGetItemIds(r) => r.request_id,
         }
     }
@@ -267,6 +347,13 @@ pub struct MediaStatus {
     /// Queue repeat mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_mode: Option<RepeatMode>,
+    /// Current receiver-managed queue, in playback order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<QueueItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_data: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loading_item_id: Option<i64>,
     /// Extended (loading) status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_status: Option<ExtendedStatus>,
@@ -463,6 +550,9 @@ mod tests {
             playback_rate: Some(1.0),
             current_item_id: Some(1),
             repeat_mode: Some(RepeatMode::RepeatOff),
+            items: vec![],
+            queue_data: None,
+            loading_item_id: None,
             extended_status: None,
         };
         let value = serde_json::to_value(MediaStatusResponse::new(5, vec![status])).unwrap();

@@ -549,6 +549,7 @@ pub(crate) fn rewrite_streams(
 /// Convert SDK media into the bridge's player wire payload.
 pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
     PlaybackMediaPayload {
+        load_id: None,
         streams: media
             .streams
             .iter()

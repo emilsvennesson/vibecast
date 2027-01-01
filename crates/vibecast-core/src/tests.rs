@@ -480,7 +480,13 @@ async fn launch_load_and_play_end_to_end() {
     .await;
     let playing = next_json(client).await;
     assert_eq!(playing["status"][0]["playerState"], "PLAYING");
-    assert_eq!(playing["status"][0]["supportedMediaCommands"], 15);
+    assert_eq!(
+        playing["status"][0]["supportedMediaCommands"]
+            .as_i64()
+            .unwrap()
+            & 15,
+        15
+    );
 
     // The player received Load then Play; the manifest proxy was registered.
     let commands = harness.player.commands();
@@ -557,6 +563,7 @@ async fn primary_player_report_broadcasts_status() {
     harness
         .hub
         .send(PlayerReport::State {
+            load_id: None,
             session_id: transport.clone(),
             player_state: PlayerState::Playing,
             current_time: 33.5,

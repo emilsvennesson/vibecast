@@ -292,13 +292,14 @@
     if (!canSend() || app.activeSessionId === null) return;
     wsSend({
       type: "error",
+      loadId: app.activeLoad?.media.loadId,
       sessionId: app.activeSessionId,
       code,
       message,
     });
   }
 
-  function sendStateReport(sessionId, playerState, idleReason = null, force = false) {
+  function sendStateReport(sessionId, playerState, idleReason = null, force = false, loadId = app.activeLoad?.media.loadId) {
     if (!canSend()) return;
 
     const currentTime = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
@@ -312,6 +313,7 @@
     app.lastStateKey = key;
     const payload = {
       type: "state",
+      loadId,
       sessionId,
       playerState,
       currentTime,
@@ -325,7 +327,7 @@
   }
 
   function sendCurrentState(force = false) {
-    if (app.activeSessionId === null) return;
+    if (app.activeSessionId === null || !app.activeLoad?.ready) return;
 
     if (videoEl.ended) {
       sendStateReport(app.activeSessionId, "IDLE", "FINISHED", force);
@@ -859,6 +861,7 @@
   // ---------------------------------------------------------------------------
 
   async function stopPlayback(sessionId, idleReason) {
+    const loadId = app.activeLoad?.media.loadId;
     app.activeLoad = null;
     app.retrySegment = null;
     if (app.player !== null) {
@@ -869,6 +872,7 @@
       }
     }
 
+    if (app.activeLoad) return;
     videoEl.pause();
     videoEl.controls = false;
     app.autoplayMuted = false;
@@ -878,7 +882,7 @@
     resetTrackControls();
 
     if (sessionId !== null) {
-      sendStateReport(sessionId, "IDLE", idleReason, true);
+      sendStateReport(sessionId, "IDLE", idleReason, true, loadId);
     }
   }
 
@@ -1041,6 +1045,7 @@
       }
 
       if (!loaded) throw new Error(lastErrorMessage);
+      command.ready = true;
 
       if (media.autoplay === false) {
         videoEl.pause();
@@ -1131,6 +1136,7 @@
         {
           const sessionId = app.activeSessionId;
           await stopPlayback(sessionId, "CANCELLED");
+          if (app.activeLoad) return;
           app.activeSessionId = null;
           resetSessionUi();
         }
@@ -1211,7 +1217,8 @@
     videoEl.addEventListener("seeking", () => sendCurrentState(true));
     videoEl.addEventListener("seeked", () => sendCurrentState(true));
     videoEl.addEventListener("ended", () => {
-      if (app.activeSessionId === null) return;
+      if (app.activeSessionId === null || !app.activeLoad?.ready) return;
+      app.activeLoad.ready = false;
       sendStateReport(app.activeSessionId, "IDLE", "FINISHED", true);
     });
   }

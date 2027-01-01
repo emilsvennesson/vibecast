@@ -108,7 +108,7 @@ impl Handler for Host {
             Event::Message {
                 sender,
                 namespace,
-                data,
+                mut data,
             } => {
                 let kind = if namespace == MEDIA {
                     let Some(media) = &mut session.media else {
@@ -119,11 +119,21 @@ impl Handler for Host {
                         return;
                     };
                     match cmd {
-                        Command::Load(load) => media.current_media = Some(load.media),
+                        Command::Load(load) => {
+                            if data["type"] != "LOAD" || data["queueData"]["items"].is_array() {
+                                data = json!({"type":"LOAD","requestId":load.request_id,"media":load.media,
+                                    "currentTime":load.current_time,"autoplay":load.autoplay,"customData":load.custom_data});
+                            }
+                            media.current_media = Some(load.media);
+                        }
+                        Command::Stop(id) => data = json!({"type":"STOP","requestId":id}),
+                        Command::Seek(id, time) if data["type"] != "SEEK" => {
+                            data = json!({"type":"SEEK","requestId":id,"currentTime":time})
+                        }
                         Command::Volume(_) => return,
                         _ => {}
                     }
-                    record["generation"] = json!(media.media_session_id);
+                    record["generation"] = json!(media.generation);
                     "media"
                 } else {
                     "message"
@@ -258,7 +268,7 @@ impl Receiver {
                 .filter(|s| event["session"] == s.channel.id)
                 .ok_or(ReceiverError::Closed)?;
             let media = s.media.as_mut().ok_or(ReceiverError::Invalid)?;
-            if event["generation"] != media.media_session_id {
+            if event["generation"] != media.generation {
                 return Err(ReceiverError::Closed);
             }
             let request = if update["local"] == true {
@@ -299,7 +309,6 @@ impl Receiver {
             );
             if reason.is_some() {
                 media.clear_media();
-                media.media_session_id += 1;
             }
             s.channel
                 .broadcast(MEDIA, &status)

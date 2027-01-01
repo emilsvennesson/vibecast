@@ -606,6 +606,7 @@ impl DeviceHub {
 
     async fn stop_playback(&mut self, session_id: &str, request_id: i64) {
         self.transition(session_id, request_id, |coordinator| {
+            coordinator.loading = false;
             coordinator.set_idle(Some(IdleReason::Cancelled));
         })
         .await;
@@ -616,7 +617,6 @@ impl DeviceHub {
             .await;
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.playing = false;
-            session.coordinator.media_session_id += 1;
             session.coordinator.clear_media();
         }
         self.unregister_proxies(session_id);
@@ -630,7 +630,7 @@ impl DeviceHub {
         source: &str,
         load: Box<LoadRequest>,
     ) {
-        let generation = self.sessions[transport].coordinator.media_session_id;
+        let generation = self.sessions[transport].coordinator.generation;
         // Phase 2: resolve media off the mailbox and feed the result back. The
         // context is broadcast-capable so apps can push custom messages while
         // resolving (e.g. TV4's legacy snapshot).
@@ -669,7 +669,7 @@ impl DeviceHub {
         if self
             .sessions
             .get(&session_id)
-            .is_none_or(|s| s.coordinator.media_session_id != generation)
+            .is_none_or(|s| s.coordinator.generation != generation)
         {
             tracing::debug!(session_id = %session_id, "media resolved for stopped session; dropping");
             return; // session stopped while resolving
@@ -709,7 +709,7 @@ impl DeviceHub {
                 tracing::warn!(%session_id, "app tried to load media without streams");
             }
             AppPlaybackCommand::Load(media) => {
-                session.coordinator.media_session_id += 1;
+                session.coordinator.begin_app_load();
                 self.start_resolved_media(&session_id, 0, media).await;
             }
             AppPlaybackCommand::Metadata(content_id, update) => {
@@ -762,12 +762,9 @@ impl DeviceHub {
         mut media: PlaybackMedia,
     ) {
         media.session_id = session_id.to_string();
-        let media_session_id = self
-            .sessions
-            .get(session_id)
-            .map(|session| session.coordinator.media_session_id)
-            .unwrap_or(0);
-        let (media, payload) = self.attach_proxies(session_id, media_session_id, media);
+        let load_id = self.sessions[session_id].coordinator.generation;
+        let (media, mut payload) = self.attach_proxies(session_id, load_id, media);
+        payload.load_id = Some(load_id);
 
         tracing::info!(
             session_id = %session_id,
@@ -781,7 +778,11 @@ impl DeviceHub {
         let (loading, buffering) = match self.sessions.get_mut(session_id) {
             Some(session) => {
                 let coordinator = &mut session.coordinator;
-                let info = media_info(&media);
+                let mut info = media_info(&media);
+                if let Some(original) = &coordinator.current_media {
+                    info.entity.clone_from(&original.entity);
+                }
+                coordinator.loading = false;
                 session.playing = true;
                 coordinator.current_media = Some(info.clone());
                 coordinator.current_time = media.start_time;
@@ -891,8 +892,12 @@ impl DeviceHub {
             None => return,
         };
         self.unregister_proxies(session_id);
-        self.send_to(conn_id, session_id, sender_id, ns::MEDIA, &failed)
-            .await;
+        if sender_id.is_empty() {
+            self.broadcast(session_id, ns::MEDIA, &failed).await;
+        } else {
+            self.send_to(conn_id, session_id, sender_id, ns::MEDIA, &failed)
+                .await;
+        }
         self.broadcast(session_id, ns::MEDIA, &status).await;
         self.notify_app(session_id).await;
     }
@@ -901,7 +906,15 @@ impl DeviceHub {
 
     async fn on_report(&mut self, report: PlayerReport) {
         let session_id = report.session_id().to_string();
-        if !self.sessions.contains_key(&session_id) {
+        let Some(session) = self.sessions.get(&session_id) else {
+            return;
+        };
+        if !session.playing
+            || session.coordinator.loading
+            || report
+                .load_id()
+                .is_some_and(|id| id != session.coordinator.generation)
+        {
             return;
         }
         match report {
@@ -962,17 +975,58 @@ impl DeviceHub {
         duration: Option<f64>,
         idle_reason: Option<IdleReason>,
     ) {
-        let response = match self.sessions.get_mut(session_id) {
-            Some(session) => {
-                let coordinator = &mut session.coordinator;
-
-                coordinator.report(player_state, current_time, duration, idle_reason, 0)
-            }
-            None => return,
+        let Some(session) = self.sessions.get_mut(session_id) else {
+            return;
         };
-        if player_state == PlayerState::Idle {
-            self.unregister_proxies(session_id);
+        let coordinator = &mut session.coordinator;
+        let clipped = player_state == PlayerState::Playing
+            && coordinator
+                .clip_end()
+                .is_some_and(|end| current_time >= end);
+        let finished = clipped
+            || (player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Finished));
+        if finished {
+            if let Some(load) = coordinator.advance() {
+                if clipped {
+                    self.player
+                        .send(PlayerCommand::Pause {
+                            session_id: session_id.into(),
+                        })
+                        .await;
+                }
+                let status = coordinator.status_response(0);
+                self.broadcast(session_id, ns::MEDIA, &status).await;
+                self.media_load(0, session_id, "", load).await;
+                return;
+            }
         }
+        let response = if player_state == PlayerState::Idle || clipped {
+            if clipped {
+                self.player
+                    .send(PlayerCommand::Stop {
+                        session_id: session_id.into(),
+                    })
+                    .await;
+            }
+            session.playing = false;
+            coordinator.report(
+                PlayerState::Idle,
+                current_time,
+                duration,
+                if clipped {
+                    Some(IdleReason::Finished)
+                } else {
+                    idle_reason
+                },
+                0,
+            );
+            coordinator.clear_media();
+            let status = coordinator.status_response(0);
+            self.unregister_proxies(session_id);
+            status
+        } else {
+            coordinator.report(player_state, current_time, duration, idle_reason, 0)
+        };
         self.broadcast(session_id, ns::MEDIA, &response).await;
         self.notify_app(session_id).await;
     }

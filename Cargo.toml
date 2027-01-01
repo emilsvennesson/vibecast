@@ -40,6 +40,7 @@ license = "AGPL-3.0-only"
 repository = "https://github.com/emilsvennesson/vibecast"
 
 [workspace.dependencies]
+fastrand = "2"
 wiremock = "0.6"
 rquickjs = { version = "0.15", features = ["loader"] }
 scraper = { version = "0.25", default-features = false }

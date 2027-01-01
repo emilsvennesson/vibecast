@@ -533,6 +533,7 @@ name = "cast-media"
 version = "0.1.0"
 dependencies = [
  "cast-receiver",
+ "fastrand",
  "serde_json",
  "serde_path_to_error",
  "tracing",
