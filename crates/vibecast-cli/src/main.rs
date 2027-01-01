@@ -7,6 +7,7 @@
 //! receiver (advertised over mDNS from Rust). All assembly lives in
 //! `vibecast-platform`, shared verbatim with the Android/iOS FFI binding.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -19,6 +20,10 @@ use vibecast_platform::{Config, PlatformInputs};
 #[derive(Debug, Parser)]
 #[command(name = "vibecast", about = "A native Google Cast receiver")]
 struct Args {
+    /// Install or replace certs.json through a temporary local browser page before starting.
+    #[arg(long)]
+    setup: bool,
+
     /// Certificate manifest path (overrides `[device].certs`; relative paths
     /// resolve from the data dir).
     #[arg(long, global = true)]
@@ -75,6 +80,35 @@ async fn run(args: Args) -> anyhow::Result<()> {
 
     let certs_path = resolve_certs_path(&args, &config, &data_dir);
 
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    if args.setup
+        || (!certs_path.try_exists()? && std::io::stderr().is_terminal() && args.certs.is_none())
+    {
+        let mut session = vibecast_platform::setup::Setup::start(
+            std::net::Ipv4Addr::LOCALHOST,
+            certs_path.clone(),
+        )
+        .await
+        .context("opening local certificate setup")?;
+        eprintln!(
+            "Open {} on this computer and choose certs.json.
+Setup code: {}
+The link expires in 5 minutes. Press Ctrl-C to cancel.",
+            session.url(),
+            session.code()
+        );
+        let installed = tokio::select! {
+            result = &mut interrupt => return Ok(result?),
+            result = session.wait() => result?,
+        };
+        anyhow::ensure!(
+            installed,
+            "setup closed without installing certificates. Run vibecast --setup to try again"
+        );
+        eprintln!("Certificates installed. Starting vibecast…");
+    }
+
     let inputs = PlatformInputs {
         data_dir,
         certs_path,
@@ -83,9 +117,10 @@ async fn run(args: Args) -> anyhow::Result<()> {
         local_ip: None,
     };
 
-    let receiver = vibecast_platform::run(config, inputs, None)
-        .await
-        .context("starting receiver")?;
+    let receiver = tokio::select! {
+        result = &mut interrupt => return Ok(result?),
+        result = vibecast_platform::run(config, inputs, None) => result.context("starting receiver")?,
+    };
 
     tracing::info!(
         ip = %receiver.local_ip,
@@ -94,9 +129,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         "vibecast server started; waiting for players to register"
     );
 
-    tokio::signal::ctrl_c()
-        .await
-        .context("waiting for shutdown signal")?;
+    interrupt.await.context("waiting for shutdown signal")?;
     tracing::info!("shutting down");
     receiver.shutdown().await;
     Ok(())

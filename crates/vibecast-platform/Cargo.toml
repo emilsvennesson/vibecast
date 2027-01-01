@@ -12,19 +12,19 @@ publish.workspace = true
 # Advertise each per-player receiver over mDNS from Rust. Off by default so
 # bindings with native discovery (the FFI facade) never link `mdns-sd`; the
 # desktop `vibecast-cli` opts in.
-mdns = ["vibecast-receiver/mdns"]
+mdns = ["cast-receiver/mdns"]
 
 [dependencies]
-vibecast-cast = { path = "../vibecast-cast" }
-vibecast-security = { path = "../vibecast-security" }
-vibecast-discovery = { path = "../vibecast-discovery" }
+cast-transport = { path = "../../cast/cast-transport" }
+cast-security = { path = "../../cast/cast-security" }
+cast-discovery = { path = "../../cast/cast-discovery" }
 vibecast-bridge = { path = "../vibecast-bridge" }
 vibecast-core = { path = "../vibecast-core" }
 vibecast-player-api = { path = "../vibecast-player-api" }
-vibecast-receiver = { path = "../vibecast-receiver" }
+cast-receiver = { path = "../../cast/cast-receiver" }
 vibecast-sdk = { path = "../vibecast-sdk" }
 vibecast-settings = { path = "../vibecast-settings" }
-vibecast-messages = { path = "../vibecast-messages" }
+cast-messages = { path = "../../cast/cast-messages" }
 vibecast-apps-svtplay = { path = "../vibecast-apps-svtplay" }
 vibecast-apps-tv4play = { path = "../vibecast-apps-tv4play" }
 vibecast-apps-viaplay = { path = "../vibecast-apps-viaplay" }
@@ -43,3 +43,9 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
+axum.workspace = true
+axum-server.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true

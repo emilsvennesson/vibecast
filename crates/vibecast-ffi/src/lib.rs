@@ -31,6 +31,7 @@ use vibecast_platform::{
 };
 
 mod log_fanout;
+mod setup;
 
 pub use log_fanout::{LogLevel, LogSink};
 

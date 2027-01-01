@@ -3,11 +3,15 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/vibecast-proto",
-    "crates/vibecast-security",
-    "crates/vibecast-cast",
-    "crates/vibecast-discovery",
-    "crates/vibecast-messages",
+    "cast/cast-proto",
+    "cast/cast-security",
+    "cast/cast-transport",
+    "cast/cast-discovery",
+    "cast/cast-messages",
+    "cast/cast-receiver",
+    "cast/cast-media",
+    "cast/cast-receiver-ffi",
+    "cast/cast-primitives-ffi",
     "crates/vibecast-settings",
     "crates/vibecast-player-api",
     "crates/vibecast-bridge",
@@ -19,19 +23,17 @@ members = [
     "crates/vibecast-apps-youtube",
     "crates/vibecast-apps-dazn",
     "crates/vibecast-core",
-    "crates/vibecast-receiver",
     "crates/vibecast-platform",
     "crates/vibecast-cli",
     "crates/vibecast-ffi",
-    "crates/vibecast-primitives-ffi",
     "crates/uniffi-bindgen",
 ]
 
 [workspace.package]
 version = "0.2.2"
 edition = "2021"
-# UniFFI 0.32 (vibecast-ffi) sets the workspace floor at 1.87.
-rust-version = "1.87"
+# The locked cargo-platform dependency of the UniFFI tooling requires Rust 1.91.
+rust-version = "1.91"
 publish = false
 license = "MIT"
 repository = "https://github.com/emilsvennesson/vibecast"
@@ -104,9 +106,12 @@ uniffi = "0.32"
 # Android tracing sink (vibecast-ffi, target_os = "android" only)
 tracing-logcat = "0.1"
 
+tempfile = "3"
+qrcode = { version = "0.14", default-features = false }
+rcgen = "0.14"
+
 # Dev / test
 proptest = "1"
-rcgen = "0.14"
 tower = "0.5"
 
 # Keep dev/test builds lean on disk: full debuginfo dominates `target/` size.
@@ -120,3 +125,10 @@ debug = false
 [profile.release]
 strip = true
 lto = "thin"
+
+# UniFFI reads the ELF symbol table to generate Python bindings on Linux.
+[profile.release.package.cast-receiver-ffi]
+strip = "debuginfo"
+
+[profile.release.package.cast-primitives-ffi]
+strip = "debuginfo"

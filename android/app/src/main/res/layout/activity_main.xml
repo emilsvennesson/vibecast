@@ -1,52 +1,77 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="48dp">
+    android:background="@drawable/backdrop">
 
-    <TextView
-        android:id="@+id/title"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/title"
-        android:textColor="@android:color/white"
-        android:textSize="28sp"
-        android:paddingBottom="16dp" />
-
-    <TextView
-        android:id="@+id/connection"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:textColor="@color/text_dim"
-        android:textSize="16sp"
-        android:paddingBottom="24dp" />
-
-    <TextView
-        android:id="@+id/log_title"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="@string/log_title"
-        android:textColor="@color/text_dim"
-        android:textSize="14sp"
-        android:paddingBottom="8dp" />
-
-    <ScrollView
-        android:id="@+id/log_scroll"
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:fillViewport="true"
-        android:focusable="true">
+        android:layout_height="match_parent"
+        android:background="@drawable/setup_backdrop"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="51"
+            android:paddingStart="56dp"
+            android:paddingEnd="12dp"
+            android:gravity="center_vertical"
+            android:orientation="vertical">
+            <TextView android:id="@+id/status" style="@style/Heading" />
+            <TextView
+                android:id="@+id/targets"
+                style="@style/Caption"
+                android:layout_marginTop="24dp"
+                android:visibility="gone"
+                android:text="@string/targets" />
+            <TextView
+                android:id="@+id/connection"
+                style="@style/Caption"
+                android:layout_marginTop="12dp"
+                android:maxLines="4"
+                android:ellipsize="end" />
+            <TextView
+                android:id="@+id/address_label"
+                style="@style/Caption"
+                android:layout_marginTop="34dp"
+                android:text="@string/address_label" />
+            <TextView
+                android:id="@+id/address"
+                style="@style/Caption"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/sky"
+                android:textSize="26sp"
+                android:fontFamily="sans-serif-medium" />
+        </LinearLayout>
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="49">
+            <ImageView
+                android:layout_width="156dp"
+                android:layout_height="156dp"
+                android:layout_gravity="center"
+                android:src="@drawable/brand_cast"
+                android:importantForAccessibility="no" />
+        </FrameLayout>
+    </LinearLayout>
 
-        <TextView
-            android:id="@+id/log"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:textColor="@color/text_log"
-            android:textSize="14sp" />
+    <TextView style="@style/Brand" android:layout_marginStart="56dp" android:layout_marginTop="34dp" />
 
-    </ScrollView>
-
-</LinearLayout>
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="56dp"
+        android:layout_marginBottom="32dp"
+        android:orientation="horizontal">
+        <Button android:id="@+id/show_log" style="@style/TvAction" android:text="@string/log_title" />
+        <Button
+            android:id="@+id/setup"
+            style="@style/TvAction"
+            android:layout_marginStart="14dp"
+            android:visibility="gone"
+            android:text="@string/certificate_setup" />
+    </LinearLayout>
+</FrameLayout>

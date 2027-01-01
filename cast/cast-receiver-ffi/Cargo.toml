@@ -1,0 +1,19 @@
+[package]
+name = "cast-receiver-ffi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+cast-receiver = { path = "../cast-receiver", features = ["mdns"] }
+cast-media = { path = "../cast-media" }
+uniffi.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

@@ -2,22 +2,9 @@ name: Release
 
 # Release publishing, driven entirely by release-please (kept separate from CI).
 #
-# Every push to main updates a release PR. Merging it cuts a DRAFT release + tag,
-# which fans out to the build jobs. Assets are attached and the release is only
-# made visible (undrafted, marked latest) + :latest / Homebrew updated once every
-# artifact succeeds — so a failed build never leaves a visible, partial release.
-#
-# To retry a failed release while the release PR is still open: delete the
-# draft release + tag (`gh release delete <tag> --yes --cleanup-tag`), then
-# re-run release-please (it re-opens the release PR); merging it rebuilds
-# with the current workflow.
-#
-# If the release PR was already MERGED when a build failed, do NOT delete the
-# tag: release-please anchors its next scan on it, and without the tag it
-# rescans from bootstrap — resurrecting ancient breaking changes and cutting
-# a wrong-version ghost release PR. Instead reset main to the pre-merge SHA
-# (dropping the release commit), close the ghost release PR, and push;
-# release-please re-opens a clean release PR from the real last tag.
+# Each product promotes its own draft after all its build jobs succeed.
+# See docs/ci-cd.md for recovery. Never move a published tag.
+# Cast uses its own draft, checksums and tags and never promotes the app.
 
 on:
   push:
@@ -46,6 +33,7 @@ jobs:
       release_created: ${{ steps.rp.outputs.release_created }}
       tag: ${{ steps.rp.outputs.tag_name }}
       version: ${{ steps.rp.outputs.version }}
+      cast_tag: ${{ steps.rp.outputs['cast--tag_name'] }}
     steps:
       - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: rp
@@ -56,31 +44,70 @@ jobs:
           # "Approve workflows to run" banner (no long-lived credential).
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
-      # release-please bumps [workspace.package].version via the toml updater but
-      # cannot update Cargo.lock's member entries (the cargo-workspace plugin
-      # rejects `version.workspace = true`). Let cargo sync the lockfile on the
-      # release PR branch — authoritative, touches only workspace members.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.rp.outputs.pr
-        with:
-          ref: ${{ fromJSON(steps.rp.outputs.pr).headBranchName }}
+        if: steps.rp.outputs.prs
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        if: steps.rp.outputs.pr
+        if: steps.rp.outputs.prs
         with:
           toolchain: stable
-      - name: Sync Cargo.lock on the release PR
-        if: steps.rp.outputs.pr
+      - name: Sync both lockfiles on each release PR
+        if: steps.rp.outputs.prs
+        env:
+          PRS: ${{ steps.rp.outputs.prs }}
         run: |
-          cargo update --workspace
-          if git diff --quiet Cargo.lock; then
-            echo "Cargo.lock already in sync"
-            exit 0
-          fi
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.lock
-          git commit -m "chore: sync Cargo.lock for release"
-          git push
+          while read -r branch; do
+            git fetch origin "refs/heads/$branch"
+            git checkout --detach FETCH_HEAD
+            cargo update --workspace
+            cargo update --workspace --manifest-path cast/examples/Cargo.toml
+            git add Cargo.lock cast/examples/Cargo.lock
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: sync Cargo lockfiles for release"
+              git push origin "HEAD:refs/heads/$branch"
+            fi
+          done < <(jq -r '.[].headBranchName' <<< "$PRS")
+
+  cast-build:
+    needs: release-please
+    if: needs.release-please.outputs.cast_tag != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cast.yml
+    with:
+      tag: ${{ needs.release-please.outputs.cast_tag }}
+
+  cast-publish:
+    needs: [release-please, cast-build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.release-please.outputs.cast_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: cast-wheel-*
+          path: wheels
+      - name: Verify the exact set of wheels and generate checksums
+        run: python3 cast/tests/release.py "$TAG" wheels
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: wheels/*/*.whl
+      - name: Publish only the Cast draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release upload "$TAG" wheels/*/*.whl wheels/SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false --latest=false
 
   # --- Standalone Linux binaries (native runners; no cross-compile) ---------
   build-linux:
@@ -309,8 +336,9 @@ jobs:
           set -euo pipefail
           tag='${{ needs.release-please.outputs.tag }}'
           mkdir -p release
+          echo "Workspace revision $GITHUB_SHA including the Cast libraries" > release/source.txt
           find artifacts -type f \( -name '*.tar.gz' -o -name '*.apk' \) -exec cp {} release/ \;
-          (cd release && sha256sum -- *.tar.gz *.apk > "vibecast-$tag-SHA256SUMS.txt")
+          (cd release && sha256sum -- *.tar.gz *.apk source.txt > "vibecast-$tag-SHA256SUMS.txt")
           ls -l release
       - name: Attest binary provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -326,6 +354,7 @@ jobs:
           tag='${{ needs.release-please.outputs.tag }}'
           version='${{ needs.release-please.outputs.version }}'
           minor="${version%.*}"
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
           gh release upload "$tag" release/* --clobber
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
           docker buildx imagetools create \

@@ -10,8 +10,8 @@
 
 use std::path::Path;
 
+use cast_discovery::DeviceCapabilities;
 use serde::{Deserialize, Serialize};
-use vibecast_discovery::DeviceCapabilities;
 
 const CONFIG_FILE: &str = "config.toml";
 

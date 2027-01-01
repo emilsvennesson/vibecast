@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/backdrop">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/setup_backdrop"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="51"
+            android:paddingStart="56dp"
+            android:paddingEnd="12dp"
+            android:gravity="center_vertical"
+            android:orientation="vertical">
+            <TextView style="@style/Heading" android:text="@string/setup_title" />
+            <TextView
+                android:id="@+id/invalid_certs"
+                style="@style/Caption"
+                android:layout_marginTop="10dp"
+                android:text="@string/invalid_certs"
+                android:textColor="#FFD18A"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/help"
+                style="@style/Caption"
+                android:layout_marginTop="10dp"
+                android:lineSpacingExtra="3dp"
+                android:text="@string/setup_help" />
+            <TextView
+                android:id="@+id/address"
+                style="@style/Caption"
+                android:layout_marginTop="14dp"
+                android:textColor="@color/sky"
+                android:textSize="23sp"
+                android:fontFamily="sans-serif-medium" />
+            <TextView
+                android:id="@+id/code_label"
+                style="@style/Caption"
+                android:layout_marginTop="26dp"
+                android:text="@string/setup_code" />
+            <TextView
+                android:id="@+id/code"
+                style="@style/Heading"
+                android:letterSpacing="0.07"
+                android:textColor="@android:color/white"
+                android:textSize="52sp"
+                android:fontFamily="monospace"
+                android:textStyle="bold"
+                android:textDirection="ltr"
+                android:includeFontPadding="false" />
+        </LinearLayout>
+        <FrameLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="49">
+            <ImageView
+                android:id="@+id/qr"
+                android:layout_width="258dp"
+                android:layout_height="258dp"
+                android:layout_gravity="center"
+                android:background="@drawable/qr_frame"
+                android:padding="28dp"
+                android:visibility="invisible"
+                android:importantForAccessibility="no" />
+        </FrameLayout>
+    </LinearLayout>
+
+    <TextView style="@style/Brand" android:layout_marginStart="56dp" android:layout_marginTop="34dp" />
+
+    <Button
+        android:id="@+id/retry"
+        style="@style/TvAction"
+        android:layout_gravity="bottom|start"
+        android:layout_marginStart="56dp"
+        android:layout_marginBottom="32dp"
+        android:visibility="gone"
+        android:text="@string/retry" />
+</FrameLayout>

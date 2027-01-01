@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "receiver-example"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+media = ["dep:cast-media"]
+
+[dependencies]
+cast-receiver = { path = "../cast-receiver", features = ["mdns"] }
+cast-media = { path = "../cast-media", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
+serde_json = "1"

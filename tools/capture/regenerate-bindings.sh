@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the `vibecast-primitives-ffi` cdylib and (re)generate the UniFFI Python
+# Build the `cast-primitives-ffi` cdylib and (re)generate the UniFFI Python
 # bindings + native library into ./generated (git-ignored). Re-run whenever the
 # FFI surface changes.
 set -euo pipefail
@@ -8,12 +8,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 
 case "$(uname -s)" in
-  Darwin) lib="libvibecast_primitives_ffi.dylib" ;;
-  *)      lib="libvibecast_primitives_ffi.so" ;;
+  Darwin) lib="libcast_primitives_ffi.dylib" ;;
+  *)      lib="libcast_primitives_ffi.so" ;;
 esac
 
 cd "$repo"
-cargo build -p vibecast-primitives-ffi --release
+cargo build -p cast-primitives-ffi --release
 cargo run -p uniffi-bindgen -- generate \
   --library "target/release/$lib" \
   --language python \

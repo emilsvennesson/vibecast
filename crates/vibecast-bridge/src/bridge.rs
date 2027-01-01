@@ -811,9 +811,9 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message as WsMessage;
 
     use super::*;
+    use cast_messages::{PlayerState, StreamType};
     use tokio::net::TcpStream;
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-    use vibecast_messages::{PlayerState, StreamType};
     use vibecast_player_api::{
         LicenseResponse, ManifestProxyResponse, PlaybackMediaPayload, PlaybackStreamPayload,
         ProxyError, ProxyResult,

@@ -97,7 +97,7 @@ pub use types::{
 };
 
 // Re-export the Cast protocol types apps need so they depend on this crate only.
-pub use vibecast_messages::{
+pub use cast_messages::{
     IdleReason, LoadRequest, MediaImage, MediaInfo, MediaMetadata, PlayerState, StreamType,
 };
 

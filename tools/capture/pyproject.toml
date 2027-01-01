@@ -11,6 +11,6 @@ dependencies = [
 # This is a standalone dev tool, not part of the Rust build and not a published
 # package. Run it with `uv run capture.py ...` (see README.md). The vibecast
 # primitives bindings are generated locally into ./generated (git-ignored) from
-# the `vibecast-primitives-ffi` cdylib; capture.py adds that dir to sys.path.
+# the `cast-primitives-ffi` cdylib; capture.py adds that dir to sys.path.
 [tool.uv]
 package = false

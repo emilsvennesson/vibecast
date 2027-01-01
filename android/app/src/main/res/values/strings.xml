@@ -2,9 +2,13 @@
 <resources>
     <string name="app_name">vibecast</string>
     <string name="channel_name">Receiver</string>
-    <string name="title">vibecast receiver</string>
-    <string name="connection_format">players connect to %1$s</string>
-    <string name="log_title">receiver log</string>
+    <string name="log_title">Receiver log</string>
+    <string name="address_label">Web player</string>
+    <string name="ready">Ready to cast</string>
+    <string name="targets">Select in your app’s Cast menu</string>
+    <string name="invalid_certs">Invalid certificates. Choose a different file.</string>
+    <string name="permission_action">Allow network access</string>
+    <string name="network">Connect to your network</string>
     <string name="notification_starting">Cast receiver is starting</string>
     <string name="notification_running">Cast receiver is running</string>
     <plurals name="notification_running_players">
@@ -12,4 +16,13 @@
         <item quantity="other">Cast receiver is running · %1$d players</item>
     </plurals>
     <string name="notification_error">Cast receiver error; retrying</string>
+    <string name="certificate_setup">Certificate setup</string>
+    <string name="setup_title">Install certificates</string>
+    <string name="setup_help">Scan the QR code or open this link on your computer. Then choose certs.json.</string>
+    <string name="setup_code">Setup code</string>
+    <string name="retry">Try again</string>
+    <string name="setup_error">Check your TV’s network connection and try again.</string>
+    <string name="setup_closed">Too many incorrect codes. Try again to get a new code.</string>
+    <string name="setup_done">Certificates installed</string>
+    <string name="setup_permission">Allow local network access in Settings → Apps → vibecast → Permissions.</string>
 </resources>

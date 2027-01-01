@@ -3,11 +3,8 @@ name: CI
 # Pull-request + main validation. Release publishing lives in release.yml so PR
 # validation and release are never entangled.
 #
-# Every job is gated on a `changes` filter so unrelated edits skip irrelevant
-# work: a docs-only or Kodi-only change runs nothing heavy; a change confined to
-# the desktop-only `vibecast-cli` crate skips Android (the CLI binary is not part
-# of the FFI cdylib / APK). A single always-run `ci-success` gate aggregates the
-# result so branch protection has one stable required check even when jobs skip.
+# Path filters keep docs and Python-only changes out of the Android build.
+# ci-success aggregates every expected result for branch protection.
 
 on:
   push:
@@ -22,6 +19,7 @@ concurrency:
 # Read-only by default; no job here needs more.
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,14 +32,33 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       android: ${{ steps.filter.outputs.android }}
       docker: ${{ steps.filter.outputs.docker }}
+      cast: ${{ steps.filter.outputs.cast }}
+      docs: ${{ steps.filter.outputs.docs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         with:
           filters: |
+            cast:
+              - 'cast/**'
+              - 'Cargo.*'
+              - '.github/workflows/{ci,cast,release}.yml'
+              - 'release-please-config.json'
+              - '.release-please-manifest.json'
+            docs:
+              - 'README.md'
+              - 'docs/**'
+              - 'cast/**'
+              - '.github/workflows/**'
+              - '*release-please*.json'
             rust:
               - 'crates/**'
+              - 'cast/*/Cargo.toml'
+              - 'cast/*/src/**'
+              - 'cast/*/build.rs'
+              - 'cast/*/proto/**'
+              - 'cast/*/tests/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'deny.toml'
@@ -56,6 +73,11 @@ jobs:
             android:
               - 'android/**'
               - 'crates/**'
+              - 'cast/*/Cargo.toml'
+              - 'cast/*/src/**'
+              - 'cast/*/build.rs'
+              - 'cast/*/proto/**'
+              - 'cast/*/tests/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.github/workflows/ci.yml'
@@ -64,6 +86,19 @@ jobs:
               - 'docker/**'
               - '.dockerignore'
               - '.github/workflows/ci.yml'
+
+  cast:
+    needs: changes
+    if: needs.changes.outputs.cast == 'true'
+    uses: ./.github/workflows/cast.yml
+
+  docs:
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 cast/tests/check.py
 
   fmt-clippy:
     needs: changes
@@ -124,13 +159,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: "1.87"
+          toolchain: "1.91"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: rust-msrv
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: build (declared MSRV)
-        run: cargo build --all-targets --all-features --locked
+        run: cargo +1.91 build --all-targets --all-features --locked
 
   deny:
     needs: changes
@@ -204,7 +239,7 @@ jobs:
   # a PR the way individually-required, path-filtered checks would.
   ci-success:
     if: always()
-    needs: [changes, fmt-clippy, test, msrv, deny, android, docker-build]
+    needs: [changes, cast, docs, fmt-clippy, test, msrv, deny, android, docker-build]
     runs-on: ubuntu-latest
     steps:
       - name: Fail if any required job did not succeed
@@ -212,5 +247,15 @@ jobs:
         run: |
           echo "One or more required jobs failed or were cancelled."
           exit 1
+      - name: Reject unexpected skips
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            . as $jobs |
+            {cast:"cast", docs:"docs", "fmt-clippy":"rust", test:"rust", msrv:"rust",
+             deny:"rust", android:"android", "docker-build":"docker"} |
+            to_entries | all(.[]; $jobs.changes.outputs[.value] == "false" or $jobs[.key].result == "success")
+          ' <<< "$RESULTS"
       - name: Success
         run: echo "All required jobs succeeded or were legitimately skipped."

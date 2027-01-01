@@ -1,7 +1,7 @@
 //! Owned data types exchanged between apps and the coordinator.
 
+use cast_messages::{IdleReason, MediaImage, PlayerState, StreamType};
 use serde_json::Value;
-use vibecast_messages::{IdleReason, MediaImage, PlayerState, StreamType};
 
 /// Supported DRM key systems.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

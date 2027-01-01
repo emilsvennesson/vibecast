@@ -9,7 +9,7 @@
 //! That composition lives here so the two bindings never drift. What stays in
 //! each binding is only what is genuinely platform-specific: argument/settings
 //! sourcing, the async runtime, the tracing sink, and *discovery advertisement*
-//! (mDNS on desktop via [`CastAdvertisement`](vibecast_discovery::CastAdvertisement),
+//! (mDNS on desktop via [`CastAdvertisement`](cast_discovery::CastAdvertisement),
 //! `NsdManager` on Android — hence [`PlatformInputs::advertise_mdns`] and the
 //! [`PlayerObserver`] hook).
 //!
@@ -19,6 +19,7 @@
 
 mod config;
 mod manager;
+pub mod setup;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -32,6 +33,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use cast_discovery::DiscoveryError;
+use cast_messages::Volume;
+use cast_receiver::ReceiverError;
+use cast_security::{CertResolver, CertificateStore, SecurityError};
 use vibecast_apps_dazn::Dazn;
 use vibecast_apps_primevideo::PrimeVideo;
 use vibecast_apps_svtplay::SvtPlay;
@@ -40,11 +45,7 @@ use vibecast_apps_viaplay::Viaplay;
 use vibecast_apps_youtube::YouTube;
 use vibecast_bridge::PlayerBridge;
 use vibecast_core::{AppRegistry, RegistryError};
-use vibecast_discovery::DiscoveryError;
-use vibecast_messages::Volume;
-use vibecast_receiver::ReceiverError;
 use vibecast_sdk::AppProvider;
-use vibecast_security::{CertResolver, CertificateStore, SecurityError};
 use vibecast_settings::{
     CatalogError, PersistedAppSettings, PersistedSettings, PersistenceError, SettingValue,
     SettingsCatalog, SettingsPersistence, SettingsService, SettingsServiceError,

@@ -8,6 +8,7 @@ enum class ReceiverLifecycle {
     STOPPED,
     STARTING,
     RUNNING,
+    INVALID_CERTS,
     ERROR,
 }
 

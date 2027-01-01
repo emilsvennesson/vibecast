@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Certificate setup · vibecast</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1020;color:#f5f7fa;font:16px/1.5 system-ui,sans-serif}
+main{width:min(100%,480px);margin:8vh auto;padding:24px}
+header{display:flex;align-items:center;gap:10px;font-size:21px;font-weight:650}
+svg{color:#4cc2ff;width:28px}
+h1{font-size:clamp(25px,6vw,32px);letter-spacing:-.03em;margin:40px 0 8px}
+p{margin:0 0 24px;color:#bdc6cf}
+label{display:block;font-weight:600;margin:22px 0 6px}
+input,button{width:100%;font:inherit;border:1px solid #57616c;border-radius:10px;padding:13px;background:#17243d;color:inherit}
+input::file-selector-button{border:0;background:#314263;color:white;padding:8px 12px;border-radius:6px;margin-right:12px;cursor:pointer}
+.pin{position:relative}
+#code{position:absolute;inset:0;height:100%;opacity:0;cursor:text;padding:0}
+.digits{display:grid;grid-template-columns:repeat(4,1fr) .16fr repeat(4,1fr);gap:clamp(4px,1.5vw,8px)}
+.digits span{display:grid;place-items:center;height:clamp(44px,12vw,56px);background:#17243d;border:1px solid #465777;border-radius:9px;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}
+.digits span:nth-child(5){grid-column:6}
+#code:focus + .digits .active{border-color:#4cc2ff;box-shadow:0 0 0 2px #4cc2ff33;background:#19314d}
+@media(forced-colors:active){#code:focus + .digits .active{outline:2px solid Highlight}}
+button{background:#4cc2ff;color:#071426;border:0;font-weight:700;cursor:pointer;margin:24px 0 12px}
+button:disabled{opacity:.6}
+:focus-visible{outline:2px solid #4cc2ff;outline-offset:3px}
+#status{color:#ffb6a6}
+</style>
+<main>
+<header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 8V5a1 1 0 0 1 1-1h18a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-7M1 11a10 10 0 0 1 10 10M1 16a5 5 0 0 1 5 5M1 20h1"/></svg>vibecast</header>
+<h1>Install device certificates</h1>
+<p id="intro">Choose <strong>certs.json</strong> to install or replace your certificates.</p>
+<form>
+<label for="code">Setup code</label>
+<div class="pin">
+  <input id="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required>
+  <div class="digits" aria-hidden="true"></div>
+</div>
+<label for="file">Certificate file</label>
+<input type="file" id="file" accept=".json,application/json" required>
+<button>Install certificates</button>
+</form>
+<p role="status" id="status"></p>
+</main>
+<script>
+const form = document.querySelector('form'), button = form.querySelector('button');
+const code = document.querySelector('#code'), message = document.querySelector('#status');
+if (/^#\d{8}$/.test(location.hash)) {
+  code.value = location.hash.slice(1);
+  history.replaceState(null, '', '/');
+}
+// One native field keeps keyboard navigation, autofill and paste together.
+const row = document.querySelector('.digits');
+const digits = Array.from({length: 8}, () => row.appendChild(document.createElement('span')));
+function renderCode() {
+  const start = code.selectionStart, end = code.selectionEnd;
+  digits.forEach((digit, i) => {
+    digit.textContent = code.value[i] || '';
+    digit.classList.toggle('active', start === end ? i === Math.min(start, 7) : i >= start && i < end);
+  });
+}
+code.oninput = () => {
+  code.value = code.value.replace(/\D/g, '');
+  renderCode();
+};
+code.onpaste = event => {
+  const value = event.clipboardData.getData('text').replace(/\D/g, '');
+  if (!value) return;
+  event.preventDefault();
+  if (value.length === 8) code.select();
+  const space = 8 - code.value.length + code.selectionEnd - code.selectionStart;
+  code.setRangeText(value.slice(0, space), code.selectionStart, code.selectionEnd, 'end');
+  renderCode();
+};
+code.onclick = event => {
+  if (!event.detail) return;
+  const index = digits.findIndex(digit => event.clientX <= digit.getBoundingClientRect().right);
+  const pos = Math.min(index < 0 ? 7 : index, code.value.length);
+  code.setSelectionRange(pos, pos + 1);
+  renderCode();
+};
+document.addEventListener('selectionchange', () => {
+  if (document.activeElement === code) renderCode();
+});
+renderCode();
+form.onsubmit = async event => {
+  event.preventDefault();
+  const file = document.querySelector('#file').files[0];
+  if (!file.size || file.size > 2097152) {
+    message.textContent = 'Choose a file up to 2 MB. Empty files are not allowed.';
+    return;
+  }
+  button.disabled = true;
+  button.textContent = 'Checking certificates…';
+  message.textContent = '';
+  try {
+    const response = await fetch('/install', {method:'POST', headers:{'X-Setup-Code':code.value}, body:file});
+    const result = await response.text();
+    if (response.ok) {
+      form.reset();
+      form.hidden = true;
+      document.querySelector('h1').textContent = 'Certificates installed';
+      document.querySelector('#intro').textContent = 'vibecast will start automatically. You can close this page.';
+    } else {
+      message.textContent = result;
+      if (response.status === 401) { code.focus(); code.select(); }
+      if (response.status === 410) form.hidden = true;
+    }
+  } catch {
+    message.textContent = 'Connection lost. Open Certificate setup again in vibecast.';
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Install certificates';
+  }
+};
+</script>
+</html>

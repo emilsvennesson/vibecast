@@ -1,0 +1,27 @@
+[package]
+name = "cast-transport"
+description = "CastV2 TLS transport: connection handling, device auth, heartbeat, routing"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+cast-proto = { path = "../cast-proto" }
+cast-security = { path = "../cast-security" }
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+arc-swap.workspace = true
+futures-util.workspace = true
+prost.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
