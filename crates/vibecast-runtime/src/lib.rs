@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use vibecast_core::{AppResolver, PreparedApp};
 use vibecast_sdk::{
-    AppContext, AppSession, LoadRequest, MediaResolveError, MessageDisposition, PlaybackMedia,
-    PlaybackState, PlaybackStream,
+    AppContext, AppSession, LoadRequest, MediaMetadata, MediaResolveError, MessageDisposition,
+    PlaybackMedia, PlaybackState, PlaybackStream,
 };
 
 const REGISTRY: &str = "https://clients3.google.com/cast/chromecast/device/app";
@@ -173,6 +173,18 @@ fn media(
     Ok(result)
 }
 
+fn display_text(value: Option<&str>) -> Option<String> {
+    let text = value?.trim();
+    if text.is_empty()
+        || text.starts_with("//")
+        || text.contains("://")
+        || text.to_ascii_lowercase().starts_with("data:")
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
 fn playback(
     ctx: &AppContext,
     load: LoadRequest,
@@ -192,10 +204,19 @@ fn playback(
     result.autoplay = load.autoplay;
     result.duration = item.duration;
     result.custom_data = item.custom_data;
-    if let Some(meta) = item.metadata {
-        result.title = meta.title;
-        result.subtitle = meta.subtitle;
-        result.images = meta.images;
+    // An interceptor can replace the sender's MediaInfo with just a stream.
+    for meta in item
+        .metadata
+        .iter()
+        .chain(original.and_then(|r| r.media.metadata.as_ref()))
+    {
+        result.title = result.title.or_else(|| display_text(meta.title.as_deref()));
+        result.subtitle = result
+            .subtitle
+            .or_else(|| display_text(meta.subtitle.as_deref()));
+        if result.images.is_empty() {
+            result.images.clone_from(&meta.images);
+        }
     }
     Ok(result)
 }
@@ -240,6 +261,30 @@ async fn apply(
                 }
             }
             Some("load") => player.load(media(ctx, data.clone(), None, origin)?).await,
+            Some("metadata") => {
+                if let Some(id) = action["contentId"].as_str() {
+                    let metadata = MediaMetadata {
+                        title: display_text(data["title"].as_str()),
+                        subtitle: display_text(data["subtitle"].as_str()),
+                        images: data["images"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| {
+                                serde_json::from_value::<vibecast_sdk::MediaImage>(v.clone()).ok()
+                            })
+                            .filter(|image| worker::media_url(&image.url).is_some())
+                            .collect(),
+                        ..Default::default()
+                    };
+                    if metadata.title.is_some()
+                        || metadata.subtitle.is_some()
+                        || !metadata.images.is_empty()
+                    {
+                        player.update_metadata(id.to_owned(), metadata).await;
+                    }
+                }
+            }
             Some("play") => player.play().await,
             Some("pause") => player.pause().await,
             Some("stop") => player.stop().await,
@@ -365,6 +410,25 @@ mod tests {
         assert_eq!(result.streams[0].source.as_url(), Some(url));
         assert_eq!(result.start_time, 12.5);
         assert!(!result.autoplay);
+    }
+
+    #[test]
+    fn intercepted_media_preserves_sender_fields_and_ignores_url_titles() {
+        let mut original = load("item");
+        original.media.metadata = Some(MediaMetadata {
+            title: Some("Sender title".into()),
+            subtitle: Some("Sender subtitle".into()),
+            ..Default::default()
+        });
+        let mut resolved = load("https://media.example/stream");
+        resolved.media.metadata = Some(MediaMetadata {
+            title: Some(" https://media.example/stream ".into()),
+            subtitle: Some(" Receiver subtitle ".into()),
+            ..Default::default()
+        });
+        let result = playback(&context(), resolved, Some(&original)).unwrap();
+        assert_eq!(result.title.as_deref(), Some("Sender title"));
+        assert_eq!(result.subtitle.as_deref(), Some("Receiver subtitle"));
     }
 
     #[tokio::test]
@@ -682,7 +746,12 @@ mod tests {
             if (reply.headers.get("set-cookie") || !reply.headers.get("content-type")) throw Error("headers");
             video.src=await reply.text();
             video.currentTime=4;
-            video.onplaying=()=>{ if (video.currentTime===5 && video.duration===60) video.pause(); };
+            video.onplaying=()=>{
+              const status=mgr.getCastMessageBus("urn:x-cast:com.google.cast.media","JSON");
+              const metadata={title:"Late title",subtitle:"Series",images:[{}, {url:"https://cdn.example/cover"}]};
+              status.broadcast({type:"MEDIA_STATUS",status:[{media:{contentId:"item",metadata}}]});
+              if (video.currentTime===5 && video.duration===60) video.pause();
+            };
             await video.play();
           };
           mgr.start();
@@ -701,11 +770,15 @@ mod tests {
         struct Player(
             tokio::sync::mpsc::UnboundedSender<PlaybackMedia>,
             tokio::sync::Notify,
+            tokio::sync::mpsc::UnboundedSender<(String, MediaMetadata)>,
         );
         #[async_trait]
         impl PlaybackController for Player {
             async fn load(&self, media: PlaybackMedia) {
                 self.0.send(media).unwrap();
+            }
+            async fn update_metadata(&self, id: String, meta: MediaMetadata) {
+                self.2.send((id, meta)).unwrap();
             }
             async fn pause(&self) {
                 self.1.notify_one();
@@ -721,7 +794,8 @@ mod tests {
             }
         }
         let (tx, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let player = Arc::new(Player(tx, Default::default()));
+        let (updates, mut metadata) = tokio::sync::mpsc::unbounded_channel();
+        let player = Arc::new(Player(tx, Default::default(), updates));
         let ctx = context().with_playback_controller(player.clone());
         let app = resolver
             .prepare("ABCDEF01", &Default::default())
@@ -736,7 +810,8 @@ mod tests {
             format!("{}/asset?mime=video%2Fmp4&access=private", server.uri())
         );
         assert_eq!(media.streams[0].content_type, "video/mp4");
-        assert!(!media.content_id.unwrap().contains("private"));
+        let content_id = media.content_id.unwrap();
+        assert!(!content_id.contains("private"));
         assert_eq!(media.start_time, 4.0);
         app.session
             .on_playback_update(
@@ -752,6 +827,13 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), player.1.notified())
             .await
             .unwrap();
+        let (id, meta) = metadata.try_recv().unwrap();
+        assert_eq!(id, content_id);
+        assert_eq!(meta.title.as_deref(), Some("Late title"));
+        assert_eq!(meta.subtitle.as_deref(), Some("Series"));
+        assert_eq!(meta.images.len(), 1);
+        assert_eq!(meta.images[0].url, "https://cdn.example/cover");
+        assert!(received.try_recv().is_err());
     }
 
     #[tokio::test]

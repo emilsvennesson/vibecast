@@ -114,7 +114,7 @@
   }
   // The host can play URLs but does not implement MSE SourceBuffers. Leave
   // MediaSource absent so feature detection selects ordinary media elements.
-  let activeElement, nextLoad = 1;
+  let activeElement, elementMedia, statusContentId, nextLoad = 1;
   const proto = HTMLMediaElement.prototype;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {
@@ -146,8 +146,10 @@
       const hint = this.getAttribute("type") || source?.getAttribute("type") || parsed.searchParams.get("mime");
       const contentType = /^(audio|video)\/[a-z0-9.+-]+$/i.test(hint) ? hint : "";
       // Signed URLs must never become public Cast content IDs.
-      await player.load({media:{contentId:"media-element-"+nextLoad++, contentUrl:url,
-        contentType, streamType:"BUFFERED"}, currentTime:this.currentTime, autoplay:true});
+      statusContentId = null;
+      elementMedia = {contentId:"media-element-"+nextLoad++, contentUrl:url,
+        contentType, streamType:"BUFFERED", metadata:{title:this.title || this.getAttribute("title")}};
+      await player.load({media:elementMedia, currentTime:this.currentTime, autoplay:true});
     }
     this.paused = false;
   };
@@ -188,6 +190,18 @@
     getPlayerManager: () => player,
     addCustomMessageListener(namespace, fn) { messages.set(namespace, fn); },
     sendCustomMessage(namespace, id, data) {
+      // Legacy receivers can publish metadata separately from HTMLMediaElement.play().
+      // The host owns playback state, session IDs and replies on this namespace.
+      if (namespace === mediaNamespace && data?.type === "MEDIA_STATUS") {
+        const info = data.status?.[0]?.media;
+        if (!activeElement || media !== elementMedia || !info?.metadata) return;
+        if (info.contentId && statusContentId && info.contentId !== statusContentId) return;
+        statusContentId ||= info.contentId;
+        const {title, subtitle, artist, images} = info.metadata;
+        enqueue({type:"metadata", contentId:elementMedia.contentId,
+          data:{title, subtitle:subtitle || artist, images}});
+        return;
+      }
       enqueue({type: "send", namespace, data, senderId: id, broadcast: id == null});
     },
     start(options = {}) {

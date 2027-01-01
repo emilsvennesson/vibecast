@@ -43,6 +43,8 @@ impl SenderChannel for NoopSenderChannel {
 pub trait PlaybackController: Send + Sync {
     /// Replace the current media and start loading it.
     async fn load(&self, media: PlaybackMedia);
+    /// Enrich the active item without restarting playback. Missing fields are preserved.
+    async fn update_metadata(&self, _content_id: String, _metadata: crate::MediaMetadata) {}
     /// Resume playback.
     async fn play(&self);
     /// Pause playback.

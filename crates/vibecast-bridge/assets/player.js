@@ -923,6 +923,19 @@
   // Load handler
   // ---------------------------------------------------------------------------
 
+  function displayText(value) {
+    const text = typeof value === "string" ? value.trim() : "";
+    return /^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|data:|blob:)/i.test(text) ? "" : text;
+  }
+
+  function displayMetadata(media) {
+    const type = displayText(media.streams[0].contentType);
+    const kind = type.split("/")[0];
+    const label = kind === "audio" || kind === "video" ? kind : "media";
+    titleEl.textContent = displayText(media.title) || "Untitled " + label;
+    subtitleEl.textContent = displayText(media.subtitle) || type;
+  }
+
   async function handleLoad(command) {
     const media = command.media;
     const streams = media && Array.isArray(media.streams) ? media.streams : [];
@@ -954,8 +967,7 @@
     videoEl.controls = true;
     videoEl.muted = false;
     sessionEl.textContent = command.sessionId;
-    titleEl.textContent = media.title || firstUrl;
-    subtitleEl.textContent = media.subtitle || firstStream.contentType || firstUrl;
+    displayMetadata(media);
 
     try {
       const player = await ensurePlayer();
@@ -1085,6 +1097,13 @@
         });
         await handleLoad(command);
         break;
+      case "metadata": {
+        if (command.sessionId !== app.activeSessionId || !app.activeLoad) return;
+        const { title, subtitle, images } = command;
+        Object.assign(app.activeLoad.media, { title, subtitle, images });
+        displayMetadata(app.activeLoad.media);
+        break;
+      }
       case "play":
         pushLog("ws-recv", "<< play", command);
         if (command.sessionId !== app.activeSessionId) return;

@@ -171,9 +171,28 @@ impl AppSession for FakeSession {
                         )],
                         StreamType::Buffered,
                     );
+                    media.content_id = Some("current".into());
                     media.title = Some("App-driven media".into());
                     media.start_time = 7.0;
                     ctx.playback_controller().load(media).await;
+                }
+                Some("METADATA") => {
+                    let controller = ctx.playback_controller();
+                    for (id, subtitle) in [
+                        ("previous", "Stale"),
+                        ("current", "Series"),
+                        ("current", "Series"),
+                    ] {
+                        controller
+                            .update_metadata(
+                                id.into(),
+                                vibecast_sdk::MediaMetadata {
+                                    subtitle: Some(subtitle.into()),
+                                    ..Default::default()
+                                },
+                            )
+                            .await;
+                    }
                 }
                 Some("APP_PLAY") => ctx.playback_controller().play().await,
                 Some("APP_PAUSE") => ctx.playback_controller().pause().await,
@@ -665,6 +684,40 @@ async fn app_driven_playback_uses_canonical_media_path() {
     ));
     assert!(matches!(commands[3], PlayerCommand::Play { .. }));
     assert!(matches!(commands[4], PlayerCommand::Stop { .. }));
+}
+
+#[tokio::test]
+async fn metadata_only_updates_the_current_load_once() {
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let transport = launch(client).await;
+    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
+    let _ = next_json(client).await;
+    send(client, FAKE_NS, &transport, r#"{"type":"PUSH_MEDIA"}"#).await;
+    let _ = next_json(client).await;
+    let buffering = next_json(client).await;
+    send(client, FAKE_NS, &transport, r#"{"type":"METADATA"}"#).await;
+    let update = next_json(client).await;
+    let status = &update["status"][0];
+    assert_eq!(
+        status["mediaSessionId"],
+        buffering["status"][0]["mediaSessionId"]
+    );
+    assert_eq!(status["currentTime"], 7.0);
+    assert_eq!(status["media"]["metadata"]["title"], "App-driven media");
+    assert_eq!(status["media"]["metadata"]["subtitle"], "Series");
+    send(client, FAKE_NS, &transport, r#"{"type":"APP_PAUSE"}"#).await;
+    assert_eq!(
+        next_json(client).await["status"][0]["playerState"],
+        "PAUSED"
+    );
+    let commands = harness.player.commands();
+    assert_eq!(commands.len(), 3);
+    assert!(matches!(commands[0], PlayerCommand::Load { .. }));
+    assert!(matches!(&commands[1],
+        PlayerCommand::Metadata { title: Some(title), subtitle: Some(subtitle), .. }
+        if title == "App-driven media" && subtitle == "Series"));
+    assert!(matches!(commands[2], PlayerCommand::Pause { .. }));
 }
 
 /// An app session whose `resolve_license` reverses the challenge instead of

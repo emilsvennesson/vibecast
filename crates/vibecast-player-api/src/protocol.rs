@@ -132,6 +132,17 @@ pub enum PlayerCommand {
         /// Media to load.
         media: PlaybackMediaPayload,
     },
+    /// Replace the display metadata of the current load without changing playback.
+    Metadata {
+        /// Owning session id.
+        session_id: String,
+        /// Display title.
+        title: Option<String>,
+        /// Display subtitle.
+        subtitle: Option<String>,
+        /// Poster / artwork images.
+        images: Vec<MediaImage>,
+    },
     /// Resume playback.
     Play {
         /// Owning session id.
@@ -171,6 +182,7 @@ impl PlayerCommand {
     pub fn session_id(&self) -> &str {
         match self {
             PlayerCommand::Load { session_id, .. }
+            | PlayerCommand::Metadata { session_id, .. }
             | PlayerCommand::Play { session_id }
             | PlayerCommand::Pause { session_id }
             | PlayerCommand::Seek { session_id, .. }
