@@ -50,7 +50,7 @@ pub(crate) fn media_info(media: &PlaybackMedia) -> MediaInfo {
                 MediaCategory::Video
             },
         ),
-        start_absolute_time: None,
+        start_absolute_time: media.start_absolute_time,
         is_live_media: if is_live { Some(true) } else { None },
     }
 }

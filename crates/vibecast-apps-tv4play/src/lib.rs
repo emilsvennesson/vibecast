@@ -299,6 +299,8 @@ fn direct_media(ctx: &AppContext, request: &LoadRequest, content_id: &str) -> Pl
         images: metadata.map(|m| m.images.clone()).unwrap_or_default(),
         duration: media.duration,
         autoplay: request.autoplay,
+        start_at_live_edge: None,
+        start_absolute_time: None,
         start_time: request.current_time,
         custom_data: Some(Value::Object(custom_data)),
     }
@@ -364,6 +366,8 @@ fn playback_media_from_resolved(
         images: images(metadata, playback_metadata.and_then(|m| m.image.as_deref())),
         duration,
         autoplay: request.autoplay,
+        start_at_live_edge: None,
+        start_absolute_time: None,
         start_time: request.current_time,
         custom_data: Some(Value::Object(custom_payload)),
     }

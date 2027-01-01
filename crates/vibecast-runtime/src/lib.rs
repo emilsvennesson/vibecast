@@ -181,8 +181,12 @@ fn media(
         info["contentId"] = info["contentUrl"].clone();
     }
     value["requestId"] = json!(0);
+    let omitted_start = !value["currentTime"].is_number();
     let load: LoadRequest = serde_json::from_value(value).map_err(|_| invalid())?;
     let mut result = playback(ctx, load, original)?;
+    if result.stream_type == vibecast_sdk::StreamType::Live {
+        result.start_at_live_edge = Some(omitted_start);
+    }
     if let Some(hooks) = config.get("network") {
         result.network = Some(vibecast_sdk::NetworkHooks {
             id: hooks["id"].as_u64().ok_or_else(invalid)?,
@@ -245,6 +249,7 @@ fn playback(
     );
     result.content_id = Some(original.map_or(item.content_id, |r| r.media.content_id.clone()));
     result.start_time = load.current_time;
+    result.start_absolute_time = item.start_absolute_time;
     result.autoplay = load.autoplay;
     result.duration = item.duration;
     result.custom_data = item.custom_data;

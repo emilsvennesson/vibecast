@@ -126,6 +126,8 @@ impl AppSession for SvtSession {
             images: metadata.map(|m| m.images.clone()).unwrap_or_default(),
             duration: resolved.duration.or(media.duration),
             autoplay: request.autoplay,
+            start_at_live_edge: None,
+            start_absolute_time: None,
             start_time: request.current_time,
             custom_data: Some(resolved.custom_data),
         })

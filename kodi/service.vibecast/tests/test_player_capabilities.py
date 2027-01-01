@@ -190,6 +190,24 @@ class StreamProtocolTests(unittest.TestCase):
         playlist.remove.assert_called_once_with("b")
         self.assertEqual(service._music_paths, ["a"])
 
+    def test_explicit_live_zero_seeks_but_default_joins_live(self):
+        for edge in (True, False, None):
+            player = VibecastService.__new__(VibecastService)
+            player._state_lock = threading.RLock()
+            player._active_session_id = "live"
+            player._active_media = {"streamType": "LIVE", "startAtLiveEdge": edge}
+            player._player = Mock()
+            player._queued_token = None
+            player._pending_seek = 0
+            player._autoplay_enabled = True
+            player._report_state = Mock()
+            player._refresh_metadata = Mock()
+            player.on_av_started()
+            if edge is False:
+                player._player.seekTime.assert_called_once_with(0)
+            else:
+                player._player.seekTime.assert_not_called()
+
     def test_metadata_waits_for_active_item_and_does_not_restart_playback(self):
         player = VibecastService.__new__(VibecastService)
         player._state_lock = threading.RLock()

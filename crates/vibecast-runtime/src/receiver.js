@@ -85,6 +85,23 @@
     await listeners.fire(event.type, event);
     await listeners.fire("ALL", event);
   }
+  class LiveSeekableRange {
+    constructor(start,end,isMovingWindow,isLiveDone) {
+      Object.assign(this,{start,end,isMovingWindow,isLiveDone});
+    }
+  }
+  let liveRange = null;
+  const copyRange = () => liveRange && Object.assign(new LiveSeekableRange(),liveRange);
+  const absoluteStart = () => media?.streamType === "LIVE" ? media.startAbsoluteTime ?? null : null;
+  async function updateLiveRange(entry) {
+    const previous = liveRange;
+    liveRange = entry.liveSeekableRange ?? null;
+    if (!liveRange) return;
+    if (previous && previous.isMovingWindow !== liveRange.isMovingWindow)
+      await emit(new events.LiveStatusEvent("LIVE_IS_MOVING_WINDOW_CHANGED",copyRange()));
+    if (liveRange.isLiveDone && !previous?.isLiveDone)
+      await emit(new events.LiveStatusEvent("LIVE_ENDED",copyRange()));
+  }
   let loading = false;
   async function reportEvents(previous) {
     const {playerState:status, currentTime:time, idleReason} = state;
@@ -107,7 +124,7 @@
         if (idleReason === "FINISHED") await element("ENDED");
         await emit(new events.MediaFinishedEvent(time,reason[idleReason] ?? "STOPPED"));
         loading = false;
-        tracks.reset();
+        tracks.reset(); liveRange = null;
         media = publicId = null;
       }
     }
@@ -200,7 +217,7 @@
       await emit(new events.LoadEvent("PLAYER_PRELOADING",data.media));
       prepared = {id:preload.id, publicId:preload.contentId, media:data.media, config, network:nextNetworkId};
     } else {
-      ads.reset(); tracks.reset();
+      ads.reset(); tracks.reset(); liveRange = null;
       media = data.media;
       loading = true;
       await emit(new events.LoadEvent("PLAYER_LOADING",media));
@@ -282,6 +299,7 @@
       for (const entry of data.status) {
         const id = entry.mediaSessionId;
         await queue.status(entry);
+        await updateLiveRange(entry);
         await tracks.status(entry,loading);
         await ads.status(entry,requestId);
         available = entry.supportedMediaCommands;
@@ -357,6 +375,12 @@
     getBreaks: () => ads.manager.getBreaks(),
     getBreakClipCurrentTimeSec: () => ads.manager.getBreakClipCurrentTimeSec(),
     getBreakClipDurationSec: () => ads.manager.getBreakClipDurationSec(),
+    getLiveSeekableRange: copyRange,
+    getRawSeekableRange: () => liveRange ? {start:liveRange.start,end:liveRange.end} :
+      state.duration != null ? {start:0,end:state.duration} : null,
+    getStartAbsoluteTime: absoluteStart,
+    getAbsoluteTimeForMediaTime: time => absoluteStart() == null ? null : time + absoluteStart(),
+    getMediaTimeForAbsoluteTime: time => absoluteStart() == null ? null : time - absoluteStart(),
     getCurrentTimeSec: () => state.currentTime ?? 0,
     getRawCurrentTimeSec: () => state.rawCurrentTime ?? 0,
     getDurationSec: () => state.duration ?? 0,
@@ -678,7 +702,7 @@
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
       messages: {
-        Track:tracks.Track, TextTrackStyle:tracks.TextTrackStyle,
+        LiveSeekableRange, Track:tracks.Track, TextTrackStyle:tracks.TextTrackStyle,
         TrackType:values("AUDIO TEXT VIDEO"), TextTrackType:values("SUBTITLES CAPTIONS DESCRIPTIONS CHAPTERS METADATA"),
         ...ads.messages, QueueData:queue.QueueData, QueueItem:queue.QueueItem, RepeatMode:values("REPEAT_OFF REPEAT_ALL REPEAT_SINGLE REPEAT_ALL_AND_SHUFFLE"),
         QueueType: names, ContainerMetadata: Empty,
@@ -734,7 +758,7 @@
         const next = prepared;
         prepared = undefined;
         if (event.activate) {
-          ads.reset(); tracks.reset();
+          ads.reset(); tracks.reset(); liveRange = null;
           media = next.media;
           publicId = next.publicId;
           config = next.config;

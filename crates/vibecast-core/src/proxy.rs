@@ -679,6 +679,7 @@ pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
         duration: media.duration,
         autoplay: media.autoplay,
         start_time: media.start_time,
+        start_at_live_edge: media.start_at_live_edge,
         custom_data: media
             .custom_data
             .clone()

@@ -323,7 +323,21 @@
         break;
       }
     }
-    const key = [sessionId, playerState, idleReason || "none", roundedTime, roundedDuration, bufferedUntil].join("|");
+    const load = app.activeLoad;
+    let live = load?.live;
+    if (load?.ready && !live?.isLiveDone) {
+      if (app.player?.isLive()) {
+        const {start, end} = app.player.seekRange();
+        if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end)
+          load.live = live = {start, end, isMovingWindow: start > 0, isLiveDone: false};
+      } else if (live) {
+        // An event playlist can become static before playback reaches its end.
+        live.isLiveDone = true;
+        if (duration !== null && duration >= live.end) live.end = duration;
+      }
+    }
+    const key = [sessionId, playerState, idleReason || "none", roundedTime, roundedDuration,
+      bufferedUntil, live?.start, live?.end, live?.isLiveDone].join("|");
 
     if (!force && key === app.lastStateKey) return;
 
@@ -336,12 +350,8 @@
       currentTime,
       bufferedUntil,
     };
-    if (app.activeLoad?.ready && app.player?.isLive()) {
-      const {start, end} = app.player.seekRange();
-      if (Number.isFinite(start) && Number.isFinite(end)) {
-        payload.liveSeekableRange = {start, end, isMovingWindow: start > 0, isLiveDone: false};
-      }
-    } else if (duration !== null) payload.duration = duration;
+    if (live) payload.liveSeekableRange = live;
+    else if (duration !== null) payload.duration = duration;
     if (idleReason !== null) payload.idleReason = idleReason;
 
     wsSend(payload);
@@ -1281,7 +1291,7 @@
       if (await loadAudio(command, player) || app.activeLoad !== command) return;
       sendStateReport(command.sessionId, "BUFFERING", null, true);
       // A null start lets Shaka choose the live edge instead of the DVR window start.
-      const startTime = media.streamType === "LIVE" && !media.startTime ? null :
+      const startTime = media.streamType === "LIVE" && media.startAtLiveEdge !== false && !media.startTime ? null :
         Number.isFinite(media.startTime) ? media.startTime : 0;
 
       pushLog("info", "Loading " + streams.length + " stream(s), startTime=" + startTime);

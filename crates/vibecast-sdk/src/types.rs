@@ -199,6 +199,10 @@ pub struct PlaybackMedia {
     pub autoplay: bool,
     /// Resume position in seconds.
     pub start_time: f64,
+    /// For live streams, distinguish joining live from seeking to zero.
+    pub start_at_live_edge: Option<bool>,
+    /// Unix time corresponding to the live presentation origin.
+    pub start_absolute_time: Option<f64>,
     /// App-specific data echoed to senders (`None` = omit).
     pub custom_data: Option<Value>,
 }
@@ -226,6 +230,8 @@ impl PlaybackMedia {
             duration: None,
             autoplay: true,
             start_time: 0.0,
+            start_at_live_edge: None,
+            start_absolute_time: None,
             custom_data: None,
         }
     }

@@ -1661,7 +1661,9 @@ class VibecastService:
         if media and media.get("loadId") is not None:
             self._discover_tracks(media)
             self._apply_controls(media)
-        if pending_seek > 0 and self._player.isPlaying():
+        from_start = (media and media.get("streamType") == "LIVE"
+                      and media.get("startAtLiveEdge") is False)
+        if (pending_seek > 0 or from_start) and self._player.isPlaying():
             self._player.seekTime(pending_seek)
 
         if not autoplay_enabled and self._player.isPlaying():

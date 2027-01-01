@@ -310,6 +310,8 @@ impl AppSession for ViaplaySession {
             images,
             duration,
             autoplay: request.autoplay,
+            start_at_live_edge: None,
+            start_absolute_time: None,
             start_time: request.current_time,
             custom_data: Some(Value::Object(custom_data)),
         })

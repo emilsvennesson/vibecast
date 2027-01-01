@@ -105,6 +105,9 @@ pub struct PlaybackMediaPayload {
     /// Resume position in seconds.
     #[serde(default)]
     pub start_time: f64,
+    /// For live streams, distinguish joining live from seeking to zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_at_live_edge: Option<bool>,
     /// App-specific opaque data.
     #[serde(default = "empty_object")]
     pub custom_data: Value,
@@ -128,6 +131,7 @@ impl Default for PlaybackMediaPayload {
             duration: None,
             autoplay: true,
             start_time: 0.0,
+            start_at_live_edge: None,
             custom_data: empty_object(),
         }
     }

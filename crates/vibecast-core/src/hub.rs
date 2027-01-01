@@ -1024,6 +1024,16 @@ impl DeviceHub {
     }
 
     async fn play(&mut self, session_id: &str, request_id: i64) {
+        if let Some(session) = self.sessions.get(session_id) {
+            let c = &session.coordinator;
+            if let Some(range) = c.live_seekable_range {
+                if c.player_state == PlayerState::Paused && c.current_time < range.start {
+                    self.seek(session_id, request_id, range.start, Some(true))
+                        .await;
+                    return;
+                }
+            }
+        }
         self.transition(session_id, request_id, |coordinator| {
             coordinator.player_state = PlayerState::Playing;
             coordinator.idle_reason = None;
@@ -1159,6 +1169,14 @@ impl DeviceHub {
             session.discard_preload();
         }
         session.resolving = Some(tokio::spawn(async move {
+            let explicit_start = envelope.as_ref().is_some_and(|data| {
+                let queue = data.get("queueData").unwrap_or(data);
+                let index = queue["startIndex"].as_u64().unwrap_or_default() as usize;
+                data["currentTime"].is_number()
+                    || queue["startTime"].is_number()
+                    || queue["currentTime"].is_number()
+                    || queue["items"][index]["startTime"].is_number()
+            });
             let mut result = match (envelope, prepared) {
                 (None, Some(mut media)) if app.finish_preload(&ctx, preload_id, true).await => {
                     media.start_time = load.current_time;
@@ -1171,6 +1189,11 @@ impl DeviceHub {
                 }
             };
             if let Ok(media) = &mut result {
+                if media.stream_type == vibecast_sdk::StreamType::Live {
+                    media
+                        .start_at_live_edge
+                        .get_or_insert(!explicit_start && media.start_time == 0.0);
+                }
                 if media.ads.is_none() && load.media.ads.vmap_ads_request.is_some() {
                     media.ads = Some(load.media.ads.clone());
                 }
@@ -1473,7 +1496,8 @@ impl DeviceHub {
                         info.ads.clone_from(&original.ads);
                     }
                     info.entity.clone_from(&original.entity);
-                    info.start_absolute_time = original.start_absolute_time;
+                    info.start_absolute_time =
+                        info.start_absolute_time.or(original.start_absolute_time);
                     if let Some(metadata) = &original.metadata {
                         let mut merged = metadata.clone();
                         if let Some(resolved) = info.metadata.take() {

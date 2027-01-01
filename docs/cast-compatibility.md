@@ -425,10 +425,13 @@ language matching, forced captions, persisted preferences, TTML, Kodi style
 support and changes across periods.
 
 - [Live playback](https://developers.google.com/cast/docs/web_receiver/live)
-  has a seekable-range path. Add absolute, media and raw time conversions,
-  program metadata, moving DVR windows, live edge, non-seekable command masks
-  and event-end transitions. Test omitted time, explicit zero, a window
-  advancing past a paused position, out-of-range seeks and reconnection.
+  distinguishes omitted time (join live) from explicit zero on initial LOAD.
+  `test live` exercises a simulated moving window with two senders, resuming
+  at the earliest available point after a pause expires. It checks bounds,
+  non-seekable windows, replay after live end, receiver events and absolute
+  conversions using a supplied Unix start time. Raw and media ranges coincide
+  for streams without offsets. Program metadata, absolute origins derived
+  from manifests, and live queue transitions need more work.
   Google warns that the Live and Ad Breaks APIs are unsupported together.
   Evaluate that combination separately.
 

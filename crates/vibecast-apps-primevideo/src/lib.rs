@@ -585,6 +585,8 @@ impl AppSession for PrimeSession {
             images: metadata.map(|m| m.images.clone()).unwrap_or_default(),
             duration: positive_duration(request.media.duration),
             autoplay: request.autoplay,
+            start_at_live_edge: None,
+            start_absolute_time: None,
             start_time: request.current_time,
             custom_data: Some(merged_custom_data(&[
                 request.media.custom_data.as_ref(),

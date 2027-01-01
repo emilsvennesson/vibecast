@@ -113,7 +113,7 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/stitched"):
+        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -306,6 +306,7 @@ def simulate(ws, root):
 
 def respond(ws, root):
     position = 0
+    window = None
     state = "IDLE"
     for frame in ws:
         cmd = json.loads(frame)
@@ -336,9 +337,16 @@ def respond(ws, root):
                 if track["type"] == "TEXT":
                     with urlopen(track["trackContentId"], timeout=5) as response:
                         assert response.read().startswith(b"WEBVTT")
+            window = None
             position = media.get("startTime", 0)
+            if media.get("streamType") == "LIVE":
+                window = dict(start=0, end=120, isMovingWindow=False, isLiveDone=False)
+                if url == root + "/second.wav":
+                    window["start"] = window["end"]
+                if media.get("startAtLiveEdge"):
+                    position = window["end"]
             state = "PLAYING" if cmd["media"]["autoplay"] else "PAUSED"
-            if position > 0 and state == "PLAYING":
+            if not window and position > 0 and state == "PLAYING":
                 # Kodi starts decoding before its asynchronous resume seek lands.
                 ws.send(json.dumps({
                     "type": "state", "sessionId": cmd["sessionId"], "loadId": media["loadId"],
@@ -364,9 +372,13 @@ def respond(ws, root):
             continue
         elif action == "seek":
             position = cmd["position"]
-            if position >= 60:
+            if window and position == 150:
+                window["isLiveDone"] = True
+            if not window and position >= 60:
                 state = "IDLE"
         elif action in ("play", "pause", "stop"):
+            if window and action == "pause":
+                window.update(start=100, end=150, isMovingWindow=True)
             state = {"play": "PLAYING", "pause": "PAUSED", "stop": "IDLE"}[action]
         else:
             continue
@@ -378,9 +390,8 @@ def respond(ws, root):
                     "loadId": media["loadId"],
                     "playerState": state,
                     "currentTime": position,
-                    "bufferedUntil": 60,
+                    **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
                     **({"idleReason": "FINISHED"} if state == "IDLE" and position >= 60 else {}),
-                    "duration": 60,
                 }
             )
         )
@@ -509,6 +520,46 @@ def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
         return channel.replies[expect]
     finally:
         cast.unregister_handler(channel)
+
+
+def exercise_live(cast, origin, dynamic, cast_port):
+    launch(cast, IDS["default"])
+    media = dict(contentId="event", contentUrl=origin.root + origin.media, contentType=origin.mime,
+                 streamType="LIVE", startAbsoluteTime=1700000000)
+
+    def at(position, start, done=False):
+        def matches():
+            current = media_request(cast, "GET_STATUS")["status"][0]
+            window = current.get("liveSeekableRange", {})
+            return (window.get("start") == start and window.get("isLiveDone") == done
+                    and current["currentTime"] == position)
+        wait_for(f"live position {position} in window starting at {start}", matches)
+
+    media_request(cast, "LOAD", media=media)
+    at(120, 0)
+    media_request(cast, "LOAD", media=media, currentTime=0)
+    at(0, 0)
+    media_request(cast, "PAUSE")
+    at(0, 100)
+    with connect("127.0.0.1", cast_port) as peer:
+        peer.media_controller.block_until_active(timeout=5)
+        paused = media_request(peer, "GET_STATUS")["status"][0]
+        assert paused["liveSeekableRange"]["start"] == 100
+        assert paused["playerState"] == "PAUSED"
+        media_request(peer, "PLAY")
+    at(100, 100)
+    media_request(cast, "SEEK", currentTime=500)
+    at(150, 100, True)
+    media_request(cast, "SEEK", currentTime=5)
+    at(100, 100, True)
+    if dynamic:
+        status = media_request(cast, "GET_STATUS")["status"][0]
+        assert status["customData"] == ["LIVE_IS_MOVING_WINDOW_CHANGED", "LIVE_ENDED"]
+    media_request(cast, "LOAD", media=dict(media, contentUrl=origin.root + "/second.wav"))
+    at(120, 120)
+    assert not media_request(cast, "GET_STATUS")["status"][0]["supportedMediaCommands"] & 2
+    media_request(cast, "SEEK", "INVALID_REQUEST", currentTime=15)
+    print("PASS live edge, explicit zero, expired pause, DVR bounds and live end")
 
 
 def exercise_vast(cast, origin, player, cast_port, dynamic):
@@ -1474,6 +1525,8 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
+    if name == "live":
+        return exercise_live(cast, origin, dynamic, cast_port)
     if name == "tracks":
         return exercise_tracks(cast, origin, cast_port, player)
     if name == "vast":
@@ -1679,7 +1732,7 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
         )
-        if name in ("load","cloud","ads","vast","tracks","stitched"):
+        if name in ("load","cloud","ads","vast","tracks","live","stitched"):
             origin.page = "/" + name
         origin.visibility = []
         origin.subtitle_visible = lambda: origin.visibility[-1:] == ["/subtitle-on"]

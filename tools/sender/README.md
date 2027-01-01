@@ -28,6 +28,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test ads` | Downloaded receiver selects multiple embedded breaks, replays a watched break, bypasses breaks on a backward seek and changes the destination. Two senders share the playback session. |
 | `test cloud` | Receiver starts from a collection ID. Two senders exercise async paging, replacement during a slow fetch, queue manager edits, range queries, custom shuffle order, automatic continuation, preload activation and failure recovery. |
 | `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
+| `test live` | Simulate a live edge, explicit zero start, expired pause, DVR bounds, live completion and a non-seekable window. Add `--dynamic` for receiver clock conversions and live events. |
 | `test tracks` | A downloaded receiver selects audio and adds WebVTT at playback time. A second sender hides it. Use `--cors --chrome "$chrome"` or `--kodi /Applications/Kodi.app` for dual-audio DASH. |
 | `test controls` | External WebVTT subtitles, track edits, playback rate, absolute and relative seeks, expanded and unexpanded embedded ad clocks, skip thresholds and error replies |
 | `test viaplay` | Bundled Viaplay (`6313CF39`), setup, session reply, service lookup and position messages |

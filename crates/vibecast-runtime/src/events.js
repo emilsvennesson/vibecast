@@ -4,6 +4,12 @@ globalThis.__playerEvents = (() => {
   class Event {
     constructor(type) { this.type = type; }
   }
+  class LiveStatusEvent extends Event {
+    constructor(type, liveSeekableRange) {
+      super(type);
+      this.liveSeekableRange = liveSeekableRange;
+    }
+  }
   class TracksChangedEvent extends Event {
     constructor() { super("TRACKS_CHANGED"); }
   }
@@ -106,6 +112,6 @@ globalThis.__playerEvents = (() => {
     ]),
   };
   return {ErrorSeverity:Object.freeze({UNKNOWN:0, RECOVERABLE:1, CRITICAL:2}),
-    EventType, EndedReason, category, Event, TracksChangedEvent, BreaksEvent, RequestEvent, MediaStatusEvent, MediaElementEvent, MediaPauseEvent,
+    EventType, EndedReason, category, Event, LiveStatusEvent, TracksChangedEvent, BreaksEvent, RequestEvent, MediaStatusEvent, MediaElementEvent, MediaPauseEvent,
     MediaFinishedEvent, BufferingEvent, LoadEvent, MediaInformationChangedEvent};
 })();

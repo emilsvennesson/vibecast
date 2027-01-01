@@ -234,6 +234,9 @@ impl MediaSession {
             flags
         } else if is_active {
             let mut flags = media_command::ACTIVE | self.queue.flags();
+            if self.live_seekable_range.is_some_and(|r| r.start == r.end) {
+                flags &= !media_command::SEEK;
+            }
             if ad.as_ref().is_some_and(|clip| clip.skip_to.is_some()) {
                 flags |= media_command::SKIP_AD;
             }
@@ -730,6 +733,7 @@ impl MediaSession {
                 }
                 None
             }
+            R::Seek(_) if self.live_seekable_range.is_some_and(|r| r.start == r.end) => None,
             R::Seek(r) => {
                 let position = r
                     .relative_time

@@ -470,6 +470,8 @@ fn playback_media(
         images,
         duration,
         autoplay: true,
+        start_at_live_edge: None,
+        start_absolute_time: None,
         start_time: start_time.max(0.0),
         custom_data: None,
     })
