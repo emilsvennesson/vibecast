@@ -89,8 +89,7 @@ impl Setup {
             .ok_or_else(|| io::Error::other("setup did not start"))?;
         let timer = Arc::downgrade(&upload);
         tokio::spawn(async move {
-            loop {
-                let Some(upload) = timer.upgrade() else { break };
+            while let Some(upload) = timer.upgrade() {
                 let deadline = match *upload.gate.lock().unwrap() {
                     Gate::Open { deadline, .. } => deadline,
                     _ => break,
