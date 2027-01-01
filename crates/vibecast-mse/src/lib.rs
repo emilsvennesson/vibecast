@@ -288,10 +288,7 @@ impl Track {
                     let mut next = *timeline;
                     let restart = next.begin(std::iter::once((&*self, &f)))?;
                     let prepared = self.prepare(f, bytes, window, next.offset, restart)?;
-                    if prepared.size() > LIMIT - *used {
-                        return None;
-                    }
-                    *used += prepared.size();
+                    *used = prepared.edit.total(self, *used)?;
                     self.commit(prepared, &mut next, restart);
                     *timeline = next;
                 }
@@ -300,35 +297,23 @@ impl Track {
         }
     }
 
-    fn insertion(&self, f: &Fragment) -> Option<usize> {
-        let i = self.segments.partition_point(|(s, _)| s.start < f.start);
-        if self.segments.len() >= MAX_SEGMENTS
-            || (i > 0 && self.segments[i - 1].0.end > f.start)
-            || self
-                .segments
-                .get(i)
-                .is_some_and(|(next, _)| f.end > next.start)
-        {
-            return None;
-        }
-        Some(i)
-    }
-
     fn commit(&mut self, prepared: trim::Prepared, timeline: &mut Timeline, restart: bool) {
         if restart {
             self.last_decode = None;
         }
         self.decode_bias = prepared.bias;
         self.need_sync = prepared.need_sync;
-        let Some((index, f, bytes)) = prepared.segment else {
+        let Some(index) = prepared.inserted else {
             return;
         };
+        let f = &prepared.edit.kept[index].0;
         self.last_decode = Some(f.last_decode);
-        timeline.advance(&f, self.init.as_ref().unwrap().scale);
+        timeline.advance(f, self.init.as_ref().unwrap().scale);
         if self.target == 0 {
             self.target = (f.end - f.start).div_ceil(u64::from(self.init.as_ref().unwrap().scale));
         }
-        self.segments.insert(index, (f, bytes));
+        self.segments
+            .splice(prepared.edit.range, prepared.edit.kept);
     }
 
     fn abort(&mut self) -> usize {
@@ -811,6 +796,14 @@ mod tests {
         let video = source.read("video-480.m4s").unwrap().0;
         assert!(audio.ends_with(b"aabb"));
         assert!(video.ends_with(b"VVWW"));
+        // Overlapping byte extents invalidate the entire replacement, even
+        // when the first track's sample sizes and timestamps are valid.
+        let mut bad = interleaved(0);
+        let len = bad.len();
+        bad[len - 8..].fill(42);
+        assert!(source.append("mux", &bad).is_none());
+        assert_eq!(source.read("video-480.m4s").unwrap().0, video);
+        assert_eq!(source.read("audio-0.m4s").unwrap().0, audio);
         assert_eq!(source.ranges("mux"), [0.01, 2048. / 48000.]);
         assert_eq!(source.retained_bytes(), 8 + audio.len() + video.len());
         assert_eq!(source.end(), Some(2528. / 48000.));
@@ -912,12 +905,75 @@ mod tests {
         assert_eq!(source.0.lock().unwrap().used, 8 * fragment(0).len());
         assert!(source.read("video-3072.m4s").is_none());
         assert_eq!(source.read("video-6144.m4s").unwrap().0, fragment(6144));
-        assert!(source.append("video", &fragment(3073)).is_none());
+        assert!(source.append("video", &fragment(3071)).is_none());
         source.append("video", &fragment(3072)).unwrap();
         assert_eq!(source.ranges(""), [0., 6., 8., 10.]);
         assert!(source.remove("audio", 0., f64::INFINITY));
         assert!(source.ranges("").is_empty());
         assert_eq!(source.0.lock().unwrap().used, 5 * fragment(0).len());
+        // Starting in the hole and extending one tick into the next
+        // fragment replaces its first sample, whose PTS is inside the edit.
+        assert!(source.remove("video", 2., 4.));
+        source.append("video", &fragment(3073)).unwrap();
+        assert_eq!(source.read("video-3073.m4s").unwrap().0, fragment(3073));
+        assert!(source.read("video-6144.m4s").is_none());
+        assert!(source.read("video-7168.m4s").unwrap().0.ends_with(b"cdef"));
+    }
+
+    #[test]
+    fn replacement_preserves_unaffected_samples_and_releases_old_bytes() {
+        let source = Presentation::default();
+        let mut audio = track();
+        let init = audio.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), audio);
+        source.append("audio", &fragment(0)).unwrap();
+        source.append("audio", &fragment(3072)).unwrap();
+        let mut replacement = fragment(2048);
+        let len = replacement.len();
+        replacement[len - 6..].copy_from_slice(b"UVWXYZ");
+        for _ in 0..2 {
+            source.append("audio", &replacement).unwrap();
+            assert_eq!(source.ranges("audio"), [0., 6.]);
+            let left = source.read("audio-0.m4s").unwrap().0;
+            let right = source.read("audio-5120.m4s").unwrap().0;
+            assert!(left.ends_with(b"abcd"));
+            assert!(right.ends_with(b"ef"));
+            assert_eq!(source.read("audio-2048.m4s").unwrap().0, replacement);
+            assert!(source.read("audio-3072.m4s").is_none());
+            assert_eq!(source.retained_bytes(), left.len() + len + right.len());
+        }
+    }
+
+    #[test]
+    fn replacement_discards_dependent_video_until_the_next_sync_sample() {
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        init.defaults.default_sample_flags = 0x01010000;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("video".into(), video);
+        let keyframe = |time| fragment_with_flags(time, Some(0x02000000));
+        source.append("video", &keyframe(0)).unwrap();
+        source.append("video", &fragment(3072)).unwrap();
+        source.append("video", &keyframe(6144)).unwrap();
+        source.append("video", &keyframe(1024)).unwrap();
+        assert_eq!(source.ranges("video"), [0., 4., 6., 9.]);
+        assert!(source.read("video-0.m4s").unwrap().0.ends_with(b"ab"));
+        assert!(source.read("video-3072.m4s").is_none());
+        assert_eq!(source.read("video-6144.m4s").unwrap().0, keyframe(6144));
     }
 
     #[test]
@@ -1189,7 +1245,8 @@ mod tests {
         source.abort("audio");
         assert!(source.read("audio-0.m4s").is_none());
         source.append("audio", &fragment(0)).unwrap();
-        assert!(source.append("audio", &fragment(0)).is_none());
+        source.append("audio", &fragment(0)).unwrap();
+        assert_eq!(source.retained_bytes(), fragment(0).len());
         assert!(source.read("audio-2048.m4s").is_none());
         source.end().unwrap();
     }

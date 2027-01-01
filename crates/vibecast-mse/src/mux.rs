@@ -169,7 +169,7 @@ impl State {
         for (kind, f, bytes) in inputs {
             let prepared =
                 self.tracks[&kind].prepare(f, bytes, window, timeline.offset, restart)?;
-            total += prepared.size();
+            total = prepared.edit.total(&self.tracks[&kind], total)?;
             if total + pending > LIMIT {
                 return None;
             }

@@ -548,7 +548,10 @@ Both tracks of a multiplexed buffer share one offset. The receiver rewrites
 decode timestamps and, when needed to keep decode times nonnegative, signed
 composition offsets. Output is rounded to each track's timescale. Reported
 ranges coalesce gaps shorter than the previous frame. Overlapping appends
-and arbitrary cuts through reordered frames remain unsupported.
+replace complete samples and drop dependent frames until the next sync
+sample. A multiplexed replacement validates both tracks before publishing
+either edit. Splices inside a sample and arbitrary cuts through reordered
+frames remain unsupported.
 
 [Append windows](https://www.w3.org/TR/media-source-2/#sourcebuffer-coded-frame-processing)
 filter incoming frames on both buffer types. The receiver drops frames
@@ -566,7 +569,10 @@ initialization segment still signals encoder delay.
 
 `test mse` generates 12 seconds of video and a test tone, splits the first box
 header across appends and checks both track durations after encoder
-delay. Once playback starts, the sender replays the first six seconds of
+delay. Before playback, the receiver replaces the second video fragment
+with the first one shifted forward two seconds. The simulated player checks
+packet hashes and timestamps, then removes and restores that fragment.
+Once playback starts, the sender replays the first six seconds of
 video at the six-second mark using sequence mode while audio continues.
 The decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
@@ -614,7 +620,9 @@ or cached by a player.
 
 Track and media element `buffered` snapshots can contain multiple ranges.
 Appending missing fragments in timestamp order or out of order closes a
-gap without replacing later media. Overlapping appends are rejected. A Cast
+gap without replacing later media. Replacing a fragment at the same time
+updates its bytes at the existing DASH URL. Players may already have cached
+the previous bytes. A Cast
 seek into a hole requests a fresh presentation as for an evicted range,
 discarding the previous media and retaining the track configuration.
 
@@ -653,7 +661,7 @@ Android TV.
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on reordered frames, overlapping appends,
+  work on reordered frames, sub-frame audio splices,
   playing through unfilled gaps, representation changes, WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.

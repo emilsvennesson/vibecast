@@ -13,17 +13,28 @@ pub(super) struct Sample {
     pub sync: bool,
 }
 
-// Both tracks of a multiplexed append are checked before either is committed.
-pub(super) struct Prepared {
-    pub segment: Option<(usize, Fragment, Bytes)>,
-    pub need_sync: bool,
-    pub bias: i64,
+// Stage only the affected fragments. Both tracks of a multiplexed
+// append must validate before either track's published bytes change.
+#[derive(Default)]
+pub(super) struct Edit {
+    pub range: std::ops::Range<usize>,
+    pub kept: Vec<(Fragment, Bytes)>,
 }
 
-impl Prepared {
-    pub fn size(&self) -> usize {
-        self.segment.as_ref().map_or(0, |(_, _, bytes)| bytes.len())
+impl Edit {
+    pub fn total(&self, track: &Track, used: usize) -> Option<usize> {
+        let count = track.segments.len() - self.range.len() + self.kept.len();
+        let size = |items: &[(Fragment, Bytes)]| items.iter().map(|(_, b)| b.len()).sum::<usize>();
+        let total = used - size(&track.segments[self.range.clone()]) + size(&self.kept);
+        (count <= MAX_SEGMENTS && total <= LIMIT).then_some(total)
     }
+}
+
+pub(super) struct Prepared {
+    pub edit: Edit,
+    pub inserted: Option<usize>,
+    pub need_sync: bool,
+    pub bias: i64,
 }
 
 impl Track {
@@ -42,7 +53,8 @@ impl Track {
         let mut bias = if restart { 0 } else { self.decode_bias };
         let dropped = Prepared {
             bias,
-            segment: None,
+            edit: Edit::default(),
+            inserted: None,
             need_sync: true,
         };
         if f.end as f64 / scale + offset <= window.start
@@ -121,17 +133,45 @@ impl Track {
                 )?
             }
         };
-        let index = self.insertion(&f)?;
+        let mut edit = self.cut(f.start as f64 / scale, f.end as f64 / scale, true)?;
+        let index = edit.kept.partition_point(|(s, _)| s.start < f.start);
+        // A splice inside an existing sample can require a decoder. Never
+        // publish overlapping DASH timeline entries for an unsupported cut.
+        let before = self.segments[..edit.range.start]
+            .iter()
+            .chain(&edit.kept[..index])
+            .next_back();
+        let after = edit.kept[index..]
+            .iter()
+            .chain(&self.segments[edit.range.end..])
+            .next();
+        if before.is_some_and(|(s, _)| s.end > f.start)
+            || after.is_some_and(|(s, _)| s.start < f.end)
+        {
+            return None;
+        }
+        edit.kept.insert(index, (f, bytes));
         Some(Prepared {
-            segment: Some((index, f, bytes)),
+            edit,
+            inserted: Some(index),
             need_sync,
             bias,
         })
     }
 
     pub(super) fn remove(&mut self, start: f64, end: f64, used: &mut usize) -> Option<()> {
+        let edit = self.cut(start, end, false)?;
+        *used = edit.total(self, *used)?;
+        if edit.range.start == 0 {
+            self.sequence += edit.range.len().saturating_sub(edit.kept.len()) as u64;
+        }
+        self.segments.splice(edit.range, edit.kept);
+        Some(())
+    }
+
+    fn cut(&self, start: f64, end: f64, replacing: bool) -> Option<Edit> {
         let Some(init) = &self.init else {
-            return Some(());
+            return Some(Edit::default());
         };
         let scale = f64::from(init.scale);
         let first = self
@@ -143,18 +183,24 @@ impl Track {
         // access point at or after end, even if it is in a later fragment.
         for (f, bytes) in &self.segments[first..] {
             if last == first && f.start as f64 / scale >= end {
-                return Some(());
+                break;
             }
             if f.start as f64 / scale >= start && f.end as f64 / scale <= end {
                 last += 1;
                 continue;
+            }
+            if f.start as f64 / scale >= end && f.starts_with_sync {
+                break;
             }
             let (moof, payload) = parse(bytes)?;
             let mut cut = None;
             let mut resume = None;
             let original = init.fragment(&moof, |sample| {
                 let t = sample.timestamp as f64 / scale;
-                if t >= start && cut.is_none() {
+                // MSE allows a video frame starting less than a microsecond
+                // after the old timestamp to replace that frame.
+                let same_frame = replacing && init.dimensions.is_some() && start < t + 1e-6;
+                if (t >= start || same_frame) && cut.is_none() {
                     cut = Some(sample);
                 }
                 if sample.sync && t >= end && resume.is_none() {
@@ -163,7 +209,7 @@ impl Track {
             })?;
             // No sample starts in this interval and the next sample is sync.
             if resume.is_some_and(|s| cut.is_some_and(|c| c.index == s.index)) && last == first {
-                return Some(());
+                break;
             }
             if resume.is_some_and(|s| s.index == 0) {
                 break;
@@ -188,17 +234,10 @@ impl Track {
                 break;
             }
         }
-        let size = |items: &[(Fragment, Bytes)]| items.iter().map(|(_, b)| b.len()).sum::<usize>();
-        let total = *used - size(&self.segments[first..last]) + size(&kept);
-        if total > LIMIT || self.segments.len() - (last - first) + kept.len() > MAX_SEGMENTS {
-            return None;
-        }
-        if first == 0 {
-            self.sequence += last.saturating_sub(kept.len()) as u64;
-        }
-        self.segments.splice(first..last, kept);
-        *used = total;
-        Some(())
+        Some(Edit {
+            range: first..last,
+            kept,
+        })
     }
 }
 

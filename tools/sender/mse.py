@@ -114,6 +114,7 @@ def exercise(cast, origin, player, recover):
         if not origin.rolling and not origin.muxed and last:
             request["tracks"][0] = tracks[0][1:4]
             request["sequence"] = True
+        request["replace"] = not origin.rolling and start == 0
         request["clipEnd"] = clip_end
         request["roundtrip"] = bool(player and not origin.rolling and not origin.muxed and start == 0)
         channel = send(cast, "urn:x-cast:test.fragments", request)
@@ -219,6 +220,21 @@ def exercise(cast, origin, player, recover):
     else:
         if not player and not origin.muxed:
             original = inspect_mpd(origin, 6, False)
+            # Compare the actual compressed packets delivered over the bridge.
+            _, urls = original["video"]
+            data = bytearray()
+            for name in urls:
+                with urlopen(urljoin(origin.mpd_url, name), timeout=5) as reply:
+                    data.extend(reply.read())
+            packets = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_packets", "-show_data_hash", "sha256",
+                "-show_entries", "packet=pts_time,data_hash", "-of", "json", "pipe:0",
+            ], input=data, timeout=20))["packets"]
+            assert len(packets) == 144
+            for i, packet in enumerate(packets):
+                assert abs(float(packet["pts_time"]) - i/24) < 1e-6
+            hashes = [packet["data_hash"] for packet in packets]
+            assert hashes[:48] == hashes[48:96] and hashes[96:] != hashes[:48]
             channel = send(cast, "urn:x-cast:test.fragments", {"remove": True})
             try:
                 wait_for("receiver removal", lambda: bool(channel.received))

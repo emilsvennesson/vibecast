@@ -198,6 +198,19 @@ context.addCustomMessageListener(namespace,async event=>{
       await removeMiddle();
       await append(buffers[0],await (await fetch("/"+event.data.tracks[0][2])).arrayBuffer());
     }
+    if (event.data.replace) {
+      step = "replace buffered fragment";
+      const buffer = buffers[0], end = buffer.buffered.end(0);
+      // Reuse the first video fragment at two seconds. For a multiplexed
+      // stream retry the original second fragment with both track clocks.
+      const separate = buffers.length === 2;
+      const name = event.data.tracks[0][separate ? 1 : 2];
+      if (separate) buffer.timestampOffset = 2;
+      await append(buffer,await (await fetch("/"+name)).arrayBuffer());
+      buffer.timestampOffset = 0;
+      if (buffer.buffered.length !== 1 || buffer.buffered.end(0) !== end)
+        throw Error("replacement changed coverage");
+    }
     if (event.data.sequence && buffers[0].timestampOffset !== 6) throw Error("sequence offset");
     if (video.buffered.length !== 1) throw Error("unfilled gap");
     step = "play";
