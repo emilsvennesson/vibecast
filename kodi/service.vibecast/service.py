@@ -850,7 +850,6 @@ class VibecastService:
             self._state_hint = PLAYER_STATE_PLAYING
             should_toggle = self._is_paused and self._player.isPlaying()
             self._is_paused = False
-            self._clear_deferred_seek_locked()
 
         if should_toggle:
             self._player.pause()
@@ -865,7 +864,6 @@ class VibecastService:
             self._state_hint = PLAYER_STATE_PAUSED
             should_toggle = (not self._is_paused) and self._player.isPlaying()
             self._is_paused = True
-            self._clear_deferred_seek_locked()
 
         if should_toggle:
             self._player.pause()
@@ -969,13 +967,17 @@ class VibecastService:
         protocol, mime_type = self._infer_protocol(stream_url, content_type)
 
         drm = stream.get("drm")
-        if not self._ensure_inputstream(protocol, drm):
+        if protocol is None and isinstance(drm, dict):
+            return False, "DRM requires an adaptive stream"
+        if protocol is not None and not self._ensure_inputstream(protocol, drm):
             return False, "inputstream setup failed"
 
         list_item = xbmcgui.ListItem(path=stream_url, offscreen=True)
-        list_item.setMimeType(mime_type)
-        list_item.setContentLookup(False)
-        list_item.setProperty("inputstream", "inputstream.adaptive")
+        if mime_type:
+            list_item.setMimeType(mime_type)
+            list_item.setContentLookup(False)
+        if protocol is not None:
+            list_item.setProperty("inputstream", "inputstream.adaptive")
 
         with self._state_lock:
             media = self._active_media
@@ -985,7 +987,7 @@ class VibecastService:
         # Headers the stream's CDN requires (e.g. a User-Agent its token is
         # bound to). Kodi 21+ splits manifest and segment headers.
         request_headers = stream_request_headers(stream)
-        if request_headers:
+        if request_headers and protocol is not None:
             list_item.setProperty("inputstream.adaptive.manifest_headers", request_headers)
             list_item.setProperty("inputstream.adaptive.stream_headers", request_headers)
 
@@ -996,7 +998,7 @@ class VibecastService:
 
         if self._config.debug_logging:
             log(
-                f"starting playback url={stream_url} protocol={protocol} session={session_id}",
+                f"starting playback protocol={protocol} session={session_id}",
                 xbmc.LOGDEBUG,
             )
 
@@ -1097,9 +1099,9 @@ class VibecastService:
 
     def _infer_protocol(
         self, stream_url: str, content_type: str | None
-    ) -> tuple[str, str]:
+    ) -> tuple[str | None, str | None]:
         lowered_type = (content_type or "").lower()
-        lowered_url = stream_url.lower()
+        lowered_url = urlparse(stream_url).path.lower()
 
         if "mpegurl" in lowered_type or lowered_url.endswith(".m3u8"):
             return "hls", "application/vnd.apple.mpegurl"
@@ -1107,7 +1109,7 @@ class VibecastService:
             return "ism", "application/vnd.ms-sstr+xml"
         if "dash" in lowered_type or lowered_url.endswith(".mpd"):
             return "mpd", "application/dash+xml"
-        return "mpd", "application/dash+xml"
+        return None, content_type
 
     def _is_active_session(self, session_id: str | None) -> bool:
         if session_id is None:
@@ -1424,7 +1426,6 @@ class VibecastService:
             session_id = self._active_session_id
             self._state_hint = PLAYER_STATE_PAUSED
             self._is_paused = True
-            self._clear_deferred_seek_locked()
         if session_id is not None:
             self._report_state(session_id, PLAYER_STATE_PAUSED, force=True)
 
@@ -1433,7 +1434,6 @@ class VibecastService:
             session_id = self._active_session_id
             self._state_hint = PLAYER_STATE_PLAYING
             self._is_paused = False
-            self._clear_deferred_seek_locked()
         if session_id is not None:
             self._report_state(session_id, PLAYER_STATE_PLAYING, force=True)
 

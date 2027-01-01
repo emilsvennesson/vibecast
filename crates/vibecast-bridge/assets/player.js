@@ -3,6 +3,8 @@
     ws: null,
     reconnectTimer: null,
     activeSessionId: null,
+    activeLoad: null,
+    retrySegment: null,
     player: null,
     playerId: null,
     lastStateKey: "",
@@ -70,11 +72,8 @@
     const category = detail.category;
     const codeName = SHAKA_ERROR_NAMES[code] || "UNKNOWN";
     const catName = SHAKA_CATEGORY_NAMES[category] || "CAT_" + category;
-    let msg = catName + "." + codeName + " (" + code + ")";
-    if (Array.isArray(detail.data) && detail.data.length > 0) {
-      msg += " data=" + JSON.stringify(detail.data);
-    }
-    return msg;
+    // Error data can contain signed media and license URLs.
+    return catName + "." + codeName + " (" + code + ")";
   }
 
   // ---------------------------------------------------------------------------
@@ -745,11 +744,13 @@
   }
 
   async function safePlay(options = {}) {
+    const load = app.activeLoad;
     const allowMutedFallback = Boolean(options.allowMutedFallback);
     try {
       await videoEl.play();
       return true;
     } catch (error) {
+      if (app.activeLoad !== load) return false;
       if (allowMutedFallback && isAutoplayBlocked(error) && !videoEl.muted) {
         const originalMuted = videoEl.muted;
         videoEl.muted = true;
@@ -858,6 +859,8 @@
   // ---------------------------------------------------------------------------
 
   async function stopPlayback(sessionId, idleReason) {
+    app.activeLoad = null;
+    app.retrySegment = null;
     if (app.player !== null) {
       try {
         await app.player.unload();
@@ -892,10 +895,14 @@
 
     player.addEventListener("error", (event) => {
       const detail = event && event.detail ? event.detail : null;
+      if (app.retrySegment?.(detail)) {
+        event.preventDefault();
+        return;
+      }
       const formatted = formatShakaError(detail);
-      pushLog("err", "Shaka error: " + formatted, detail);
+      pushLog("err", "Shaka error: " + formatted);
       const code = detail && typeof detail.code === "number" ? detail.code : "unknown";
-      const message = detail && detail.message ? detail.message : formatted;
+      const message = formatted;
       sendError("SHAKA_" + String(code), message);
     });
     for (const eventName of [
@@ -920,7 +927,7 @@
     const media = command.media;
     const streams = media && Array.isArray(media.streams) ? media.streams : [];
     if (streams.length === 0) {
-      pushLog("err", "Load rejected: no streams in command", command);
+      pushLog("err", "Load rejected: no streams in command");
       sendError("PLAYBACK_INVALID_LOAD", "Missing streams in load command.");
       return;
     }
@@ -929,7 +936,7 @@
     const firstUrl =
       firstStream && typeof firstStream.url === "string" ? firstStream.url : "";
     if (!firstUrl) {
-      pushLog("err", "Load rejected: first stream has no URL", command);
+      pushLog("err", "Load rejected: first stream has no URL");
       sendError("PLAYBACK_INVALID_LOAD", "First stream has no URL.");
       return;
     }
@@ -940,6 +947,8 @@
     }
 
     app.activeSessionId = command.sessionId;
+    app.activeLoad = command;
+    app.retrySegment = null;
     app.lastStateKey = "";
     app.autoplayMuted = false;
     videoEl.controls = true;
@@ -950,6 +959,7 @@
 
     try {
       const player = await ensurePlayer();
+      if (app.activeLoad !== command) return;
       sendStateReport(command.sessionId, "BUFFERING", null, true);
       const startTime = Number.isFinite(media.startTime) ? media.startTime : 0;
 
@@ -978,19 +988,41 @@
           continue;
         }
 
+        // A segment can fail after load() has resolved. Claim the retry
+        // synchronously so a second failing segment cannot restart it.
+        app.retrySegment = (error) => {
+          if (!stream.relayUrl || error?.code !== 1002 ||
+              error.data?.[2] !== shaka.net.NetworkingEngine.RequestType.SEGMENT ||
+              app.activeLoad !== command) return false;
+          app.retrySegment = null;
+          const retry = {
+            ...command,
+            media: {
+              ...media,
+              startTime: videoEl.currentTime || startTime,
+              autoplay: loaded && videoEl.currentTime > 0 ? !videoEl.paused : media.autoplay,
+              streams: [{...stream, url: stream.relayUrl, relayUrl: null}, ...streams.slice(i + 1)],
+            },
+          };
+          void handleLoad(retry);
+          return true;
+        };
         try {
           await player.load(streamUrl, startTime, streamType || undefined);
+          if (app.activeLoad !== command) return;
           pushLog("info", "Stream " + (i + 1) + " loaded OK");
           refreshTrackControls();
           loaded = true;
           break;
         } catch (error) {
+          if (app.activeLoad !== command || app.retrySegment?.(error)) return;
+          app.retrySegment = null;
           const detail = error && typeof error === "object" && "code" in error ? error : null;
           if (detail) {
             lastErrorMessage = formatShakaError(detail);
-            pushLog("err", "Stream " + (i + 1) + " failed: " + lastErrorMessage, detail);
+            pushLog("err", "Stream " + (i + 1) + " failed: " + lastErrorMessage);
           } else {
-            lastErrorMessage = error instanceof Error ? error.message : String(error);
+            lastErrorMessage = "Stream load failed";
             pushLog("err", "Stream " + (i + 1) + " failed: " + lastErrorMessage);
           }
         }
@@ -1005,6 +1037,7 @@
       }
 
       const started = await safePlay({ allowMutedFallback: true });
+      if (app.activeLoad !== command) return;
       sendStateReport(command.sessionId, started ? "PLAYING" : "PAUSED", null, true);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

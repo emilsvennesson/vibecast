@@ -152,6 +152,8 @@ impl LicenseResponse {
 /// A manifest request received by the proxy route.
 #[derive(Debug, Clone)]
 pub struct ManifestProxyRequest {
+    /// Rewrite media requests through the registered stream relay.
+    pub relay: bool,
     /// Owning session id.
     pub session_id: String,
     /// Route selector (parsed from the `{route}` path segment).
@@ -186,9 +188,26 @@ pub trait LicenseHandler: Send + Sync {
     async fn handle_license(&self, request: LicenseRequest) -> ProxyResult<LicenseResponse>;
 }
 
+/// Streaming response with backpressure from the consuming player.
+pub type MediaResponse = http::Response<
+    std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send>,
+    >,
+>;
+
 /// Session-scoped manifest resolver.
 #[async_trait]
 pub trait ManifestHandler: Send + Sync {
+    /// Resolve only targets previously registered by this handler.
+    async fn stream(
+        &self,
+        _resource: &str,
+        _method: http::Method,
+        _headers: HeaderMap,
+    ) -> ProxyResult<Option<MediaResponse>> {
+        Ok(None)
+    }
+
     /// Resolve one proxied manifest request.
     async fn handle_manifest(
         &self,

@@ -142,7 +142,18 @@ android {
     compileSdk = 37
     buildToolsVersion = "36.0.0"
 
+    buildFeatures { buildConfig = true }
+
     defaultConfig {
+        buildConfigField(
+            "boolean",
+            "DYNAMIC_RECEIVERS",
+            providers
+                .gradleProperty("dynamicReceivers")
+                .orNull
+                .toBoolean()
+                .toString(),
+        )
         applicationId = "com.vibecast.receiver"
         minSdk = 26
         targetSdk = 37

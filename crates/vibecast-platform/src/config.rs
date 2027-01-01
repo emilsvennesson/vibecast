@@ -145,6 +145,14 @@ impl Default for VolumeConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CastConfig {
+    /// Opt in to experimental execution of downloaded web receivers.
+    pub dynamic_receivers: bool,
+    /// When dynamic receivers are enabled, prefer them even for bundled IDs.
+    pub prefer_web_receivers: bool,
+    /// Optional [width, height] advertised to web receivers only.
+    pub receiver_resolution: Option<[u32; 2]>,
+    /// Optional video codec names advertised to web receivers only.
+    pub receiver_video_codecs: Option<Vec<String>>,
     /// Firmware build version reported in eureka_info.
     pub build_version: String,
     /// Firmware build revision reported in eureka_info.
@@ -158,6 +166,10 @@ pub struct CastConfig {
 impl Default for CastConfig {
     fn default() -> Self {
         Self {
+            dynamic_receivers: false,
+            prefer_web_receivers: false,
+            receiver_resolution: None,
+            receiver_video_codecs: None,
             build_version: "446070".into(),
             build_revision: "3.72.446070".into(),
             user_agent: DEFAULT_USER_AGENT.into(),
@@ -200,6 +212,24 @@ impl CastDeviceCapabilities {
 }
 
 impl Config {
+    /// Build the same web receiver profile for all application IDs.
+    pub fn web_resolver(&self) -> vibecast_runtime::Resolver {
+        let mut resolver = vibecast_runtime::Resolver::remote();
+        resolver.profile = vibecast_runtime::DeviceProfile {
+            model: self.device.model.clone(),
+            manufacturer: self.device.manufacturer.clone(),
+            firmware: self.cast.build_revision.clone(),
+            user_agent: self.cast.user_agent.clone(),
+            locale: self.device.locale.clone(),
+            volume_level: self.volume.level,
+            muted: self.volume.muted,
+            device_capabilities: self.cast.device_capabilities.header_value(),
+            resolution: self.cast.receiver_resolution,
+            video_codecs: self.cast.receiver_video_codecs.clone(),
+        };
+        resolver
+    }
+
     /// Load `{data_dir}/config.toml`. A missing file yields all defaults.
     pub fn load(data_dir: &Path) -> Result<Self, ConfigError> {
         let path = data_dir.join(CONFIG_FILE);
@@ -229,6 +259,34 @@ mod tests {
         assert_eq!(config.volume.level, 1.0);
         assert!(config.cast.user_agent.contains("CrKey"));
         assert!(config.device.capabilities.cast_connect_supported);
+    }
+
+    #[test]
+    fn web_profile_uses_device_identity_and_optional_cast_overrides() {
+        let config: Config = toml::from_str(
+            r#"
+            [device]
+            model = "Test TV"
+            locale = "sv-SE"
+            [cast]
+            receiver_resolution = [3840, 2160]
+            receiver_video_codecs = ["h264", "hevc"]
+            user_agent = "Test/1"
+            [cast.device_capabilities]
+            touch_input_supported = true
+            "#,
+        )
+        .unwrap();
+        let profile = config.web_resolver().profile;
+        assert_eq!(profile.model, "Test TV");
+        assert_eq!(profile.locale, "sv-SE");
+        assert_eq!(profile.user_agent, "Test/1");
+        assert_eq!(profile.resolution, Some([3840, 2160]));
+        assert_eq!(profile.video_codecs.unwrap(), ["h264", "hevc"]);
+        assert_eq!(
+            profile.device_capabilities,
+            config.cast.device_capabilities.header_value()
+        );
     }
 
     #[test]

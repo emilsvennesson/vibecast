@@ -1,7 +1,9 @@
 import sys
+import threading
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 
 ADDON_ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +81,36 @@ def register_frame_for(config):
     service._player_id = "player-1"
     service._config = config
     return service._build_register_frame()
+
+
+class StreamProtocolTests(unittest.TestCase):
+    def test_resume_during_seek_debounce_preserves_the_pending_position(self):
+        player = VibecastService.__new__(VibecastService)
+        player._state_lock = threading.RLock()
+        player._active_session_id = "session"
+        player._is_paused = True
+        player._player = Mock()
+        player._report_state = Mock()
+        player._report_current_state = Mock()
+        player._handle_seek({"sessionId": "session", "position": 15})
+        player._handle_play({"sessionId": "session"})
+        player.on_playback_resumed()
+        with patch("service.time.monotonic", return_value=float("inf")):
+            player._process_deferred_seek()
+            player._process_deferred_seek()
+        player._player.seekTime.assert_called_once_with(15)
+
+
+    def test_signed_adaptive_urls_and_progressive_files(self):
+        player = VibecastService.__new__(VibecastService)
+        for path, mime, expected in (
+            ("audio.wav", "audio/wav", (None, "audio/wav")),
+            ("video.mp4", "video/mp4", (None, "video/mp4")),
+            ("m0.relay.mpd?v=2", None, ("mpd", "application/dash+xml")),
+            ("m0.m3u8?child=1", None, ("hls", "application/vnd.apple.mpegurl")),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(player._infer_protocol("https://cdn.example/" + path, mime), expected)
 
 
 class HdcpResolutionTests(unittest.TestCase):

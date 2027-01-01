@@ -55,6 +55,8 @@ pub struct ServerConfig {
     pub bind_host: String,
     /// Player-bridge port where players connect to register (e.g. 8010).
     pub player_port: u16,
+    /// Allow experimental downloaded receiver scripts.
+    pub dynamic_receivers: bool,
     /// LAN IP the receiver reports to senders (eureka `ip_address`). Supply
     /// the frontend's LAN address (Android: first site-local IPv4 resolved
     /// from `NetworkInterface` enumeration); `None` falls back to the
@@ -222,7 +224,18 @@ impl ReceiverHandle {
             return Err(ReceiverError::AlreadyRunning);
         }
 
-        let (platform_config, inputs) = build_config(config);
+        let (mut platform_config, inputs) = build_config(config);
+        // Only opted-in frontends read web profiles. A file cannot enable
+        // remote execution or override the frontend's network/cert settings.
+        if platform_config.cast.dynamic_receivers {
+            let profile = Config::load(&inputs.data_dir).map_err(|_| ReceiverError::Config {
+                reason: "invalid receiver config.toml".into(),
+            })?;
+            platform_config.cast = profile.cast;
+            platform_config.cast.dynamic_receivers = true;
+            platform_config.device.locale = profile.device.locale;
+            platform_config.device.manufacturer = profile.device.manufacturer;
+        }
 
         // Forward per-player lifecycle to the foreign observer.
         let player_observer: Arc<dyn PlayerObserver> = Arc::new(ForeignObserver {
@@ -278,6 +291,7 @@ impl ReceiverHandle {
 /// Map a [`ServerConfig`] onto the shared [`Config`] + [`PlatformInputs`].
 fn build_config(config: ServerConfig) -> (Config, PlatformInputs) {
     let mut platform_config = Config::default();
+    platform_config.cast.dynamic_receivers = config.dynamic_receivers;
     platform_config.device.model = config.model;
     platform_config.network.bind_host = config.bind_host;
     platform_config.network.player_port = config.player_port;
@@ -382,6 +396,7 @@ mod tests {
             model: "Chromecast".to_owned(),
             bind_host: "127.0.0.1".to_owned(),
             player_port: 9010,
+            dynamic_receivers: true,
             local_ip: None,
         }
     }
@@ -391,6 +406,7 @@ mod tests {
         let (config, inputs) = build_config(base_config());
         assert_eq!(config.device.model, "Chromecast");
         assert_eq!(config.network.player_port, 9010);
+        assert!(config.cast.dynamic_receivers);
         assert!(!inputs.advertise_mdns);
         assert_eq!(inputs.local_ip, None);
         let _ = inputs.certs_path;

@@ -142,6 +142,7 @@ class CastReceiverService :
                 model = settings.model,
                 bindHost = "0.0.0.0",
                 playerPort = settings.playerPort,
+                dynamicReceivers = BuildConfig.DYNAMIC_RECEIVERS,
                 // Report this device's LAN address (bindHost is the wildcard, so
                 // the Rust routing heuristic can't be trusted on a multi-interface
                 // phone); null falls back to that heuristic.

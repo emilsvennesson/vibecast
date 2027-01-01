@@ -31,6 +31,9 @@ struct HubSender {
 }
 #[async_trait]
 impl SenderChannel for HubSender {
+    fn sender_id(&self) -> Option<&str> {
+        self.bound.as_ref().map(|sender| sender.id.as_str())
+    }
     async fn send_custom(&self, namespace: &str, data: Value) {
         if let Some(sender) = &self.bound {
             let _ = self.channel.reply(sender, namespace, &data).await;
@@ -129,7 +132,14 @@ struct MediaResolved {
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
     /// A sender connected to the app transport.
-    SenderConnected { ctx: AppContext, sender_id: String },
+    SenderConnected {
+        ctx: AppContext,
+        sender_id: String,
+    },
+    SenderDisconnected {
+        ctx: AppContext,
+        sender_id: String,
+    },
     /// A custom-namespace message arrived.
     Message {
         ctx: AppContext,
@@ -142,7 +152,9 @@ enum AppJob {
         state: PlaybackState,
     },
     /// The session is being torn down (final job).
-    Stop { ctx: AppContext },
+    Stop {
+        ctx: AppContext,
+    },
 }
 
 /// Drive one app session's callbacks in order, off the hub mailbox.
@@ -151,6 +163,9 @@ async fn run_app_session(app: Arc<dyn AppSession>, mut jobs: mpsc::Receiver<AppJ
         match job {
             AppJob::SenderConnected { ctx, sender_id } => {
                 app.on_sender_connected(&ctx, &sender_id).await;
+            }
+            AppJob::SenderDisconnected { ctx, sender_id } => {
+                app.on_sender_disconnected(&ctx, &sender_id).await;
             }
             AppJob::Message {
                 ctx,
@@ -209,6 +224,7 @@ pub struct HubConfig {
 
 /// The device hub actor.
 pub struct DeviceHub {
+    prepared: Option<crate::PreparedApp>,
     identity: DeviceIdentity,
     registry: AppRegistry,
     player: Arc<dyn Player>,
@@ -229,6 +245,7 @@ impl DeviceHub {
     pub fn new(config: HubConfig, reports: mpsc::Receiver<PlayerReport>) -> Self {
         let (tx, rx) = mpsc::channel(128);
         Self {
+            prepared: None,
             identity: config.identity,
             registry: config.registry,
             player: config.player,
@@ -251,6 +268,26 @@ impl Handler for DeviceHub {
     type Input = Input;
     fn supports(&self, id: &str) -> bool {
         self.registry.get(id).is_some()
+            || self
+                .registry
+                .resolver
+                .as_ref()
+                .is_some_and(|r| r.supports(id))
+    }
+    fn prepare(&self, id: &str) -> Option<cast_receiver::Preparation<Self>> {
+        if self.registry.get(id).is_some() {
+            return None;
+        }
+        let resolver = self.registry.resolver.clone()?;
+        let id = id.to_owned();
+        let player = self.capabilities.clone();
+        Some(Box::pin(async move {
+            let prepared = resolver.prepare(&id, &player).await?;
+            Ok(
+                Box::new(move |hub: &mut Self| hub.prepared = Some(prepared))
+                    as cast_receiver::Activation<Self>,
+            )
+        }))
     }
     fn available(&self, _: &str) -> bool {
         true
@@ -275,19 +312,25 @@ impl Handler for DeviceHub {
         channel: Channel,
         volume: Volume,
     ) -> Result<Application, SessionError> {
-        let registered = self
-            .registry
-            .get(&request.app_id)
-            .ok_or(SessionError::Rejected)?;
-        let manifest = &registered.manifest;
-        let settings = self
-            .player_settings
-            .reader(manifest.app_key)
-            .await
-            .map_err(|_| SessionError::Rejected)?;
+        let registered = self.registry.get(&request.app_id);
+        let (app_key, settings) = if let Some(provider) = &registered {
+            let key = provider.manifest.app_key;
+            (
+                key,
+                self.player_settings
+                    .reader(key)
+                    .await
+                    .map_err(|_| SessionError::Rejected)?,
+            )
+        } else {
+            (
+                "dynamic",
+                vibecast_settings::SettingsService::empty_reader(request.app_id.clone()),
+            )
+        };
         let session_id = channel.id.clone();
         let (credentials, credentials_type) = request.resolved_credentials();
-        let app_key = manifest.app_key;
+
         let data_dir = self.data_dir.join("apps").join(app_key);
         let _ = std::fs::create_dir_all(&data_dir);
 
@@ -297,7 +340,9 @@ impl Handler for DeviceHub {
             session_id.clone(),
             session_id.clone(),
             request.app_id.clone(),
-            self.http.clone(),
+            self.prepared
+                .as_ref()
+                .map_or_else(|| self.http.clone(), |app| app.http.clone()),
             ReceiverContext {
                 friendly_name: self.identity.friendly_name.clone(),
                 device_model: self.identity.device_model.clone(),
@@ -315,39 +360,40 @@ impl Handler for DeviceHub {
             session_id: session_id.clone(),
         }));
 
-        let app: Arc<dyn AppSession> = match registered
-            .provider
-            .launch(
-                &ctx,
-                LaunchCredentials {
-                    credentials,
-                    credentials_type,
-                },
+        let (app, display_name, icon_url, mut namespaces) = if let Some(registered) = registered {
+            let manifest = &registered.manifest;
+            let app = registered
+                .provider
+                .launch(
+                    &ctx,
+                    LaunchCredentials {
+                        credentials,
+                        credentials_type,
+                    },
+                )
+                .await
+                .map_err(|_| SessionError::Rejected)?;
+            (
+                app,
+                manifest.display_name.to_owned(),
+                manifest.icon_url.map(str::to_string),
+                manifest
+                    .namespaces
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Vec<_>>(),
             )
-            .await
-        {
-            Ok(session) => {
-                tracing::info!(
-                    app_id = %request.app_id,
-                    app_key = %app_key,
-                    session_id = %session_id,
-                    "app launched"
-                );
-                session
-            }
-            Err(error) => {
-                tracing::warn!(%error, app_id = %request.app_id, "app launch failed");
-
-                return Err(SessionError::Rejected);
-            }
+        } else {
+            let prepared = self.prepared.take().ok_or(SessionError::Rejected)?;
+            (
+                prepared.session,
+                prepared.display_name,
+                None,
+                prepared.namespaces,
+            )
         };
-
-        let mut namespaces: Vec<String> = manifest
-            .namespaces
-            .iter()
-            .filter(|name| **name != ns::MEDIA)
-            .map(|name| (*name).to_string())
-            .collect();
+        tracing::info!(app_id=%request.app_id, app_key,session_id=%session_id,"app launched");
+        namespaces.retain(|name| name != ns::MEDIA);
         namespaces.sort();
         namespaces.push(ns::MEDIA.to_string());
 
@@ -368,8 +414,8 @@ impl Handler for DeviceHub {
         };
         self.sessions.insert(session_id, session);
         Ok(Application {
-            display_name: manifest.display_name.into(),
-            icon_url: manifest.icon_url.map(str::to_string),
+            display_name,
+            icon_url,
             namespaces,
         })
     }
@@ -415,7 +461,16 @@ impl Handler for DeviceHub {
                     })
                     .await;
             }
-            Event::Disconnected(_) => {}
+            Event::Disconnected(sender) => {
+                let ctx = self.callback_context(session, None);
+                let _ = session
+                    .jobs
+                    .send(AppJob::SenderDisconnected {
+                        ctx,
+                        sender_id: sender.id,
+                    })
+                    .await;
+            }
             Event::Stopped => self.stop_session(id).await,
         }
     }
@@ -672,7 +727,7 @@ impl DeviceHub {
             .get(session_id)
             .map(|session| session.coordinator.media_session_id)
             .unwrap_or(0);
-        let media = self.attach_proxies(session_id, media_session_id, media);
+        let (media, payload) = self.attach_proxies(session_id, media_session_id, media);
 
         tracing::info!(
             session_id = %session_id,
@@ -704,7 +759,7 @@ impl DeviceHub {
         self.player
             .send(PlayerCommand::Load {
                 session_id: session_id.to_string(),
-                media: to_payload(&media),
+                media: payload,
             })
             .await;
         self.notify_app(session_id).await;
@@ -715,15 +770,16 @@ impl DeviceHub {
         session_id: &str,
         media_session_id: i64,
         mut media: PlaybackMedia,
-    ) -> PlaybackMedia {
+    ) -> (PlaybackMedia, vibecast_player_api::PlaybackMediaPayload) {
+        self.unregister_proxies(session_id);
         let (manifest_routes, license_routes) = collect_routes(&media);
         let has_manifest = !manifest_routes.is_empty();
         let has_license = !license_routes.is_empty();
         if !has_manifest && !has_license {
-            return media;
+            return (media.clone(), to_payload(&media));
         }
         let Some(session) = self.sessions.get(session_id) else {
-            return media;
+            return (media.clone(), to_payload(&media));
         };
         let proxy = Arc::new(SessionProxy::new(
             session.app.clone(),
@@ -741,7 +797,29 @@ impl DeviceHub {
             license_base.as_deref(),
             media_session_id,
         );
-        media
+        let mut payload = to_payload(&media);
+        if let Some(base) = manifest_base {
+            for (index, stream) in payload.streams.iter_mut().enumerate() {
+                use vibecast_player_api::{manifest_route_suffix, ManifestKind, RouteId};
+                let id = RouteId::manifest(index);
+                let route = &proxy.manifest_routes[&id];
+                let relay = if route.kind == ManifestKind::Unknown {
+                    format!("{base}/{}", proxy.relay.register(&stream.url, route))
+                } else {
+                    format!(
+                        "{base}/{id}.relay{}?v={media_session_id}",
+                        manifest_route_suffix(route.kind)
+                    )
+                };
+                if !stream.headers.is_empty() {
+                    stream.url = relay;
+                    stream.headers.clear();
+                } else {
+                    stream.relay_url = Some(relay);
+                }
+            }
+        }
+        (media, payload)
     }
 
     async fn fail_load(

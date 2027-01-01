@@ -235,6 +235,9 @@ pub trait AppSession: Send + Sync {
     /// Called when a sender connects to this app transport.
     async fn on_sender_connected(&self, _ctx: &AppContext, _sender_id: &str) {}
 
+    /// Called when a sender leaves the app transport.
+    async fn on_sender_disconnected(&self, _ctx: &AppContext, _sender_id: &str) {}
+
     /// Resolve a proxied DRM license request. The default forwards it unchanged;
     /// override to transform the challenge/response (e.g. Prime Video).
     async fn resolve_license(

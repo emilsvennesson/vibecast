@@ -110,10 +110,21 @@ pub fn append_segment_query(body: &[u8], kind: ManifestKind, query: &str) -> Vec
 }
 
 fn with_query(url: &str, query: &str) -> String {
+    if query.is_empty() {
+        return url.to_owned();
+    }
     let (path, fragment) = match url.find('#') {
         Some(index) => url.split_at(index),
         None => (url, ""),
     };
+    if path.split_once('?').is_some_and(|(_, existing)| {
+        existing == query
+            || existing
+                .strip_suffix(query)
+                .is_some_and(|p| p.ends_with('&'))
+    }) {
+        return url.to_owned();
+    }
     let separator = if path.contains('?') { '&' } else { '?' };
     format!("{path}{separator}{query}{fragment}")
 }
@@ -175,6 +186,10 @@ fn append_dash_segment_query(manifest: &str, query: &str) -> String {
 }
 
 fn append_hls_segment_query(manifest: &str, query: &str) -> String {
+    map_hls_media(manifest, |uri| with_query(uri, query))
+}
+
+fn map_hls_media(manifest: &str, mut map: impl FnMut(&str) -> String) -> String {
     let mut out = String::with_capacity(manifest.len());
     for line in split_lines_keepends(manifest) {
         let (body, ending) = split_line_ending(line);
@@ -185,16 +200,85 @@ fn append_hls_segment_query(manifest: &str, query: &str) -> String {
             .iter()
             .any(|tag| stripped.starts_with(tag))
         {
-            out.push_str(&map_hls_uri_attrs(body, |uri| with_query(uri, query)));
+            out.push_str(&map_hls_uri_attrs(body, &mut map));
             out.push_str(ending);
         } else if stripped.starts_with('#') {
             out.push_str(line);
         } else {
-            out.push_str(&with_query(stripped, query));
+            out.push_str(&map(stripped));
             out.push_str(ending);
         }
     }
     out
+}
+
+/// Register concrete media references and DASH templates with a session relay.
+/// DASH references are resolved before changing BaseURL so inheritance survives.
+pub fn route_media(
+    body: &[u8],
+    kind: ManifestKind,
+    mut map: impl FnMut(&str) -> String,
+) -> Vec<u8> {
+    let text = String::from_utf8_lossy(body);
+    if kind == ManifestKind::Hls {
+        return map_hls_media(&text, map).into_bytes();
+    }
+    if kind != ManifestKind::Dash {
+        return body.to_vec();
+    }
+    let mut xot = Xot::new();
+    let Ok(root) = xot.parse(&text) else {
+        return body.to_vec();
+    };
+    let Ok(doc) = xot.document_element(root) else {
+        return body.to_vec();
+    };
+    route_dash(&mut xot, doc, "", &mut map);
+    xot.to_string(doc)
+        .map(String::into_bytes)
+        .unwrap_or_else(|_| body.to_vec())
+}
+
+fn route_dash(xot: &mut Xot, node: Node, parent: &str, map: &mut impl FnMut(&str) -> String) {
+    let children: Vec<_> = xot.children(node).filter(|n| xot.is_element(*n)).collect();
+    let mut base = None;
+    for child in children.iter().copied() {
+        if local_name(xot, child) != Some("BaseURL") {
+            continue;
+        }
+        let value = xot.text_content_str(child).unwrap_or_default().trim();
+        if value.is_empty() {
+            continue;
+        }
+        let url = urljoin(parent, value);
+        if url.ends_with('/') {
+            // Relayed references resolve relative to the bridge, even when
+            // the player accesses it through a different network interface.
+            set_element_text(xot, child, "./");
+        } else {
+            set_element_text(xot, child, &map(&url));
+        }
+        base.get_or_insert(url);
+    }
+    let base = base.as_deref().unwrap_or(parent);
+    let attrs: &[&str] = match local_name(xot, node) {
+        Some("SegmentTemplate") => &["media", "initialization", "index"],
+        Some("SegmentURL") => &["media", "index"],
+        Some("Initialization" | "RepresentationIndex") => &["sourceURL"],
+        _ => &[],
+    };
+    for attr in attrs {
+        let name = xot.add_name(attr);
+        if let Some(value) = xot.attributes(node).get(name).cloned() {
+            let url = urljoin(base, &value);
+            xot.attributes_mut(node).insert(name, map(&url));
+        }
+    }
+    for child in children {
+        if local_name(xot, child) != Some("BaseURL") {
+            route_dash(xot, child, base, map)
+        }
+    }
 }
 
 /// HLS media-playlist tags whose `URI` names segment or initialization data.
@@ -281,7 +365,7 @@ fn transform_dash(manifest: &str, upstream_url: &str) -> String {
     };
 
     let expanded = expand_dash_patterns(&mut xot, doc_el);
-    let based = apply_dash_base_url(&mut xot, doc_el, upstream_url);
+    let based = !upstream_url.is_empty() && apply_dash_base_url(&mut xot, doc_el, upstream_url);
     if !expanded && !based {
         return manifest.to_string();
     }
@@ -813,5 +897,59 @@ segment-2.ts\n";
             normalize_manifest_bytes(body, "https://example.com/video.mp4", Some("video/mp4"));
         assert_eq!(normalized, body);
         assert_eq!(content_type, "video/mp4");
+    }
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+
+    #[test]
+    fn playlist_without_tokens_still_routes_children_and_keeps_signatures() {
+        let mut targets = vec![];
+        let master = proxy_hls_children(
+            b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=32\nhttps://local/a.m3u8?sig=a%2Fb\n",
+            "m0.m3u8",
+            "",
+            |url| {
+                targets.push(url.to_string());
+                0
+            },
+        )
+        .unwrap();
+        assert_eq!(targets, ["https://local/a.m3u8?sig=a%2Fb"]);
+        assert!(master.ends_with(b"m0.m3u8?child=0\n"));
+        let playlist = b"#EXTM3U\n#EXT-X-MAP:URI=\"https://local/init\"\nhttps://local/one.ts\n";
+        let output = route_media(playlist, ManifestKind::Hls, |url| {
+            url.replace("https://local", "/media")
+        });
+        assert_eq!(
+            output,
+            b"#EXTM3U\n#EXT-X-MAP:URI=\"/media/init\"\n/media/one.ts\n"
+        );
+    }
+
+    #[test]
+    fn dash_resolves_nested_templates_before_relaying() {
+        let mut urls = vec![];
+        let input=br#"<MPD><BaseURL>https://example.org/a/</BaseURL><Period><BaseURL>b/</BaseURL><SegmentTemplate media="$Number%05d$.m4s" initialization="init"/></Period></MPD>"#;
+        let output = route_media(input, ManifestKind::Dash, |url| {
+            urls.push(url.to_string());
+            "https://relay/path".into()
+        });
+        assert_eq!(
+            urls,
+            [
+                "https://example.org/a/b/$Number%05d$.m4s",
+                "https://example.org/a/b/init"
+            ]
+        );
+        assert_eq!(
+            String::from_utf8(output)
+                .unwrap()
+                .matches("https://relay/path")
+                .count(),
+            2
+        );
     }
 }

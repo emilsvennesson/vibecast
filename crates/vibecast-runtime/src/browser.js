@@ -1,0 +1,359 @@
+// A small, non-rendering document for receivers which bind UI at startup.
+// All nodes and storage belong to this realm, including across sender joins.
+(() => {
+  class Storage {
+    #values = new Map();
+    get length() { return this.#values.size; }
+    key(index) { return [...this.#values.keys()][index] ?? null; }
+    getItem(key) { return this.#values.get(String(key)) ?? null; }
+    setItem(key, value) { this.#values.set(String(key), String(value)); }
+    removeItem(key) { this.#values.delete(String(key)); }
+    clear() { this.#values.clear(); }
+  }
+  globalThis.Intl ??= {};
+  const start = Math.floor(performance.timeOrigin ?? Date.now() - performance.now());
+  performance.timing ??= {navigationStart: start, responseStart: Date.now()};
+  performance.navigation ??= {type:0, redirectCount:0};
+  Object.assign(location, JSON.parse(__url(location.href, "")));
+  globalThis.history = {
+    length: 1, state: null,
+    pushState(state, title, url) {
+      this.replaceState(state, title, url);
+      this.length++;
+    },
+    replaceState(state, title, url) {
+      if (url != null) {
+        const next = new URL(url, location.href);
+        if (next.origin !== location.origin) throw Error("cross-origin history");
+        Object.assign(location, JSON.parse(__url(next.href,"")));
+        document.URL = location.href = next.href;
+      }
+      this.state = state;
+    },
+  };
+  globalThis.sessionStorage = new Storage();
+  globalThis.localStorage = new Storage();
+
+  class EventTarget {
+    #listeners = new Map();
+    addEventListener(type, fn) {
+      if (!this.#listeners.has(type)) this.#listeners.set(type, new Set());
+      this.#listeners.get(type).add(fn);
+    }
+    removeEventListener(type, fn) { this.#listeners.get(type)?.delete(fn); }
+    dispatchEvent(event) {
+      for (const fn of [...this.#listeners.get(event.type) || []]) fn.call(this,event);
+      this["on" + event.type]?.(event);
+    }
+  }
+  globalThis.EventTarget = EventTarget;
+  let parsed = false;
+  class Element extends EventTarget {
+    constructor(name, attrs = {}) {
+      super();
+      this.tagName = this.nodeName = name.toUpperCase();
+      this.nodeType = name === "#document" ? 9 : name === "#text" ? 3 : 1;
+      this.ownerDocument = globalThis.document || null;
+      this.attributes = new Map(Object.entries(attrs));
+      this.children = [];
+      this.parentNode = null;
+      this.style = {setProperty(name, value) { this[name] = value; }};
+      this.textContent = "";
+      const classes = () => new Set(this.className.split(/\s+/).filter(Boolean));
+      this.classList = {
+        contains: key => classes().has(key),
+        toggle: (key, force = !classes().has(key)) => {
+          const values = classes();
+          if (force) values.add(key);
+          else values.delete(key);
+          this.className = [...values].join(" ");
+          return force;
+        },
+        add: (...keys) => keys.forEach(key => this.classList.toggle(key, true)),
+        remove: (...keys) => keys.forEach(key => this.classList.toggle(key, false)),
+      };
+    }
+    get childNodes() { return this.children; }
+    hasChildNodes() { return this.children.length > 0; }
+    get nextSibling() {
+      const siblings = this.parentNode?.children;
+      return siblings?.[siblings.indexOf(this)+1] ?? null;
+    }
+    get firstChild() { return this.children[0] ?? null; }
+    get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
+    contains(node) {
+      for (let n=node; n; n=n.parentNode) if (n === this) return true;
+      return false;
+    }
+    get src() {
+      const value = this.getAttribute("src");
+      return value == null ? "" : new URL(value,location.href).href;
+    }
+    set src(value) { this.setAttribute("src",value); }
+    get id() { return this.getAttribute("id") || ""; }
+    set id(id) { this.setAttribute("id", id); }
+    get className() { return this.getAttribute("class") || ""; }
+    set className(value) { this.setAttribute("class", value); }
+    hasAttribute(key) { return this.attributes.has(key); }
+    get dataset() {
+      const pairs = [...this.attributes].filter(([key]) => key.startsWith("data-"));
+      return Object.fromEntries(pairs.map(([key, value]) => [
+        key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()), value
+      ]));
+    }
+    getAttribute(key) { return this.attributes.get(key) ?? null; }
+    setAttribute(key, value) {
+      this.attributes.set(key, String(value));
+      if (key === "href" && this.tagName === "A") {
+        const url = new URL(value,location.href);
+        for (const field of ["href","protocol","host","hostname","port","pathname","search","hash"])
+          this[field] = url[field];
+      }
+    }
+    removeAttribute(key) { this.attributes.delete(key); }
+    insertBefore(node, before) {
+      node.remove();
+      const index = this.children.indexOf(before);
+      this.children.splice(index < 0 ? this.children.length : index, 0, node);
+      node.parentNode = this;
+      if (parsed && node.tagName === "SCRIPT" && node.src && !node.started) {
+        node.started = true;
+        Promise.resolve().then(() => {
+          const code = __script(String(node.src));
+          if (code != null) {
+            doc.currentScript = node;
+            try { (0, eval)(code); }
+            catch (err) { console.error(err); }
+            finally { doc.currentScript = null; }
+          }
+          node.dispatchEvent({type: code == null ? "error" : "load", target: node});
+        });
+      }
+      return node;
+    }
+    appendChild(node) { return this.insertBefore(node, null); }
+    prepend(node) { this.insertBefore(node, this.children[0]); }
+    get lastChild() { return this.children.at(-1) ?? null; }
+    removeChild(node) { if (node.parentNode !== this) throw Error("not a child"); node.remove(); return node; }
+    remove() {
+      if (!this.parentNode) return;
+      const siblings = this.parentNode.children;
+      siblings.splice(siblings.indexOf(this), 1);
+      this.parentNode = null;
+    }
+    matches(selector) {
+      if (selector.startsWith("#")) return this.id === selector.slice(1);
+      if (selector.startsWith(".")) return this.classList.contains(selector.slice(1));
+      return selector === "*" || this.tagName === selector.toUpperCase();
+    }
+    querySelectorAll(selector) {
+      const result = [], pending = [...this.children].reverse();
+      while (pending.length) {
+        const node = pending.pop();
+        if (node.matches(selector)) result.push(node);
+        pending.push(...[...node.children].reverse());
+      }
+      return result;
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    getElementsByTagName(tag) { return this.querySelectorAll(tag); }
+
+  }
+  globalThis.Node = globalThis.Element = globalThis.HTMLElement = Element;
+  globalThis.getComputedStyle = el => ({
+    ...el.style,
+    getPropertyValue: key => el.style[key] ?? (key === "font-size" ? "16px" : ""),
+  });
+  globalThis.HTMLIFrameElement = class extends Element {};
+  globalThis.Image = class Image extends Element { constructor() { super("img"); } };
+  globalThis.HTMLMediaElement = class HTMLMediaElement extends Element {
+    paused = true;
+    ended = false;
+    readyState = 0;
+    volume = 1;
+    muted = false;
+    duration = NaN;
+    networkState = 0;
+    buffered = {length:0};
+    seekable = {length:0};
+    currentSrc = "";
+    getVideoPlaybackQuality() { return {totalVideoFrames:0, droppedVideoFrames:0}; }
+  };
+  globalThis.HTMLVideoElement = class extends HTMLMediaElement {};
+  globalThis.HTMLAudioElement = class extends HTMLMediaElement {};
+  const create = (name, attrs) => {
+    name = name.toLowerCase();
+    if (name === "video") return new HTMLVideoElement(name, attrs);
+    if (name === "audio") return new HTMLAudioElement(name, attrs);
+    return new Element(name, attrs);
+  };
+  globalThis.Audio = class Audio extends HTMLAudioElement {
+    constructor(src) { super("audio"); if (src) this.src = src; }
+  };
+  const doc = globalThis.document = new Element("#document");
+  const nodes = [doc];
+  for (const [parent, name, attrs, text] of JSON.parse(__elements)) {
+    const element = create(name, attrs);
+    if (name === "template") element.content = {textContent:text};
+    nodes.push(nodes[parent].appendChild(element));
+  }
+  parsed = true;
+  delete globalThis.__elements;
+  Object.assign(doc, {
+    defaultView: globalThis,
+    createTextNode: value => Object.assign(new Element("#text"), {textContent:String(value)}),
+    createElementNS: (namespaceURI,name) => Object.assign(new Element(name), {namespaceURI}),
+    documentElement: doc.querySelector("html"),
+    head: doc.querySelector("head"),
+    body: doc.querySelector("body"),
+    activeElement: doc.querySelector("body"), styleSheets: [],
+    location, URL: location.href, cookie: "", referrer: "", readyState: "loading", visibilityState: "visible",
+    createElement: name => create(name),
+    getElementById: id => doc.querySelector("#" + id),
+  });
+})();
+
+(() => {
+  const encode = s => encodeURIComponent(s).replace(/[!'()~]/g,
+    c => "%" + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, "+");
+  const decode = s => decodeURIComponent(s.replace(/\+/g, " "));
+  class URLSearchParams {
+    #items = [];
+    changed = false;
+    constructor(value = "") {
+      if (typeof value === "string") {
+        for (const pair of value.replace(/^\?/, "").split("&")) {
+          if (!pair) continue;
+          const [key, ...rest] = pair.split("=");
+          this.append(decode(key), decode(rest.join("=")));
+        }
+      } else {
+        for (const [k,v] of value[Symbol.iterator] ? value : Object.entries(value)) this.append(k, v);
+      }
+    }
+    append(k,v) { this.changed = true; this.#items.push([String(k), String(v)]); }
+    get(key) { return this.#items.find(([k]) => k === String(key))?.[1] ?? null; }
+    has(key) { return this.get(key) !== null; }
+    delete(key) { this.changed = true; this.#items = this.#items.filter(([k]) => k !== String(key)); }
+    set(k,v) { this.delete(k); this.append(k,v); }
+    [Symbol.iterator]() { return this.#items.values(); }
+    toString() { return this.#items.map(([k,v]) => encode(k) + "=" + encode(v)).join("&"); }
+  }
+  class URL {
+    constructor(raw, base) {
+      const parsed = __url(String(raw), base === undefined ? "" : String(base));
+      if (!parsed) throw new TypeError("Invalid URL");
+      Object.assign(this, JSON.parse(parsed));
+    }
+    set search(raw) {
+      this.rawSearch = raw && !raw.startsWith("?") ? "?" + raw : raw;
+      this.searchParams = new URLSearchParams(raw);
+      this.searchParams.changed = false;
+    }
+    get search() {
+      if (!this.searchParams.changed) return this.rawSearch;
+      const s = String(this.searchParams);
+      return s ? "?" + s : "";
+    }
+    get href() { return this.prefix + this.search + this.hash; }
+    toString() { return this.href; }
+    toJSON() { return this.href; }
+  }
+  Object.assign(globalThis, {URL, URLSearchParams});
+})();
+
+// A same-origin response may span many receiver turns (e.g. a long poll).
+(() => {
+  const pending = new Map();
+  let nextId = 1;
+  // Text payloads only. Binary responses and object URLs are unsupported.
+  globalThis.Blob = class Blob {
+    constructor(parts = [], options = {}) {
+      this.type = options.type ?? "";
+      this.data = parts.join("");
+      this.size = encodeURIComponent(this.data).replace(/%../g,"_").length;
+    }
+    async text() { return this.data; }
+  };
+  globalThis.__xhrEvent = raw => {
+    const event = JSON.parse(raw);
+    pending.get(event.id)?.(event);
+  };
+  globalThis.XMLHttpRequest = class XMLHttpRequest extends EventTarget {
+    static HEADERS_RECEIVED = 2;
+    static LOADING = 3;
+    static DONE = 4;
+    readyState = 0;
+    status = 0;
+    responseText = "";
+    #headers = {};
+    #responseHeaders = new Map();
+    #id;
+    #method;
+    #change(state) {
+      this.readyState = state;
+      this.dispatchEvent({type:"readystatechange", target:this});
+    }
+    open(method, url, async = true) {
+      if (!async || !["GET","POST"].includes(method)) throw Error("unsupported request");
+      if (this.#id) this.abort();
+      this.#method = method;
+      this.url = new URL(url,location.href);
+      this.#headers = {};
+      this.#responseHeaders.clear();
+      this.responseText = "";
+      this.response = null;
+      this.status = 0;
+      this.#change(1);
+    }
+    setRequestHeader(key, value) { this.#headers[key] = String(value); }
+    getResponseHeader(key) { return this.#responseHeaders.get(key.toLowerCase()) ?? null; }
+    getAllResponseHeaders() {
+      return [...this.#responseHeaders].map(([key,value]) => key + ": " + value + "\r\n").join("");
+    }
+    abort() {
+      if (this.#id) {
+        pending.delete(this.#id);
+        __xhrAbort(this.#id);
+        this.#id = null;
+      }
+      this.readyState = 0;
+      this.dispatchEvent({type:"abort", target:this});
+    }
+    #receive(event) {
+      if (event.status) {
+        this.status = event.status;
+        this.#responseHeaders = new Map(Object.entries(event.headers ?? {}));
+        this.#change(2);
+      } else if (event.chunk) {
+        this.responseText += event.chunk;
+        if (!this.responseType || this.responseType === "text") this.response = this.responseText;
+        this.#change(3);
+        this.dispatchEvent({type:"progress",target:this});
+      } else if (event.done) {
+        pending.delete(this.#id);
+        this.#id = null;
+        if (event.ok && this.responseType === "json") {
+          try { this.response = JSON.parse(this.responseText); } catch { this.response = null; }
+        }
+        if (!event.ok) this.status = 0;
+        this.#change(4);
+        this.dispatchEvent({type:event.ok ? "load" : "error",target:this});
+        this.dispatchEvent({type:"loadend",target:this});
+      }
+    }
+    send(body, mode = this.withCredentials ? "include" : "same-origin") {
+      if (this.readyState !== 1 || this.#id) throw Error("request not open");
+      const id = this.#id = nextId++;
+      pending.set(id, event => this.#receive(event));
+      const fail = () => pending.get(id)?.({done:true, ok:false});
+      if (body instanceof Blob) {
+        if (body.type) this.setRequestHeader("content-type",body.type);
+        body = body.data;
+      }
+      const data = this.#method === "POST" ? String(body ?? "") : null;
+      if (!__xhrStart(id,this.url.href,JSON.stringify(Object.entries(this.#headers)),data,mode))
+        Promise.resolve().then(fail);
+    }
+  };
+})();

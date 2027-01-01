@@ -37,7 +37,13 @@ pub(crate) fn media_info(media: &PlaybackMedia) -> MediaInfo {
         content_url: primary
             .and_then(|stream| stream.source.as_url())
             .map(str::to_string),
-        media_category: Some(MediaCategory::Video),
+        media_category: Some(
+            if primary.is_some_and(|s| s.content_type.starts_with("audio/")) {
+                MediaCategory::Audio
+            } else {
+                MediaCategory::Video
+            },
+        ),
         start_absolute_time: None,
         is_live_media: if is_live { Some(true) } else { None },
     }

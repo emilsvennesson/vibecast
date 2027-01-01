@@ -1,0 +1,29 @@
+[package]
+name = "vibecast-runtime"
+description = "Experimental web receiver execution for vibecast"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+vibecast-core = { path = "../vibecast-core" }
+cast-receiver = { path = "../../cast/cast-receiver" }
+vibecast-sdk = { path = "../vibecast-sdk" }
+async-trait.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+scraper.workspace = true
+rquickjs.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { workspace = true, features = ["bindgen"] }
+
+[dev-dependencies]
+wiremock.workspace = true

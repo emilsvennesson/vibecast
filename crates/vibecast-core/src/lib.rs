@@ -6,11 +6,12 @@ mod hub;
 
 mod proxy;
 mod registry;
+mod relay;
 
 #[cfg(test)]
 mod tests;
 
 pub use cast_receiver::DeviceIdentity;
 pub use hub::{DeviceHub, HubConfig};
-pub use registry::{AppRegistry, RegisteredApp, RegistryError};
+pub use registry::{AppRegistry, AppResolver, PreparedApp, RegisteredApp, RegistryError};
 pub use vibecast_player_api::ProxyRegistrar;

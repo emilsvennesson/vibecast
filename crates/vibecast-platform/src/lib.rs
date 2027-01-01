@@ -212,6 +212,17 @@ pub async fn run(
     inputs: PlatformInputs,
     observer: Option<Arc<dyn PlayerObserver>>,
 ) -> Result<RunningReceiver, PlatformError> {
+    let registry = app_registry(&config)?;
+    run_with_registry(config, inputs, observer, registry).await
+}
+
+/// Compose a receiver with an explicit provider set for integration testing.
+pub async fn run_with_registry(
+    config: Config,
+    inputs: PlatformInputs,
+    observer: Option<Arc<dyn PlayerObserver>>,
+    registry: AppRegistry,
+) -> Result<RunningReceiver, PlatformError> {
     let PlatformInputs {
         data_dir,
         certs_path,
@@ -234,7 +245,7 @@ pub async fn run(
     let resolver = CertResolver::new(&bundle)?;
 
     // --- apps ---
-    let registry = AppRegistry::new(build_app_providers())?;
+
     tracing::info!(
         apps = ?registry
             .all()
@@ -390,9 +401,27 @@ pub fn install_default_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
+fn app_registry(config: &Config) -> Result<AppRegistry, PlatformError> {
+    let mut registry = AppRegistry::new(build_app_providers())?;
+    if config.cast.dynamic_receivers {
+        registry.set_resolver(
+            Arc::new(config.web_resolver()),
+            config.cast.prefer_web_receivers,
+        );
+    }
+    Ok(registry)
+}
+
 /// The compiled-in app providers.
 fn build_app_providers() -> Vec<Arc<dyn AppProvider>> {
     vec![
+        Arc::new(vibecast_runtime::DirectMedia(
+            vibecast_sdk::AppManifest::without_settings(
+                "defaultmedia",
+                &["CC1AD845"],
+                "Default Media Receiver",
+            ),
+        )),
         Arc::new(SvtPlay::new()),
         Arc::new(Tv4Play::new()),
         Arc::new(Viaplay::new()),
@@ -686,6 +715,20 @@ pub fn detect_local_ip(bind_host: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_preference_requires_opt_in_and_preserves_the_settings_catalog() {
+        let mut config = Config::default();
+        let bundled = app_registry(&config).unwrap();
+        let id = bundled.all()[0].manifest.app_ids[0];
+        for (enabled, prefer_web) in [(false, true), (true, false), (true, true)] {
+            config.cast.dynamic_receivers = enabled;
+            config.cast.prefer_web_receivers = prefer_web;
+            let registry = app_registry(&config).unwrap();
+            assert_eq!(registry.get(id).is_none(), enabled && prefer_web);
+            assert_eq!(registry.all().len(), bundled.all().len());
+        }
+    }
 
     #[test]
     fn app_providers_are_registered() {

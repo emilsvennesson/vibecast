@@ -45,6 +45,9 @@ pub struct DrmPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackStreamPayload {
+    /// Alternative for a failed direct network fetch, scoped to this load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
     /// Manifest / media URL.
     pub url: String,
     /// MIME type.
@@ -430,6 +433,7 @@ mod tests {
             session_id: "s1".into(),
             media: PlaybackMediaPayload {
                 streams: vec![PlaybackStreamPayload {
+                    relay_url: None,
                     url: "https://example.com/manifest.mpd".into(),
                     content_type: "application/dash+xml".into(),
                     drm: None,
@@ -457,6 +461,7 @@ mod tests {
     #[test]
     fn stream_headers_are_serialized_for_players() {
         let stream = PlaybackStreamPayload {
+            relay_url: None,
             url: "https://example.com/manifest.mpd".into(),
             content_type: "application/dash+xml".into(),
             drm: None,

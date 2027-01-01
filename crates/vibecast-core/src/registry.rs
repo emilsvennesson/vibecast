@@ -38,12 +38,33 @@ pub struct RegisteredApp {
     pub manifest: AppManifest,
 }
 
+/// A dynamically prepared app, with names owned by this launch.
+pub struct PreparedApp {
+    /// Isolate the dynamic player's media routes from native account cookies.
+    pub http: reqwest::Client,
+    pub display_name: String,
+    pub namespaces: Vec<String>,
+    pub session: Arc<dyn vibecast_sdk::AppSession>,
+}
+
+#[async_trait::async_trait]
+pub trait AppResolver: Send + Sync {
+    fn supports(&self, id: &str) -> bool;
+    async fn prepare(
+        &self,
+        id: &str,
+        player: &vibecast_sdk::PlayerCapabilities,
+    ) -> Result<PreparedApp, cast_receiver::SessionError>;
+}
+
 /// Maps Cast application ids to explicitly registered apps.
 ///
 /// Cheaply cloneable, so one validated registry can be shared across multiple
 /// receiver instances. Each provider's manifest is captured exactly once.
 #[derive(Clone)]
 pub struct AppRegistry {
+    pub(crate) resolver: Option<Arc<dyn AppResolver>>,
+    prefer_resolver: bool,
     by_id: HashMap<String, Arc<RegisteredApp>>,
     all: Vec<Arc<RegisteredApp>>,
 }
@@ -82,12 +103,26 @@ impl AppRegistry {
             by_key.insert(app.manifest.app_key, app.clone());
             all.push(app);
         }
-        Ok(Self { by_id, all })
+        Ok(Self {
+            resolver: None,
+            prefer_resolver: false,
+            by_id,
+            all,
+        })
+    }
+
+    /// Choose resolution order without changing the registered settings catalog.
+    pub fn set_resolver(&mut self, resolver: Arc<dyn AppResolver>, prefer_resolver: bool) {
+        self.prefer_resolver = prefer_resolver;
+        self.resolver = Some(resolver);
     }
 
     /// Look up the registered app for a Cast application id.
     #[must_use]
     pub fn get(&self, app_id: &str) -> Option<Arc<RegisteredApp>> {
+        if self.prefer_resolver && self.resolver.as_ref().is_some_and(|r| r.supports(app_id)) {
+            return None;
+        }
         self.by_id.get(app_id).cloned()
     }
 

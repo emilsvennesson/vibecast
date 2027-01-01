@@ -1,0 +1,1100 @@
+//! Experimental media-only web receivers. The player always owns playback.
+#![forbid(unsafe_code)]
+mod worker;
+
+use async_trait::async_trait;
+use cast_receiver::SessionError;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use vibecast_core::{AppResolver, PreparedApp};
+use vibecast_sdk::{
+    AppContext, AppSession, LoadRequest, MediaResolveError, MessageDisposition, PlaybackMedia,
+    PlaybackState, PlaybackStream,
+};
+
+const REGISTRY: &str = "https://clients3.google.com/cast/chromecast/device/app";
+
+/// Shared browser identity. Decoder and display details come from each player
+/// unless the operator supplies explicit reporting overrides.
+#[derive(Clone)]
+pub struct DeviceProfile {
+    pub model: String,
+    pub manufacturer: String,
+    pub firmware: String,
+    pub user_agent: String,
+    pub locale: String,
+    pub volume_level: f64,
+    pub muted: bool,
+    pub device_capabilities: String,
+    pub resolution: Option<[u32; 2]>,
+    pub video_codecs: Option<Vec<String>>,
+}
+
+impl Default for DeviceProfile {
+    fn default() -> Self {
+        Self {
+            model: "Chromecast".into(),
+            manufacturer: "Google Inc.".into(),
+            firmware: "1.56.500000".into(),
+            user_agent: "vibecast".into(),
+            locale: "en-US".into(),
+            volume_level: 1.0,
+            muted: false,
+            device_capabilities: "{}".into(),
+            resolution: None,
+            video_codecs: None,
+        }
+    }
+}
+
+/// Resolve unregistered app IDs using the remote Cast catalog.
+pub struct Resolver {
+    registry: String,
+    pub profile: DeviceProfile,
+}
+impl Resolver {
+    pub fn remote() -> Self {
+        Self {
+            registry: REGISTRY.to_owned(),
+            profile: Default::default(),
+        }
+    }
+
+    /// The development harness supplies an isolated local application catalog.
+    pub fn loopback(port: u16) -> Self {
+        Self {
+            profile: Default::default(),
+            registry: format!("http://127.0.0.1:{port}/registry"),
+        }
+    }
+}
+
+#[async_trait]
+impl AppResolver for Resolver {
+    fn supports(&self, id: &str) -> bool {
+        id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit())
+    }
+
+    async fn prepare(
+        &self,
+        id: &str,
+        player: &vibecast_sdk::PlayerCapabilities,
+    ) -> Result<PreparedApp, SessionError> {
+        if !self.supports(id) {
+            return Err(SessionError::Rejected);
+        }
+        let (worker, display_name, namespaces) =
+            worker::start(&self.registry, id, player, &self.profile)
+                .await
+                .map_err(|error| {
+                    tracing::warn!(%error, "web receiver preparation failed");
+                    SessionError::Rejected
+                })?;
+        Ok(PreparedApp {
+            display_name,
+            namespaces,
+            http: worker.client.clone(),
+            session: Arc::new(Session(worker)),
+        })
+    }
+}
+
+/// Register direct HTTP media using the ordinary provider catalog. It never
+/// handles a failed web receiver or a URL from an unrecognized app.
+pub struct DirectMedia(pub vibecast_sdk::AppManifest);
+
+#[async_trait]
+impl vibecast_sdk::AppProvider for DirectMedia {
+    fn manifest(&self) -> vibecast_sdk::AppManifest {
+        self.0.clone()
+    }
+
+    async fn launch(
+        &self,
+        _: &AppContext,
+        _: vibecast_sdk::LaunchCredentials,
+    ) -> Result<Arc<dyn AppSession>, vibecast_sdk::LaunchError> {
+        Ok(Arc::new(DirectSession))
+    }
+}
+
+struct DirectSession;
+
+#[async_trait]
+impl AppSession for DirectSession {
+    async fn resolve_media(
+        &self,
+        ctx: &AppContext,
+        r: &LoadRequest,
+    ) -> Result<PlaybackMedia, MediaResolveError> {
+        playback(ctx, r.clone(), None)
+    }
+}
+
+struct Session(worker::Worker);
+
+fn media(
+    ctx: &AppContext,
+    mut config: Value,
+    original: Option<&LoadRequest>,
+    origin: &str,
+) -> Result<PlaybackMedia, MediaResolveError> {
+    let invalid = || MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA");
+    let mut value = config.get_mut("data").ok_or_else(invalid)?.take();
+    let info = value.get_mut("media").ok_or_else(invalid)?;
+    if !info.is_object() {
+        return Err(invalid());
+    }
+    if info.get("contentId").is_none() {
+        info["contentId"] = info["contentUrl"].clone();
+    }
+    value["requestId"] = json!(0);
+    let load: LoadRequest = serde_json::from_value(value).map_err(|_| invalid())?;
+    let mut result = playback(ctx, load, original)?;
+    if let Some(url) = config["licenseUrl"].as_str().filter(|s| !s.is_empty()) {
+        worker::media_url(url)
+            .filter(|u| u.scheme() == "https")
+            .ok_or_else(invalid)?;
+        let system = match config["protectionSystem"].as_str() {
+            Some("com.widevine.alpha") => vibecast_sdk::DrmSystem::Widevine,
+            Some("com.microsoft.playready") => vibecast_sdk::DrmSystem::PlayReady,
+            Some("org.w3.clearkey") => vibecast_sdk::DrmSystem::ClearKey,
+            _ => {
+                return Err(MediaResolveError::invalid_request(
+                    "UNSUPPORTED_PROTECTION_SYSTEM",
+                ))
+            }
+        };
+        let mut drm = vibecast_sdk::DrmInfo::new(system, url);
+        drm.headers.insert("Origin".into(), origin.to_owned());
+        drm.headers.insert("Referer".into(), format!("{origin}/"));
+        result.streams[0].drm = Some(drm);
+    }
+    Ok(result)
+}
+
+fn playback(
+    ctx: &AppContext,
+    load: LoadRequest,
+    original: Option<&LoadRequest>,
+) -> Result<PlaybackMedia, MediaResolveError> {
+    let item = load.media;
+    let url = item.content_url.as_deref().unwrap_or(&item.content_id);
+    worker::media_url(url)
+        .ok_or_else(|| MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA"))?;
+    let mut result = PlaybackMedia::new(
+        &ctx.session_id,
+        vec![PlaybackStream::url(url, item.content_type)],
+        vibecast_sdk::normalize_stream_type(item.stream_type),
+    );
+    result.content_id = Some(original.map_or(item.content_id, |r| r.media.content_id.clone()));
+    result.start_time = load.current_time;
+    result.autoplay = load.autoplay;
+    result.duration = item.duration;
+    result.custom_data = item.custom_data;
+    if let Some(meta) = item.metadata {
+        result.title = meta.title;
+        result.subtitle = meta.subtitle;
+        result.images = meta.images;
+    }
+    Ok(result)
+}
+
+impl Session {
+    async fn dispatch(&self, ctx: &AppContext, event: Value) -> Result<Value, MediaResolveError> {
+        self.0
+            .call(ctx, event)
+            .await
+            .map_err(|_| MediaResolveError::internal("RECEIVER_SCRIPT_FAILED"))
+    }
+}
+
+async fn apply(
+    ctx: &AppContext,
+    namespaces: &[String],
+    senders: &std::collections::HashMap<String, AppContext>,
+    response: Value,
+    origin: &str,
+) -> Result<Value, MediaResolveError> {
+    let player = ctx.playback_controller();
+    for action in response["actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(32)
+    {
+        let data = &action["data"];
+        match action["type"].as_str() {
+            Some("send") => {
+                if let Some(ns) = action["namespace"]
+                    .as_str()
+                    .filter(|n| namespaces.iter().any(|ns| ns == n))
+                {
+                    if action["broadcast"] == true {
+                        ctx.broadcast_custom(ns, data).await
+                    } else if let Some(target) =
+                        action["senderId"].as_str().and_then(|id| senders.get(id))
+                    {
+                        target.send_custom(ns, data).await
+                    }
+                }
+            }
+            Some("load") => player.load(media(ctx, data.clone(), None, origin)?).await,
+            Some("play") => player.play().await,
+            Some("pause") => player.pause().await,
+            Some("stop") => player.stop().await,
+            Some("seek") => {
+                if let Some(pos) = data.as_f64() {
+                    player.seek(pos).await
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(response["result"].clone())
+}
+
+#[async_trait]
+impl AppSession for Session {
+    async fn resolve_media(
+        &self,
+        ctx: &AppContext,
+        r: &LoadRequest,
+    ) -> Result<PlaybackMedia, MediaResolveError> {
+        let data = json!({
+            "type":"LOAD", "requestId":r.request_id, "media":r.media,
+            "currentTime":r.current_time, "autoplay":r.autoplay, "customData":r.custom_data
+        });
+        let result = self
+            .dispatch(ctx, json!({"type":"LOAD","data":data}))
+            .await?;
+        media(ctx, result, Some(r), &self.0.origin)
+    }
+    async fn on_sender_connected(&self, ctx: &AppContext, id: &str) {
+        let _ = self
+            .dispatch(ctx, json!({"type":"SENDER_CONNECTED","senderId":id}))
+            .await;
+    }
+
+    async fn on_sender_disconnected(&self, ctx: &AppContext, id: &str) {
+        let _ = self
+            .dispatch(ctx, json!({"type":"SENDER_DISCONNECTED","senderId":id}))
+            .await;
+    }
+
+    async fn on_message(
+        &self,
+        ctx: &AppContext,
+        namespace: &str,
+        data: &Value,
+    ) -> MessageDisposition {
+        let event = json!({
+            "type":"message", "namespace":namespace, "data":data, "senderId":ctx.sender_id()
+        });
+        if self.dispatch(ctx, event).await.is_ok() {
+            MessageDisposition::Handled
+        } else {
+            MessageDisposition::Unhandled
+        }
+    }
+
+    async fn on_playback_update(&self, ctx: &AppContext, state: PlaybackState) {
+        let data = json!({
+            "currentTime":state.current_time,
+            "duration":state.duration,
+            "idleReason":state.idle_reason, "playerState":state.player_state
+        });
+        let _ = self
+            .dispatch(ctx, json!({"type":"state","data":data}))
+            .await;
+    }
+    async fn on_stop(&self, _: &AppContext) {
+        self.0.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vibecast_sdk::{NoopSenderChannel, ReceiverContext};
+    use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+    fn context() -> AppContext {
+        AppContext::new(
+            "session",
+            "transport",
+            "ABCDEF01",
+            reqwest::Client::new(),
+            ReceiverContext::new("Test", "Test", "fixture", Default::default()),
+            Arc::new(NoopSenderChannel),
+        )
+    }
+    fn load(id: &str) -> LoadRequest {
+        serde_json::from_value(
+            json!({"requestId":1,"media":{"contentId":id},"currentTime":12.5,"autoplay":false}),
+        )
+        .unwrap()
+    }
+    async fn fixture(script: &str) -> (MockServer, Resolver) {
+        page(&format!("<script>{script}</script>")).await
+    }
+    async fn page(html: &str) -> (MockServer, Resolver) {
+        let server = MockServer::start().await;
+        Mock::given(path("/registry"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "app_id":"ABCDEF01","url":format!("{}/receiver",server.uri()),"uses_ipc":true
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/receiver"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(html.to_owned()))
+            .mount(&server)
+            .await;
+        let resolver = Resolver::loopback(server.address().port());
+        (server, resolver)
+    }
+
+    #[tokio::test]
+    async fn direct_media_requires_http_and_retains_sender_state() {
+        let session = DirectSession;
+        for bad in ["file:///etc/hosts", "javascript:void(0)", "not-a-url"] {
+            assert!(session.resolve_media(&context(), &load(bad)).await.is_err());
+        }
+        let url = "https://example.com/audio.wav";
+        let result = session.resolve_media(&context(), &load(url)).await.unwrap();
+        assert_eq!(result.streams[0].source.as_url(), Some(url));
+        assert_eq!(result.start_time, 12.5);
+        assert!(!result.autoplay);
+    }
+
+    #[tokio::test]
+    async fn receiver_sessions_do_not_share_globals_and_fetch_at_load_time() {
+        let (server, resolver) = fixture(
+            r#"
+            const c=cast.framework.CastReceiverContext.getInstance();
+            let count=0;
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+              await new Promise(resolve => setTimeout(resolve, 5));
+              const data=await (await fetch("/catalog")).json();
+              r.media.contentUrl=data.base+(++count);
+              return r;
+            });
+            window.addEventListener("load", () => c.start());
+        "#,
+        )
+        .await;
+        Mock::given(path("/catalog"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"base":"https://cdn.example/"})),
+            )
+            .expect(3)
+            .mount(&server)
+            .await;
+        for limit in [2, 1] {
+            let session = resolver
+                .prepare("ABCDEF01", &Default::default())
+                .await
+                .unwrap()
+                .session;
+            for n in 1..=limit {
+                let r = session
+                    .resolve_media(&context(), &load("logical"))
+                    .await
+                    .unwrap();
+                assert_eq!(r.content_id.as_deref(), Some("logical"));
+                assert_eq!(
+                    r.streams[0].source.as_url().unwrap(),
+                    format!("https://cdn.example/{n}")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cross_origin_reads_need_permission_and_bound_response_sizes() {
+        let catalog = MockServer::start().await;
+        let script = format!(
+            r#"
+            const c=cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{{
+                const res=await fetch("{}/"+r.media.contentId);
+                r.media.contentUrl=await res.text();
+                return r;
+            }});
+            c.start();
+        "#,
+            catalog.uri()
+        );
+        let (_server, resolver) = fixture(&script).await;
+        let url = "https://cdn.example/video.mp4";
+        for (route, response) in [
+            ("/blocked", ResponseTemplate::new(200).set_body_string(url)),
+            (
+                "/ok",
+                ResponseTemplate::new(200)
+                    .insert_header("access-control-allow-origin", "*")
+                    .set_body_string(url),
+            ),
+            (
+                "/oversize",
+                ResponseTemplate::new(200)
+                    .insert_header("access-control-allow-origin", "*")
+                    .set_body_string(format!("{url}?{}", "a".repeat(2 * 1024 * 1024))),
+            ),
+        ] {
+            Mock::given(path(route))
+                .respond_with(response)
+                .mount(&catalog)
+                .await;
+        }
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        for id in ["blocked", "oversize"] {
+            assert!(session.resolve_media(&context(), &load(id)).await.is_err());
+        }
+        let media = session
+            .resolve_media(&context(), &load("ok"))
+            .await
+            .unwrap();
+        assert_eq!(media.streams[0].source.as_url(), Some(url));
+    }
+
+    #[tokio::test]
+    async fn invalid_receivers_do_not_start() {
+        for script in [
+            "throw Error('private')",
+            "const ignored=1",
+            "location.href='https://other.invalid/app';",
+            "new ArrayBuffer(64*1024*1024); cast.framework.CastReceiverContext.getInstance().start();",
+            r#"const c=cast.framework.CastReceiverContext.getInstance();
+            c.addCustomMessageListener('urn:x-cast:com.google.cast.receiver',()=>{});
+            c.start();"#,
+        ] {
+            let (_server, resolver) = fixture(script).await;
+            assert!(resolver.prepare("ABCDEF01", &Default::default()).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn landing_page_resolves_relative_version_in_a_fresh_realm() {
+        let (server, resolver) = fixture(
+            "window.dirty=true; window.location.href='/v1/index.html'+window.location.hash;",
+        )
+        .await;
+        Mock::given(path("/v1/index.html")).respond_with(ResponseTemplate::new(200)
+            .set_body_string("<script>if(!window.dirty)cast.framework.CastReceiverContext.getInstance().start()</script>"))
+            .mount(&server).await;
+        resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn delayed_script_resolves_an_id_for_the_selected_player() {
+        let (server, resolver) = page(
+            r#"
+          <template id="config">{"base":"https://cdn.example/"}</template>
+          <div class="target" data-stream-key="movie"></div>
+          <script>
+            const tag = document.createElement('script');
+            tag.src = './bundle.js';
+            tag.onload = () => setTimeout(start,10);
+            document.head.appendChild(tag);
+          </script>
+        "#,
+        )
+        .await;
+        Mock::given(path("/bundle.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"
+            function start(){
+              const ctx=cast.framework.CastReceiverContext.getInstance();
+              const base=JSON.parse(document.getElementById("config").content.textContent).base;
+              const el=document.querySelector(".target");
+              const hevc=ctx.canDisplayType("video/mp4","hvc1.1.6.L93",1920,1080,30);
+              if(ctx.canDisplayType("video/mp4","avc1",4096,2160,60)) throw Error();
+              ctx.getPlayerManager().setMessageInterceptor("LOAD", r=>{
+                const key=el.dataset.streamKey;
+                const count=Number(sessionStorage.getItem(key))+1;
+                sessionStorage.setItem(key,count);
+                const url=new URL(hevc?"high":"normal",base);
+                url.searchParams.append(key,r.media.contentId);
+                url.searchParams.append("count",count);
+                r.media.contentUrl=url.href;
+                return r;
+              });
+              ctx.start();
+            }
+            "#,
+            ))
+            .mount(&server)
+            .await;
+        let mut player = vibecast_sdk::PlayerCapabilities::default();
+        for variant in ["high", "normal"] {
+            let session = resolver.prepare("ABCDEF01", &player).await.unwrap().session;
+            let resolved = session
+                .resolve_media(&context(), &load("a/b +"))
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved.streams[0].source.as_url().unwrap(),
+                format!("https://cdn.example/{variant}?movie=a%2Fb+%2B&count=1")
+            );
+            player.video_codecs = vec!["h264".into()];
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_bus_dispatches_to_the_connected_sender_and_drains_promises() {
+        let (_server, resolver) = fixture(
+            r#"
+              const manager = cast.receiver.CastReceiverManager.getInstance();
+              const bus = manager.getCastMessageBus("urn:x-cast:fixture", "JSON");
+              let first;
+              manager.onSenderConnected = e => { first ??= e.senderId; };
+              bus.onMessage = e => {
+                if (manager.getSenders()[0] === first)
+                  Promise.resolve().then(() => 1).then(() => {
+                    setTimeout(() => bus.send(first, {value: e.data.value + 1}), 10);
+                  });
+              };
+              manager.start();
+            "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(app.namespaces, ["urn:x-cast:fixture"]);
+        struct Replies(&'static str, tokio::sync::mpsc::UnboundedSender<Value>);
+        #[async_trait]
+        impl vibecast_sdk::SenderChannel for Replies {
+            fn sender_id(&self) -> Option<&str> {
+                Some(self.0)
+            }
+            async fn send_custom(&self, _: &str, data: Value) {
+                self.1.send(json!([self.0, data])).unwrap();
+            }
+            async fn broadcast_custom(&self, _: &str, _: Value) {
+                panic!("unexpected broadcast")
+            }
+        }
+        let (tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
+        let client = |name| {
+            AppContext::new(
+                "session",
+                "transport",
+                "ABCDEF01",
+                reqwest::Client::new(),
+                context().receiver.clone(),
+                Arc::new(Replies(name, tx.clone())),
+            )
+        };
+        let second = client("second");
+        app.session
+            .on_sender_connected(&client("first"), "first")
+            .await;
+        app.session.on_sender_connected(&second, "second").await;
+        app.session
+            .on_message(&second, &app.namespaces[0], &json!({"value":41}))
+            .await;
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(2), replies.recv())
+            .await
+            .unwrap();
+        assert_eq!(reply, Some(json!(["first",{"value":42}])));
+    }
+
+    #[tokio::test]
+    async fn module_bootstrap_can_await_fetch_and_change_same_document_history() {
+        let (server, resolver) = page(
+            r#"<script type="module">
+          const response=await fetch("/settings");
+          history.replaceState({page:1},"","/view/");
+          history.pushState({page:2},"","next");
+          if (location.pathname!=="/view/next" || history.length!==2 ||
+              history.state.page!==2 || !(document.body instanceof Node)) throw Error("history");
+          const context=cast.framework.CastReceiverContext.getInstance();
+          context.addCustomMessageListener(await response.text(),()=>{});
+          context.start();
+        </script>"#,
+        )
+        .await;
+        Mock::given(path("/settings"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("urn:x-cast:fixture.bootstrap"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(app.namespaces, ["urn:x-cast:fixture.bootstrap"]);
+    }
+
+    #[tokio::test]
+    async fn legacy_manager_bootstraps_from_script_url_and_keeps_media_bus_internal() {
+        let (server, resolver) =
+            page(r#"<script id="loader" src="/scripts/bootstrap.js"></script>"#).await;
+        Mock::given(path("/scripts/bootstrap.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"
+          const el=document.getElementById("loader");
+          if(!location.hostname || !performance.timing.responseStart ||
+             el.src!==location.origin+"/scripts/bootstrap.js" || !el.parentElement)
+            throw Error("bootstrap");
+          const mgr=cast.receiver.CastReceiverManager.getInstance();
+          const display=cast.receiver.CastReceiverManager.DeviceCapabilities.DISPLAY_SUPPORTED;
+          if(!mgr.getDeviceCapabilities()[display]) throw Error("no display");
+          mgr.getCastMessageBus(cast.receiver.media.MEDIA_NAMESPACE,"JSON");
+          cast.receiver.CommandAndControlManager.getInstance().onLoadByEntity=()=>{};
+          mgr.onReady=()=>mgr.getCastMessageBus("urn:x-cast:test.ready","JSON");
+          mgr.start();
+        "#,
+            ))
+            .mount(&server)
+            .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(app.namespaces, ["urn:x-cast:test.ready"]);
+    }
+
+    #[tokio::test]
+    async fn legacy_bus_can_play_an_element_from_a_post_and_follow_player_updates() {
+        use vibecast_sdk::{PlaybackController, PlayerState};
+        use wiremock::matchers::{body_string, method};
+        let (server,resolver) = fixture(r#"
+          const mgr=cast.receiver.CastReceiverManager.getInstance();
+          const bus=mgr.getCastMessageBus("urn:x-cast:remote","JSON");
+          const video=document.createElement("VIDEO");
+          bus.onMessage=async e=>{
+            if(!mgr.isSystemReady() || !video.canPlayType('video/mp4; codecs="avc1.42001E"'))
+              throw Error("not ready");
+            const reply=await fetch("/resolve",{method:"POST",body:e.data.key});
+            if (reply.headers.get("set-cookie") || !reply.headers.get("content-type")) throw Error("headers");
+            video.src=await reply.text();
+            video.currentTime=4;
+            video.onplaying=()=>{ if (video.currentTime===5 && video.duration===60) video.pause(); };
+            await video.play();
+          };
+          mgr.start();
+        "#).await;
+        Mock::given(method("POST"))
+            .and(path("/resolve"))
+            .and(body_string("sample"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("set-cookie", "private=value")
+                    .set_body_string("/asset?mime=video%2Fmp4&access=private"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        struct Player(
+            tokio::sync::mpsc::UnboundedSender<PlaybackMedia>,
+            tokio::sync::Notify,
+        );
+        #[async_trait]
+        impl PlaybackController for Player {
+            async fn load(&self, media: PlaybackMedia) {
+                self.0.send(media).unwrap();
+            }
+            async fn pause(&self) {
+                self.1.notify_one();
+            }
+            async fn play(&self) {
+                panic!("unexpected play");
+            }
+            async fn seek(&self, _: f64) {
+                panic!("unexpected seek");
+            }
+            async fn stop(&self) {
+                panic!("unexpected stop");
+            }
+        }
+        let (tx, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let player = Arc::new(Player(tx, Default::default()));
+        let ctx = context().with_playback_controller(player.clone());
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        app.session
+            .on_message(&ctx, &app.namespaces[0], &json!({"key":"sample"}))
+            .await;
+        let media = received.try_recv().unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url().unwrap(),
+            format!("{}/asset?mime=video%2Fmp4&access=private", server.uri())
+        );
+        assert_eq!(media.streams[0].content_type, "video/mp4");
+        assert!(!media.content_id.unwrap().contains("private"));
+        assert_eq!(media.start_time, 4.0);
+        app.session
+            .on_playback_update(
+                &ctx,
+                PlaybackState {
+                    player_state: PlayerState::Playing,
+                    current_time: 5.0,
+                    duration: Some(60.0),
+                    idle_reason: None,
+                },
+            )
+            .await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), player.1.notified())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn xhr_requires_preflight_for_remote_posts_and_exposes_loading_state() {
+        use wiremock::matchers::{body_string, header, method};
+        let other = MockServer::start().await;
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",r=>new Promise((resolve,reject)=>{
+            const x=new XMLHttpRequest();
+            let partial=false;
+            x.open("POST",r.media.contentId);
+            x.setRequestHeader("Content-Type","application/x-www-form-urlencoded");
+            x.onreadystatechange=()=>{if(x.readyState===3 && x.responseText.length) partial=true};
+            x.onerror=reject;
+            x.onload=()=>{
+              if (!partial || x.status!==201) return reject();
+              r.media.contentUrl=x.responseText;
+              resolve(r);
+            };
+            x.send("key=some+value");
+          }));
+          c.start();
+        "#,
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path("/session"))
+            .and(header("origin", server.uri().as_str()))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .and(body_string("key=some+value"))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_string("https://media.example/stream"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        assert!(session
+            .resolve_media(&context(), &load(&other.uri()))
+            .await
+            .is_err());
+        let requests = other.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, "OPTIONS");
+        let media = session
+            .resolve_media(&context(), &load("/session"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some("https://media.example/stream")
+        );
+    }
+
+    #[tokio::test]
+    async fn xhr_preserves_query_and_checks_preflight_before_sending_headers() {
+        use wiremock::matchers::{header, method};
+        let catalog = MockServer::start().await;
+        let script = r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",r=>new Promise((resolve,reject)=>{
+            const x=new XMLHttpRequest();
+            x.open("GET","CATALOG/"+r.media.contentId+"?q=a%20b&part=%2f");
+            x.setRequestHeader("X-Format","video");
+            x.responseType="json";
+            x.onload=()=>{r.media.contentUrl=x.response.url;resolve(r)};
+            x.onerror=reject;
+            x.send();
+          }));
+          c.start();
+        "#
+        .replace("CATALOG", &catalog.uri());
+        let (_server, resolver) = fixture(&script).await;
+        for (route, allowed) in [("/ok", "X-Format"), ("/blocked", "X-Other")] {
+            Mock::given(method("OPTIONS"))
+                .and(path(route))
+                .and(header("access-control-request-headers", "x-format"))
+                .respond_with(
+                    ResponseTemplate::new(204)
+                        .insert_header("access-control-allow-origin", "*")
+                        .insert_header("access-control-allow-methods", "GET")
+                        .insert_header("access-control-allow-headers", allowed),
+                )
+                .expect(1)
+                .mount(&catalog)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/ok"))
+            .and(header("x-format", "video"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("access-control-allow-origin", "*")
+                    .set_body_json(json!({"url":"https://cdn.example/movie.mp4"})),
+            )
+            .expect(1)
+            .mount(&catalog)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        assert!(session
+            .resolve_media(&context(), &load("blocked"))
+            .await
+            .is_err());
+        let result = session
+            .resolve_media(&context(), &load("ok"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url(),
+            Some("https://cdn.example/movie.mp4")
+        );
+        let requests = catalog.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests
+            .iter()
+            .all(|r| r.url.query() == Some("q=a%20b&part=%2f")));
+    }
+
+    #[tokio::test]
+    async fn one_page_observes_the_configured_profile_and_decoder_limits() {
+        let (server,mut resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const {model}=await navigator.userAgentData.getHighEntropyValues(["model"]);
+            if (model!=="Example TV" || navigator.language!=="sv-SE" ||
+                navigator.userAgent!=="Example/2" || !c.getDeviceCapabilities().touch_input_supported ||
+                !c.canDisplayType("video/mp4","hev1.1.6.L120.B0",1920,1080) ||
+                c.canDisplayType("video/mp4","vp09")) throw Error("profile");
+            const uhd=c.canDisplayType('video/mp4; codecs="hvc1.2.4.L153.B0"');
+            if(uhd!==c.canDisplayType("video/mp4","hev1",3840,2160)) throw Error("dimensions");
+            r.media.contentUrl="https://media.example/"+screen.height+"/"+uhd;
+            return r;
+          });
+          c.start();
+        "#).await;
+        resolver.profile = DeviceProfile {
+            model: "Example TV".into(),
+            manufacturer: "Example".into(),
+            firmware: "2".into(),
+            user_agent: "Example/2".into(),
+            locale: "sv-SE".into(),
+            video_codecs: Some(vec!["hevc".into()]),
+            device_capabilities: r#"{"touch_input_supported":true}"#.into(),
+            ..Default::default()
+        };
+        for (size, suffix) in [([1920, 1080], "1080/false"), ([3840, 2160], "2160/true")] {
+            resolver.profile.resolution = Some(size);
+            let session = resolver
+                .prepare("ABCDEF01", &Default::default())
+                .await
+                .unwrap()
+                .session;
+            let media = session
+                .resolve_media(&context(), &load("logical"))
+                .await
+                .unwrap();
+            assert_eq!(
+                media.streams[0].source.as_url().unwrap(),
+                format!("https://media.example/{suffix}")
+            );
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|r| r.headers["user-agent"] == "Example/2"));
+        assert!(requests.iter().all(|r| {
+            r.headers["cast-device-capabilities"] == resolver.profile.device_capabilities.as_str()
+        }));
+        let query: std::collections::HashMap<_, _> = requests[0].url.query_pairs().collect();
+        assert_eq!(query["m"], "Example TV");
+        assert_eq!(query["M"], "Example");
+        assert_eq!(query["b"], "2");
+    }
+
+    #[tokio::test]
+    async fn cross_origin_cookies_require_consent_and_stay_with_one_receiver() {
+        let catalog = MockServer::start().await;
+        let script = r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const [path,credentials]=r.media.contentId.split(":");
+            const response=await fetch("CATALOG/"+path,{credentials});
+            r.media.contentUrl="https://media.example/"+response.status;
+            return r;
+          });
+          c.start();
+        "#
+        .replace("CATALOG", &catalog.uri());
+        let (server, resolver) = fixture(&script).await;
+        for route in ["grant", "wild", "denied", "read"] {
+            let origin = if route == "wild" {
+                "*".to_owned()
+            } else {
+                server.uri()
+            };
+            let mut response = ResponseTemplate::new(if route == "read" { 401 } else { 200 })
+                .insert_header("access-control-allow-origin", origin.as_str());
+            if route != "denied" {
+                response = response.insert_header("access-control-allow-credentials", "true");
+            }
+            if route != "read" {
+                response =
+                    response.insert_header("set-cookie", format!("{route}=test; Path=/; HttpOnly"));
+            }
+            Mock::given(path(format!("/{route}")))
+                .respond_with(response)
+                .mount(&catalog)
+                .await;
+        }
+        let first = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        for id in ["wild:include", "denied:include"] {
+            assert!(first.resolve_media(&context(), &load(id)).await.is_err());
+        }
+        for id in [
+            "read:include",
+            "grant:include",
+            "read:include",
+            "read:omit",
+            "read",
+        ] {
+            let media = first.resolve_media(&context(), &load(id)).await.unwrap();
+            if id.starts_with("read") {
+                assert_eq!(
+                    media.streams[0].source.as_url(),
+                    Some("https://media.example/401")
+                );
+            }
+        }
+        let second = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        second
+            .resolve_media(&context(), &load("read:include"))
+            .await
+            .unwrap();
+        let requests = catalog.received_requests().await.unwrap();
+        let cookies: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.path() == "/read")
+            .map(|r| r.headers.get("cookie").map(|v| v.to_str().unwrap()))
+            .collect();
+        assert_eq!(cookies, [None, Some("grant=test"), None, None, None]);
+    }
+
+    #[tokio::test]
+    async fn playback_config_hands_off_https_licenses_for_only_the_current_load() {
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          p.setMessageInterceptor("LOAD", r=>{
+            if(r.media.contentId!=="clear") {
+              const config=p.getPlaybackConfig();
+              config.licenseUrl=r.media.contentId;
+              config.protectionSystem=cast.framework.ContentProtection.WIDEVINE;
+              p.setPlaybackConfig(config);
+            }
+            r.media.contentUrl="https://media.example/movie.mpd";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let url = "https://license.example/route";
+        let result = session.resolve_media(&context(), &load(url)).await.unwrap();
+        let drm = result.streams[0].drm.as_ref().unwrap();
+        assert_eq!(drm.license_url, url);
+        assert_eq!(drm.system, vibecast_sdk::DrmSystem::Widevine);
+        assert_eq!(drm.headers["Origin"], server.uri());
+        let clear = session
+            .resolve_media(&context(), &load("clear"))
+            .await
+            .unwrap();
+        assert!(clear.streams[0].drm.is_none());
+        assert!(session
+            .resolve_media(&context(), &load("http://license.example/route"))
+            .await
+            .is_err());
+    }
+
+    /// Network opt-in. Never supplies account data. Optionally resolve a public media ID.
+    #[tokio::test]
+    #[ignore = "downloads and executes a remote receiver selected by VIBECAST_PROBE_APP"]
+    async fn live_registry_launch() {
+        let id = std::env::var("VIBECAST_PROBE_APP").expect("set VIBECAST_PROBE_APP");
+        assert!(Resolver::remote().supports(&id));
+        match worker::start(REGISTRY, &id, &Default::default(), &Default::default()).await {
+            Ok((worker, _, names)) => {
+                println!("receiver started with {} custom namespaces", names.len());
+                if let Ok(content) = std::env::var("VIBECAST_PROBE_MEDIA") {
+                    let mut request = load(&content);
+                    request.autoplay = true;
+                    let session = Session(worker);
+                    let ctx = context();
+                    session.on_sender_connected(&ctx, "test").await;
+                    let media = session
+                        .resolve_media(&ctx, &request)
+                        .await
+                        .expect("receiver LOAD");
+                    assert!(!media.streams.is_empty());
+                    assert!(media.streams[0]
+                        .source
+                        .as_url()
+                        .is_some_and(|url| url != content));
+                    println!("receiver resolved media");
+                }
+            }
+            Err(error) => panic!("receiver did not start: {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn runaway_launch_does_not_block_another_receiver() {
+        let (_bad, bad) = fixture("while(true){}").await;
+        let (_good, good) =
+            fixture("cast.framework.CastReceiverContext.getInstance().start();").await;
+        let player = Default::default();
+        let (bad, good) = tokio::join!(
+            bad.prepare("ABCDEF01", &player),
+            good.prepare("ABCDEF01", &player)
+        );
+        assert!(bad.is_err());
+        assert!(good.is_ok());
+    }
+}

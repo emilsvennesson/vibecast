@@ -18,6 +18,10 @@ use crate::AppSettingsReader;
 /// hub mailbox that is awaiting the callback.
 #[async_trait]
 pub trait SenderChannel: Send + Sync {
+    /// Sender bound to this callback, when available.
+    fn sender_id(&self) -> Option<&str> {
+        None
+    }
     /// Send to the sender that triggered the callback (broadcasts if unbound).
     async fn send_custom(&self, namespace: &str, data: Value);
     /// Broadcast to all senders subscribed to this transport.
@@ -120,6 +124,10 @@ pub struct AppContext {
 }
 
 impl AppContext {
+    /// Sender bound to this callback, when available.
+    pub fn sender_id(&self) -> Option<&str> {
+        self.sender.sender_id()
+    }
     /// Build a context bound to the given custom-message sender channel.
     #[must_use]
     pub fn new(

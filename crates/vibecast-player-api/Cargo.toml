@@ -19,3 +19,6 @@ thiserror = { workspace = true }
 async-trait = { workspace = true }
 xot = { workspace = true }
 url = { workspace = true }
+
+bytes.workspace = true
+futures-util.workspace = true

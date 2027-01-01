@@ -1,0 +1,377 @@
+// Media-only CAF subset. Playback and the clock belong to the registered player.
+(() => {
+  const timers = new Map();
+  let nextTimer = 1;
+  function schedule(fn, delay, repeat, args) {
+    if (typeof fn !== "function" || timers.size >= 192) throw Error("invalid timer");
+    const id = nextTimer++;
+    const ms = Math.min(86400000, Math.max(10, Number(delay) || 0));
+    timers.set(id, {fn, args, due: Date.now() + ms, repeat: repeat ? ms : 0});
+    return id;
+  }
+  globalThis.setTimeout = (fn, delay, ...args) => schedule(fn, delay, false, args);
+  globalThis.setInterval = (fn, delay, ...args) => schedule(fn, delay, true, args);
+  globalThis.clearTimeout = globalThis.clearInterval = id => timers.delete(id);
+  globalThis.__delay = () => timers.size
+    ? Math.max(0, Math.min(...[...timers.values()].map(t => t.due)) - Date.now())
+    : null;
+  globalThis.__tick = () => {
+    const pending = [];
+    const now = Date.now();
+    for (const [id, timer] of [...timers]) {
+      if (!timers.has(id) || timer.due > now) continue;
+      if (timer.repeat) timer.due = now + timer.repeat;
+      else timers.delete(id);
+      pending.push(timer.fn(...timer.args));
+    }
+    return Promise.all(pending);
+  };
+  const noop = () => {};
+  const singleton = instance => ({getInstance: () => instance});
+  const names = new Proxy({}, {get: (_, key) => key});
+  const messages = new Map(), listeners = new Map(), interceptors = new Map();
+  let started = false, actions = [], state = {}, media = null;
+  const enqueue = action => {
+    if (actions.length >= 32) throw Error("action limit");
+    actions.push(action);
+  };
+  const emit = async type => {
+    for (const listener of listeners.get(type) || []) await listener({...state, type});
+  };
+  let config = {}, defaults = {};
+  const configured = data => ({
+    data, licenseUrl: config.licenseUrl, protectionSystem: config.protectionSystem,
+  });
+  const player = {
+    setPlaybackConfig(options) { config = options ?? {}; },
+    getPlaybackConfig: () => config,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    setMessageInterceptor(type, fn) { interceptors.set(type, fn); },
+    getMediaInformation: () => media,
+    getQueueManager: () => null,
+    getBreakManager: () => ({}),
+    getCurrentTimeSec: () => state.currentTime ?? 0,
+    getDurationSec: () => state.duration ?? 0,
+    getPlayerState: () => state.playerState ?? "IDLE",
+    load: async data => {
+      media = data.media;
+      enqueue({type: "load", data: configured(data)});
+    },
+    play: () => enqueue({type: "play"}),
+    pause: () => enqueue({type: "pause"}),
+    stop: () => enqueue({type: "stop"}),
+    seek: data => enqueue({type: "seek", data}),
+  };
+  const senders = new Map();
+  const caps = JSON.parse(__capabilities);
+  delete globalThis.__capabilities;
+  globalThis.innerWidth = caps.width;
+  globalThis.innerHeight = caps.height;
+  globalThis.screen = {width: caps.width, height: caps.height};
+  for (const root of [document.documentElement,document.body]) {
+    if (root) Object.assign(root, {clientWidth:caps.width, clientHeight:caps.height});
+  }
+  const device = {
+    ...caps.device,
+    display_supported: caps.device.display_supported ?? true,
+    dpad_input_supported: caps.device.remote_control_input_supported ?? false,
+    is_hdr_supported: caps.hdr.length > 0,
+    is_dolby_atmos_supported: caps.audio.includes("atmos"),
+  };
+  const capabilities = Object.fromEntries(Object.keys(device).map(key => [key.toUpperCase(),key]));
+  const codecs = {
+    avc1:"h264", avc3:"h264", hev1:"hevc", hvc1:"hevc", vp09:"vp9", av01:"av1",
+    mp4a:"aac", "ac-3":"ac3", "ec-3":"eac3",
+  };
+  function canDisplayType(type, codec, width, height, fps) {
+    if (width > caps.width || height > caps.height ||
+        (caps.frameRates.length && fps > Math.max(...caps.frameRates))) return false;
+    const mime = type.toLowerCase().split(";")[0].trim();
+    if (!device.display_supported && mime.startsWith("video/")) return false;
+    if (!/^(video|audio)\/(mp4|webm|mpeg)$/.test(mime)) return false;
+    const requested = codec || /codecs\s*=\s*["']?([^"';]+)/i.exec(type)?.[1];
+    if (!requested) return true;
+    return requested.split(",").every(c => {
+      const parts = c.trim().toLowerCase().split(".");
+      let token = parts[0];
+      if (token === "mp4a" && parts[1] === "a5") token = "ac-3";
+      if (token === "mp4a" && parts[1] === "a6") token = "ec-3";
+      // Level-only probes omit dimensions. AVC level 5.1 and HEVC level 5
+      // are common UHD decoder checks. Do not claim UHD on an HD output.
+      const level = parts.find(p => /^[lh]\d+$/.test(p));
+      if (caps.width < 3840 || caps.height < 2160) {
+        if (codecs[token] === "hevc" && level && Number(level.slice(1)) >= 150) return false;
+        if (codecs[token] === "h264" && parts[1]?.length === 6 &&
+            parseInt(parts[1].slice(-2),16) >= 51) return false;
+      }
+      const name = codecs[token] || token;
+      return caps.audio.includes(name) || (mime.startsWith("video/") && caps.video.includes(name));
+    });
+  }
+  // The host can play URLs but does not implement MSE SourceBuffers. Leave
+  // MediaSource absent so feature detection selects ordinary media elements.
+  let activeElement, nextLoad = 1;
+  const proto = HTMLMediaElement.prototype;
+  proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
+  Object.defineProperty(proto, "currentTime", {
+    get() { return this._time ?? 0; },
+    set(value) {
+      if (!Number.isFinite(value) || value < 0) return;
+      this._time = value;
+      if (activeElement === this) player.seek(value);
+    },
+  });
+  proto.load = function() {
+    this.readyState = 0;
+    if (activeElement === this && !this.getAttribute("src")) {
+      activeElement = null;
+      player.stop();
+    }
+  };
+  proto.play = async function() {
+    const source = this.querySelector("source");
+    const url = this.getAttribute("src") ? this.src : source?.src;
+    if (!url || !/^https?:/.test(url)) throw Error("media URL required");
+    if (activeElement === this && this.currentSrc === url) {
+      if (this.paused) player.play();
+    } else {
+      activeElement = this;
+      this.currentSrc = url;
+      this.ended = false;
+      const parsed = new URL(url);
+      const hint = this.getAttribute("type") || source?.getAttribute("type") || parsed.searchParams.get("mime");
+      const contentType = /^(audio|video)\/[a-z0-9.+-]+$/i.test(hint) ? hint : "";
+      // Signed URLs must never become public Cast content IDs.
+      await player.load({media:{contentId:"media-element-"+nextLoad++, contentUrl:url,
+        contentType, streamType:"BUFFERED"}, currentTime:this.currentTime, autoplay:true});
+    }
+    this.paused = false;
+  };
+  proto.pause = function() {
+    if (activeElement === this && !this.paused) player.pause();
+    this.paused = true;
+  };
+  function reportMedia(previous) {
+    const el = activeElement;
+    if (!el) return;
+    const fire = type => el.dispatchEvent({type,target:el});
+    el._time = state.currentTime;
+    if (state.duration != null) el.duration = state.duration;
+    const status = state.playerState;
+    if (status === "IDLE") {
+      activeElement = null;
+      el.paused = true;
+      el.ended = state.idleReason === "FINISHED";
+      fire(el.ended ? "ended" : state.idleReason === "ERROR" ? "error" : "emptied");
+      return;
+    }
+    if (status === "BUFFERING") return;
+    el.paused = status === "PAUSED";
+    if (!el.readyState) {
+      el.readyState = 4;
+      fire("loadedmetadata");
+      fire("canplay");
+    }
+    if (previous !== status) fire(el.paused ? "pause" : "playing");
+    fire("timeupdate");
+  }
+  const context = {
+    canDisplayType, setLoggerLevel: noop, getDeviceCapabilities: () => ({...device}),
+    addEventListener: player.addEventListener,
+    removeEventListener: player.removeEventListener,
+    getSenders: () => [...senders.values()],
+    getSender: id => senders.get(id),
+    getPlayerManager: () => player,
+    addCustomMessageListener(namespace, fn) { messages.set(namespace, fn); },
+    sendCustomMessage(namespace, id, data) {
+      enqueue({type: "send", namespace, data, senderId: id, broadcast: id == null});
+    },
+    start(options = {}) {
+      defaults = options?.playbackConfig ?? config;
+      config = defaults;
+      started = true;
+    },
+  };
+  class Empty {}
+  const logger = {debug: noop, info: noop, warn: noop, error: noop};
+  globalThis.console = {...logger, log: noop};
+  globalThis.window = globalThis;
+  globalThis.top = globalThis.parent = globalThis.frames = globalThis;
+  globalThis.self = globalThis;
+  const hints = {mobile: false, brands: [], platform: /Android/i.test(caps.userAgent) ? "Android" : ""};
+  globalThis.navigator = {
+    userAgent: caps.userAgent, language: caps.language, languages: [caps.language], onLine: true,
+    userAgentData: {
+      ...hints,
+      async getHighEntropyValues(keys) {
+        return keys.includes("model") ? {...hints, model: caps.model} : {...hints};
+      },
+    },
+  };
+  // Browser lifecycle events used to defer initialization until scripts load.
+  const lifecycle = [];
+  const addEventListener = (name, fn) => {
+    if (name === "DOMContentLoaded" || name === "load") lifecycle.push([name, fn]);
+  };
+  globalThis.addEventListener = addEventListener;
+  globalThis.removeEventListener = (name, fn) => {
+    const index = lifecycle.findIndex(([key, listener]) => key === name && listener === fn);
+    if (index >= 0) lifecycle.splice(index, 1);
+  };
+  document.addEventListener = addEventListener;
+  location.toString = () => location.href;
+  globalThis.Headers = class Headers extends Map {
+    constructor(init = {}) {
+      super(init[Symbol.iterator] ? init : Object.entries(init));
+    }
+    get(key) { return super.get(String(key).toLowerCase()) ?? null; }
+    set(key, value) { super.set(String(key).toLowerCase(), String(value)); }
+  };
+  globalThis.AbortController = class AbortController {
+    signal = {aborted: false};
+    abort() { this.signal.aborted = true; }
+  };
+  globalThis.Request = class Request {
+    constructor(url, options = {}) {
+      this.url = new URL(url instanceof Request ? url.url : url, location.href).href;
+      this.credentials = options.credentials ?? url.credentials ?? "same-origin";
+      this.method = options.method || url.method || "GET";
+      this.headers = new Headers(options.headers || url.headers);
+      this.body = options.body || url.body;
+    }
+  };
+  globalThis.fetch = async (url, options = {}) => {
+    const req = new Request(url, options);
+    if (!["GET","POST"].includes(req.method) || (req.method === "GET" && req.body) || options.signal?.aborted)
+      throw Error("unsupported request");
+    return new Promise((resolve,reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open(req.method, req.url);
+      for (const [k,v] of req.headers) xhr.setRequestHeader(k,v);
+      xhr.onerror = () => reject(new TypeError("fetch failed"));
+      xhr.onload = () => {
+        const headers = new Headers();
+        for (const line of xhr.getAllResponseHeaders().trim().split("\r\n")) {
+          const index = line.indexOf(":");
+          if (index > 0) headers.set(line.slice(0,index),line.slice(index+1).trim());
+        }
+        const {status,responseText:text} = xhr;
+        const response = () => ({
+          url:req.url, ok:status>=200 && status<300, status, headers, clone:response,
+          text:async () => text, json:async () => JSON.parse(text),
+        });
+        resolve(response());
+      };
+      xhr.send(req.body,req.credentials);
+    });
+  };
+  // Cast Web Receiver v2 uses message buses and sender IDs instead of CAF events.
+  const buses = new Map();
+  const mediaNamespace = "urn:x-cast:com.google.cast.media";
+  const manager = {
+    isSystemReady: () => started,
+    getSystemVolume: () => ({...caps.volume}),
+    start(options) {
+      context.start(options);
+      Promise.resolve().then(() => manager.onReady?.({type:"ready"}));
+    },
+    canDisplayType, getDeviceCapabilities: context.getDeviceCapabilities,
+    getGroupCapabilities: () => [], getSenders: () => [...senders.keys()],
+    getCastMessageBus(namespace) {
+      if (!buses.has(namespace)) {
+        const bus = {
+          send: (id, data) => context.sendCustomMessage(namespace, id, data),
+          broadcast: data => context.sendCustomMessage(namespace, null, data),
+        };
+        buses.set(namespace, bus);
+        // The core already owns the standard media namespace and player state.
+        if (namespace !== mediaNamespace) messages.set(namespace, event => bus.onMessage?.(event));
+      }
+      return buses.get(namespace);
+    },
+  };
+  globalThis.cast = {
+    receiver: {
+      CastReceiverManager: {...singleton(manager), DeviceCapabilities: capabilities},
+      CommandAndControlManager: singleton({}),
+      CastMessageBus: {MessageType:names},
+      MediaManager: class { broadcastStatus() {} },
+      media: {
+        MEDIA_NAMESPACE: mediaNamespace, Volume: Empty, PlayerState: names,
+        IdleReason: names, ErrorType: names, ErrorReason: names, StreamType: names,
+        Command: {PAUSE:1, SEEK:2}, MetadataType: {GENERIC:0, MUSIC_TRACK:3},
+      },
+      logger: {setLevelValue: noop}, LoggerLevel: names, system: {DisconnectReason:names, DeviceCapabilities:capabilities},
+    },
+    debug: {CastDebugLogger: singleton(logger)},
+    framework: {
+      CastReceiverContext: singleton(context),
+      ContentProtection: {WIDEVINE: "com.widevine.alpha", PLAYREADY: "com.microsoft.playready",
+                          CLEARKEY: "org.w3.clearkey"},
+      CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: Empty,
+      LoggerLevel: names, events: {EventType: names, category: names},
+      system: {EventType: names, DeviceCapabilities:capabilities},
+      ui: {PlayerData: Empty, PlayerDataBinder: class {addEventListener() {}},
+           State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
+           ControlsSlot: names, ControlsButton: names},
+      messages: {
+        MessageType: names, StreamType: names, MediaInformation: Empty,
+        MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command: {},
+        ErrorType: names, ErrorReason: names, ErrorData: class {constructor(type) {this.type = type;}},
+      },
+    },
+  };
+  globalThis.__loaded = async () => {
+    for (const [type, ready] of [["DOMContentLoaded", "interactive"], ["load", "complete"]]) {
+      document.readyState = ready;
+      for (const [name, fn] of lifecycle.slice()) {
+        if (type === name) await fn.call(window, {type, target: document});
+      }
+    }
+    if (typeof window.onload === "function") await window.onload();
+  };
+  globalThis.__started = () => started;
+  globalThis.__namespaces = () => {
+    if (!started) throw Error("receiver did not start");
+    return [...messages.keys()];
+  };
+  let result;
+  globalThis.__take = () => JSON.stringify({result, actions, delay: __delay()});
+  globalThis.__dispatch = async input => {
+    const event = JSON.parse(input);
+    actions = [];
+    result = undefined;
+    if (event.type === "timer") {
+      await __tick();
+    } else if (event.type === "xhr") {
+      __xhrEvent(input);
+    } else if (event.type === "LOAD") {
+      config = {...defaults};
+      const intercept = interceptors.get("LOAD");
+      result = intercept ? await intercept(event.data) : event.data;
+      if (result?.media) media = result.media;
+      result = configured(result);
+    } else if (event.type === "message") {
+      await messages.get(event.namespace)(event);
+    } else if (event.type === "SENDER_CONNECTED" || event.type === "SENDER_DISCONNECTED") {
+      const senderId = event.senderId;
+      if (event.type === "SENDER_CONNECTED") senders.set(senderId, {id: senderId});
+      else senders.delete(senderId);
+      const callback = event.type === "SENDER_CONNECTED" ? "onSenderConnected" : "onSenderDisconnected";
+      await manager[callback]?.(event);
+      for (const listener of listeners.get(event.type) || []) await listener(event);
+    } else if (event.type === "state") {
+      const previous = state.playerState;
+      state = event.data;
+      reportMedia(previous);
+      if (state.playerState === "IDLE") media = null;
+      if (previous !== state.playerState) await emit(state.playerState);
+      await emit("TIME_UPDATE");
+      await emit("MEDIA_STATUS");
+    }
+  };
+})();

@@ -24,6 +24,7 @@ members = [
     "crates/vibecast-apps-dazn",
     "crates/vibecast-core",
     "crates/vibecast-platform",
+    "crates/vibecast-runtime",
     "crates/vibecast-cli",
     "crates/vibecast-ffi",
     "crates/uniffi-bindgen",
@@ -39,6 +40,9 @@ license = "AGPL-3.0-only"
 repository = "https://github.com/emilsvennesson/vibecast"
 
 [workspace.dependencies]
+wiremock = "0.6"
+rquickjs = { version = "0.15", features = ["loader"] }
+scraper = { version = "0.25", default-features = false }
 # Async runtime
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
 tokio-util = { version = "0.7", features = ["codec"] }
@@ -81,7 +85,7 @@ serde_json = "1"
 base64 = "0.23"
 
 # HTTP client for app API calls, CRL, and license/manifest proxy fetches
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "cookies"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "cookies", "stream"] }
 uuid = { version = "1", features = ["v4", "v5"] }
 
 # Async stream/sink combinators (sink feature enables SinkExt + Framed::split)

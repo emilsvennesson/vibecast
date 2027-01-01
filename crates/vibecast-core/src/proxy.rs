@@ -9,14 +9,13 @@
 //! which by default forwards them via [`DefaultLicenseForwarder`]; apps like
 //! Prime Video override it for custom DRM handling.
 
+use crate::relay::Relay;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use vibecast_player_api::headers::{
-    filter_upstream_headers, filter_upstream_response_headers, HOP_BY_HOP_REQUEST_HEADERS,
-};
+use vibecast_player_api::headers::{filter_upstream_response_headers, HOP_BY_HOP_REQUEST_HEADERS};
 use vibecast_player_api::{
     append_segment_query, default_manifest_content_type, infer_manifest_kind,
     manifest_route_suffix, normalize_manifest_bytes, proxy_hls_children, DrmPayload,
@@ -54,18 +53,29 @@ pub(crate) struct ManifestRoute {
     /// App-required headers for the upstream fetch; they override the player's.
     pub request_headers: HeaderMap,
     /// Upstream URLs of the HLS child playlists this route has rewritten to
-    /// `?child={index}` (only when `segment_query` is set).
+    /// `?child={index}`.
     pub children: Mutex<Vec<String>>,
 }
 
 impl ManifestRoute {
+    pub(crate) fn headers_for(&self, url: &url::Url) -> HeaderMap {
+        if let ManifestSource::Upstream(src) = &self.source {
+            if url::Url::parse(src).is_ok_and(|src| src.origin() == url.origin()) {
+                return self.request_headers.clone();
+            }
+        }
+        let mut safe = HeaderMap::new();
+        if let Some(ua) = self.request_headers.get(http::header::USER_AGENT) {
+            safe.insert(http::header::USER_AGENT, ua.clone());
+        }
+        safe
+    }
+
     /// Apply `segment_query` to a normalized manifest body: HLS master
     /// playlists get their children routed back through `route_file`, media
     /// manifests get the query on every segment URL.
-    fn tokenize(&self, body: Vec<u8>, route_file: &str) -> Vec<u8> {
-        let Some(query) = &self.segment_query else {
-            return body;
-        };
+    fn tokenize(&self, body: Vec<u8>, route_file: &str, relay: Option<&Relay>) -> Vec<u8> {
+        let query = self.segment_query.as_deref().unwrap_or("");
         if self.kind == ManifestKind::Hls {
             if let Some(master) =
                 proxy_hls_children(&body, route_file, query, |uri| self.child(uri))
@@ -73,7 +83,13 @@ impl ManifestRoute {
                 return master;
             }
         }
-        append_segment_query(&body, self.kind, query)
+        let body = append_segment_query(&body, self.kind, query);
+        match relay {
+            Some(relay) => vibecast_player_api::manifest::route_media(&body, self.kind, |url| {
+                relay.register(url, self)
+            }),
+            None => body,
+        }
     }
 
     /// The index of child playlist `uri`, registering it on first sight.
@@ -91,10 +107,11 @@ impl ManifestRoute {
 
 /// Session-scoped proxy handler backing the bridge's license/manifest routes.
 pub(crate) struct SessionProxy {
+    pub relay: Relay,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
     license_routes: HashMap<RouteId, LicenseRoute>,
-    manifest_routes: HashMap<RouteId, ManifestRoute>,
+    pub manifest_routes: HashMap<RouteId, ManifestRoute>,
 }
 
 impl SessionProxy {
@@ -105,6 +122,7 @@ impl SessionProxy {
         license_routes: HashMap<RouteId, LicenseRoute>,
     ) -> Self {
         Self {
+            relay: Relay::default(),
             app,
             ctx,
             license_routes,
@@ -149,7 +167,6 @@ impl LicenseHandler for SessionProxy {
             session_id = %request.session_id,
             req_bytes,
             ?system,
-            upstream = %upstream_url,
             "license request forwarding"
         );
         let started = tokio::time::Instant::now();
@@ -187,6 +204,15 @@ impl LicenseHandler for SessionProxy {
 
 #[async_trait]
 impl ManifestHandler for SessionProxy {
+    async fn stream(
+        &self,
+        resource: &str,
+        method: http::Method,
+        headers: HeaderMap,
+    ) -> ProxyResult<Option<vibecast_player_api::proxy::MediaResponse>> {
+        self.relay.get(resource, method, headers).await
+    }
+
     async fn handle_manifest(
         &self,
         request: ManifestProxyRequest,
@@ -195,8 +221,18 @@ impl ManifestHandler for SessionProxy {
             return Ok(error_manifest(404, "unknown manifest route"));
         };
 
+        if route.kind == ManifestKind::Unknown {
+            return Ok(error_manifest(404, "not a manifest"));
+        }
         let is_head = request.method == http::Method::HEAD;
-        let route_file = format!("{}{}", request.route_id, manifest_route_suffix(route.kind));
+        let suffix = manifest_route_suffix(route.kind);
+        let route_file = if request.relay {
+            format!("{}.relay{}", request.route_id, suffix)
+        } else {
+            format!("{}{suffix}", request.route_id)
+        };
+        let process =
+            |body| route.tokenize(body, &route_file, request.relay.then_some(&self.relay));
 
         let child_url = match request.child {
             Some(index) => {
@@ -212,8 +248,7 @@ impl ManifestHandler for SessionProxy {
             None => None,
         };
 
-        // An app-generated manifest is served as-is (segment URLs are already
-        // absolute, so no normalization or upstream fetch is needed).
+        // Inline manifests go through the same normalization as remote ones.
         let upstream_url = match (&child_url, &route.source) {
             (Some(url), _) => url,
             (None, ManifestSource::Inline(body)) => {
@@ -226,7 +261,7 @@ impl ManifestHandler for SessionProxy {
                     body: if is_head {
                         Vec::new()
                     } else {
-                        route.tokenize(body.clone(), &route_file)
+                        process(normalize_manifest_bytes(body, "", Some(&content_type)).0)
                     },
                     content_type,
                     status: 200,
@@ -236,9 +271,18 @@ impl ManifestHandler for SessionProxy {
             (None, ManifestSource::Upstream(url)) => url,
         };
 
-        let mut headers = filter_upstream_headers(&request.headers);
-        for (name, value) in &route.request_headers {
-            headers.insert(name.clone(), value.clone());
+        let Ok(url) = url::Url::parse(upstream_url) else {
+            return Ok(error_manifest(502, "invalid manifest URL"));
+        };
+        let mut headers = route.headers_for(&url);
+        for name in [
+            http::header::ACCEPT,
+            http::header::USER_AGENT,
+            http::header::ACCEPT_LANGUAGE,
+        ] {
+            if let Some(value) = request.headers.get(&name) {
+                headers.entry(name).or_insert(value.clone());
+            }
         }
         let method = if is_head {
             reqwest::Method::HEAD
@@ -246,15 +290,15 @@ impl ManifestHandler for SessionProxy {
             reqwest::Method::GET
         };
 
-        let builder = self.ctx.http.request(method, upstream_url).headers(headers);
-        let response = match builder.send().await {
+        let mut response = match self.relay.fetch(method, url, headers).await {
             Ok(response) => response,
-            Err(error) => {
-                tracing::warn!(%error, route = %upstream_url, "manifest fetch failed");
+            Err(_) => {
+                tracing::warn!("manifest fetch failed");
                 return Ok(error_manifest(502, "manifest request failed"));
             }
         };
 
+        let final_url = response.url().to_string();
         let status = response.status().as_u16();
         let mut content_type = response
             .headers()
@@ -279,17 +323,20 @@ impl ManifestHandler for SessionProxy {
             });
         }
 
-        let mut body = match response.bytes().await {
-            Ok(bytes) => bytes.to_vec(),
-            Err(error) => {
-                tracing::warn!(%error, "manifest body read failed");
-                return Ok(error_manifest(502, "manifest request failed"));
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if body.len() + chunk.len() <= 16 * 1024 * 1024 => {
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                _ => return Ok(error_manifest(502, "invalid or oversized manifest")),
             }
-        };
+        }
         if status < 400 {
             let (normalized, resolved_content_type) =
-                normalize_manifest_bytes(&body, upstream_url, Some(&content_type));
-            body = route.tokenize(normalized, &route_file);
+                normalize_manifest_bytes(&body, &final_url, Some(&content_type));
+            body = process(normalized);
             content_type = resolved_content_type;
         }
 
@@ -359,7 +406,7 @@ impl LicenseForwarder for DefaultLicenseForwarder {
         match self.post(&request, &route).await {
             Ok(response) => response,
             Err(error) => {
-                tracing::warn!(%error, route = %route.upstream_url, "license forward failed");
+                tracing::warn!(timeout = error.is_timeout(), "license forward failed");
                 LicenseResponse {
                     body: b"app license resolution failed".to_vec(),
                     content_type: "application/octet-stream".to_string(),
@@ -431,7 +478,8 @@ pub(crate) fn collect_routes(
     let mut manifest_routes = HashMap::new();
     let mut license_routes = HashMap::new();
     for (index, stream) in media.streams.iter().enumerate() {
-        if let Some(kind) = manifest_kind_for(stream) {
+        {
+            let kind = manifest_kind_for(stream).unwrap_or(ManifestKind::Unknown);
             let source = match &stream.source {
                 StreamSource::Url(url) => ManifestSource::Upstream(url.clone()),
                 StreamSource::InlineManifest(body) => {
@@ -480,6 +528,9 @@ pub(crate) fn rewrite_streams(
 ) {
     for (index, stream) in media.streams.iter_mut().enumerate() {
         if let (Some(kind), Some(base)) = (manifest_kind_for(stream), manifest_base) {
+            // Some receivers declare the segment container rather than the
+            // playlist MIME. The player is opening a normalized manifest.
+            stream.content_type = default_manifest_content_type(kind).to_owned();
             stream.source = StreamSource::Url(format!(
                 "{base}/{route}{}?v={media_session_id}",
                 manifest_route_suffix(kind),
@@ -502,6 +553,7 @@ pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
             .streams
             .iter()
             .map(|stream| PlaybackStreamPayload {
+                relay_url: None,
                 // Proxied streams are rewritten to `Url` before this point; an
                 // inline manifest that reached here unrewritten (no proxy base)
                 // has no player-facing URL, so it is dropped to an empty string.
@@ -610,6 +662,23 @@ mod tests {
     }
 
     #[test]
+    fn proxied_dash_uses_manifest_mime_and_progressive_mp4_stays_direct() {
+        let direct = "https://cdn.example/movie.mp4";
+        let mut media = PlaybackMedia::new(
+            "sess",
+            vec![
+                PlaybackStream::url("https://cdn.example/live.mpd?version=1", "video/mp4"),
+                PlaybackStream::url(direct, "video/mp4"),
+            ],
+            StreamType::Live,
+        );
+        rewrite_streams(&mut media, Some("http://proxy/manifest/sess"), None, 1);
+        assert_eq!(media.streams[0].content_type, "application/dash+xml");
+        assert_eq!(media.streams[1].source.as_url(), Some(direct));
+        assert_eq!(media.streams[1].content_type, "video/mp4");
+    }
+
+    #[test]
     fn stream_request_headers_reach_route_and_player_payload() {
         let mut media = PlaybackMedia::new(
             "sess",
@@ -672,6 +741,7 @@ mod tests {
 
         let response = proxy
             .handle_manifest(ManifestProxyRequest {
+                relay: false,
                 session_id: "sess".into(),
                 route_id: RouteId::manifest(0),
                 method: http::Method::GET,
@@ -725,6 +795,7 @@ mod tests {
             HashMap::new(),
         );
         let request = |child| ManifestProxyRequest {
+            relay: false,
             session_id: "sess".into(),
             route_id: RouteId::manifest(0),
             method: http::Method::GET,
@@ -749,6 +820,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn redirected_hls_relays_relative_segments_without_forwarding_credentials() {
+        use futures_util::TryStreamExt;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let origin = MockServer::start().await;
+        let cdn = MockServer::start().await;
+        Mock::given(path("/master.m3u8"))
+            .and(header("x-fixture-token", "private"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/live/master.m3u8", cdn.uri())),
+            )
+            .mount(&origin)
+            .await;
+        Mock::given(path("/live/master.m3u8"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nchild.m3u8\n"),
+            )
+            .mount(&cdn)
+            .await;
+        Mock::given(path("/live/child.m3u8"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string("#EXTM3U\n#EXTINF:4.0,\npart.aac\n"),
+            )
+            .mount(&cdn)
+            .await;
+        Mock::given(path("/live/part.aac"))
+            .and(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1, 2, 3]))
+            .mount(&cdn)
+            .await;
+        let media = PlaybackMedia::new(
+            "sess",
+            vec![PlaybackStream::url(
+                format!("{}/master.m3u8", origin.uri()),
+                "application/vnd.apple.mpegurl",
+            )
+            .with_request_header("x-fixture-token", "private")],
+            StreamType::Live,
+        );
+        let (routes, licenses) = collect_routes(&media);
+        let proxy = SessionProxy::new(
+            Arc::new(UnreachableSession),
+            test_context(),
+            routes,
+            licenses,
+        );
+        let request = |child| {
+            let mut headers = HeaderMap::new();
+            headers.insert("cookie", HeaderValue::from_static("player=test"));
+            ManifestProxyRequest {
+                relay: true,
+                session_id: "sess".into(),
+                route_id: RouteId::manifest(0),
+                method: http::Method::GET,
+                headers,
+                child,
+            }
+        };
+        let master = proxy.handle_manifest(request(None)).await.unwrap();
+        assert!(String::from_utf8(master.body)
+            .unwrap()
+            .contains("m0.relay.m3u8?child=0"));
+        let child = proxy.handle_manifest(request(Some(0))).await.unwrap();
+        let body = String::from_utf8(child.body).unwrap();
+        let resource = body.lines().last().unwrap().strip_prefix("media/").unwrap();
+        let segment = proxy
+            .stream(resource, http::Method::GET, HeaderMap::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            &segment.into_body().try_next().await.unwrap().unwrap()[..],
+            &[1, 2, 3]
+        );
+        for req in cdn.received_requests().await.unwrap() {
+            assert!(!req.headers.contains_key("x-fixture-token"));
+            assert!(!req.headers.contains_key("cookie"));
+        }
+    }
+
+    #[tokio::test]
     async fn inline_manifest_segments_get_the_segment_query() {
         let media = PlaybackMedia::new(
             "sess",
@@ -768,6 +923,7 @@ mod tests {
         );
         let response = proxy
             .handle_manifest(ManifestProxyRequest {
+                relay: false,
                 session_id: "sess".into(),
                 route_id: RouteId::manifest(0),
                 method: http::Method::GET,
@@ -804,6 +960,7 @@ mod tests {
 
         let get = proxy
             .handle_manifest(ManifestProxyRequest {
+                relay: false,
                 session_id: "sess".into(),
                 route_id: RouteId::manifest(0),
                 method: http::Method::GET,
@@ -818,6 +975,7 @@ mod tests {
 
         let head = proxy
             .handle_manifest(ManifestProxyRequest {
+                relay: false,
                 session_id: "sess".into(),
                 route_id: RouteId::manifest(0),
                 method: http::Method::HEAD,

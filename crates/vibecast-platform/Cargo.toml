@@ -20,6 +20,7 @@ cast-security = { path = "../../cast/cast-security" }
 cast-discovery = { path = "../../cast/cast-discovery" }
 vibecast-bridge = { path = "../vibecast-bridge" }
 vibecast-core = { path = "../vibecast-core" }
+vibecast-runtime = { path = "../vibecast-runtime" }
 vibecast-player-api = { path = "../vibecast-player-api" }
 cast-receiver = { path = "../../cast/cast-receiver" }
 vibecast-sdk = { path = "../vibecast-sdk" }

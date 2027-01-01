@@ -319,6 +319,10 @@ fn router(state: BridgeState) -> Router {
         .route("/index.html", get(serve_page))
         .route("/player.js", get(serve_script))
         .route("/player", get(ws_handler))
+        .route(
+            "/manifest/{session_id}/media/{*resource}",
+            get(stream_handler),
+        )
         .route("/license/{session_id}", post(license_handler))
         .route(
             "/manifest/{session_id}/{route_path}",
@@ -585,7 +589,7 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
                     None => break,
                 }
             }
-            changed = settings_changed_rx.recv() => {
+            changed = settings_changed_rx.recv(), if !settings_watch_tasks.is_empty() => {
                 if changed.is_none() {
                     break;
                 }
@@ -744,6 +748,22 @@ async fn license_handler(
     }
 }
 
+async fn stream_handler(
+    method: Method,
+    Path((session, resource)): Path<(String, String)>,
+    State(state): State<BridgeState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(handler) = state.manifest_handler(&session) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match handler.stream(&resource, method, headers).await {
+        Ok(Some(res)) => res.map(Body::from_stream),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
 async fn manifest_handler(
     method: Method,
     Path((session_id, route_path)): Path<(String, String)>,
@@ -762,6 +782,7 @@ async fn manifest_handler(
 
     let is_head = method == Method::HEAD;
     let request = ManifestProxyRequest {
+        relay: route_path.contains(".relay."),
         session_id,
         route_id,
         method,
@@ -787,7 +808,10 @@ async fn manifest_handler(
                 }
                 builder = builder.header(name, value);
             }
-            builder = builder.header("cache-control", "no-store, max-age=0");
+            builder = builder
+                .header("cache-control", "no-store, max-age=0")
+                .header("content-security-policy", "sandbox; default-src 'none'")
+                .header("x-content-type-options", "nosniff");
             let body = if is_head { Vec::new() } else { response.body };
             builder
                 .body(Body::from(body))
@@ -826,6 +850,7 @@ mod tests {
     fn media() -> PlaybackMediaPayload {
         PlaybackMediaPayload {
             streams: vec![PlaybackStreamPayload {
+                relay_url: None,
                 url: "https://example.com/manifest.mpd".into(),
                 content_type: "application/dash+xml".into(),
                 drm: None,

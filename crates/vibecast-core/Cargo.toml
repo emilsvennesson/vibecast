@@ -23,11 +23,14 @@ tracing.workspace = true
 async-trait.workspace = true
 reqwest.workspace = true
 http.workspace = true
+url.workspace = true
+uuid.workspace = true
+regex.workspace = true
+futures-util.workspace = true
 
 [dev-dependencies]
 cast-proto = { path = "../../cast/cast-proto" }
 cast-transport = { path = "../../cast/cast-transport" }
 cast-security = { path = "../../cast/cast-security" }
 tokio-util.workspace = true
-futures-util.workspace = true
-wiremock = "0.6"
+wiremock.workspace = true
