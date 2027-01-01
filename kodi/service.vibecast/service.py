@@ -822,28 +822,40 @@ class VibecastService:
     def _handle_preload(self, payload: dict[str, Any]) -> None:
         if payload.get("sessionId") != self._active_session_id or not self._owns_playlist():
             return
+        token = payload.get("preloadId")
+        if type(token) is not int or token <= 0:
+            return
         media = payload.get("media")
-        if not media:
-            if self._queued_token == payload["preloadId"] and not self._advancing:
+        if media is None:
+            if self._queued_token == token and not self._advancing:
                 self._music_queue.remove(self._music_paths.pop())
                 self._queued_token = None
             return
-        if self._queued_token is not None or not media.get("gapless") or not (self._active_media or {}).get("gapless"):
+        if self._queued_token is not None or not isinstance(media, dict):
+            return
+        if not media.get("gapless") or not (self._active_media or {}).get("gapless"):
             return
         # PAPlayer only prepares a slave stream five seconds before EOF.
         # Shorter files can overlap and lose samples when opened at drain time.
         if (self._safe_player_duration() or 0) <= 5:
             return
-        stream = media["streams"][0]
-        path = self._rewrite_if_loopback(stream["url"])
+        streams = media.get("streams")
+        if not isinstance(streams, list) or not streams or not isinstance(streams[0], dict):
+            return
+        stream = streams[0]
+        url = _coerce_str(stream.get("url"))
+        mime = _coerce_str(stream.get("contentType"))
+        if not url or not mime:
+            return
+        path = self._rewrite_if_loopback(url)
         if path in self._music_paths:
             return
         listing = xbmcgui.ListItem(path=path, offscreen=True)
-        listing.setMimeType(stream["contentType"])
+        listing.setMimeType(mime)
         listing.setContentLookup(False)
         if media.get("title"):
             listing.getMusicInfoTag().setTitle(media["title"])
-        self._queued_token = payload["preloadId"]
+        self._queued_token = token
         self._music_paths.append(path)
         self._music_queue.add(path, listing)
 

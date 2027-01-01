@@ -110,6 +110,29 @@ class StreamProtocolTests(unittest.TestCase):
         playlist.clear.assert_not_called()
         self.assertIsNone(service._music_queue)
 
+    def test_invalid_preload_cannot_cancel_or_append_music(self):
+        service = VibecastService.__new__(VibecastService)
+        service._active_session_id = "queue"
+        service._active_media = {"gapless": True}
+        service._owns_playlist = Mock(return_value=True)
+        service._safe_player_duration = Mock(return_value=60)
+        service._music_queue = Mock()
+        service._music_paths = ["song", "next"]
+        service._queued_token = 1
+        service._advancing = False
+        for fields in ({}, {"preloadId": True}, {"preloadId": 1, "media": {}}):
+            service._handle_preload({"sessionId": "queue", **fields})
+        self.assertEqual(service._music_paths, ["song", "next"])
+        service._music_queue.remove.assert_not_called()
+        service._queued_token = None
+        for streams in ([], [None], [{}], [{"url": "next"}]):
+            service._handle_preload({
+                "sessionId": "queue", "preloadId": 2,
+                "media": {"gapless": True, "streams": streams},
+            })
+        service._music_queue.add.assert_not_called()
+        self.assertIsNone(service._queued_token)
+
     def test_only_matching_preload_cancels_the_queued_item(self):
         service = VibecastService.__new__(VibecastService)
         playlist = unittest.mock.MagicMock()
