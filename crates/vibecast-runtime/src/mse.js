@@ -37,12 +37,26 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     load(el,source.id,source.duration,source.refill);
     source.refill = null;
   }
+  const liveRange = Symbol();
+  function updateSeekable(source) {
+    const el = source.element;
+    const {duration,buffered} = el;
+    const live = source[liveRange];
+    if (duration !== Infinity) {
+      el.seekable = ranges(Number.isNaN(duration) ? [] : [0,duration]);
+    } else if (!buffered.length) {
+      el.seekable = ranges(live);
+    } else {
+      el.seekable = ranges(live
+        ? [Math.min(live[0],buffered.start(0)),Math.max(live[1],last(buffered))]
+        : [0,last(buffered)]);
+    }
+  }
   function setDuration(source, duration) {
     const el = source.element;
     const changed = !Object.is(el.duration,duration);
     el.duration = duration;
-    const end = duration === Infinity && el.buffered.length ? last(el.buffered) : duration;
-    el.seekable = ranges(Number.isFinite(end) ? [0,end] : []);
+    updateSeekable(source);
     if (changed) {
       if (source.sent && Number.isFinite(duration)) durationChanged(el,duration);
       queue(el,"durationchange");
@@ -232,6 +246,20 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     get [Symbol.toStringTag]() { return "MediaSource"; }
     sourceBuffers = new SourceBufferList();
     activeSourceBuffers = new SourceBufferList();
+    setLiveSeekableRange(start,end) {
+      start = +start;
+      end = +end;
+      if (!Number.isFinite(start) || !Number.isFinite(end)) throw TypeError();
+      if (this.readyState !== "open") throw invalidState();
+      if (start < 0 || start > end) throw TypeError();
+      this[liveRange] = [start,end];
+      updateSeekable(this);
+    }
+    clearLiveSeekableRange() {
+      if (this.readyState !== "open") throw invalidState();
+      this[liveRange] = undefined;
+      updateSeekable(this);
+    }
     get duration() {
       return this.readyState === "closed" ? NaN : this.element.duration;
     }
@@ -338,6 +366,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         buffer[snapshot] = ranges();
       }
       el.buffered = ranges();
+      updateSeekable(active);
       if (!reset(active.id)) throw invalidState();
       if (reopen) fire(active,"sourceopen");
     }

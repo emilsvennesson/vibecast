@@ -524,6 +524,12 @@ tracks have initialized, the element enters `HAVE_METADATA` and queues
 updates and releases that track's cached bytes. Track selection changes
 within a buffer remain unsupported.
 
+For an infinite duration, `setLiveSeekableRange()` extends the element's
+seekable interval to cover both the requested range and any buffered data.
+`clearLiveSeekableRange()` restores the range from zero to the buffered
+end, or an empty range if nothing is buffered. This affects the receiver
+page's `seekable` property. It does not declare the Cast stream live.
+
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
 timing, defaults and a media edit with an optional leading empty edit. A partial box stays pending
