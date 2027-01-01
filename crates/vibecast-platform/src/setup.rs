@@ -11,7 +11,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Html;
 use axum::routing::{get, post};
 use axum::Router;
-use axum_server::{tls_rustls::RustlsConfig, Handle};
+use axum_server::Handle;
 use cast_security::{CertResolver, CertificateStore, SecurityError};
 use tokio::time::Instant;
 
@@ -57,34 +57,21 @@ impl Setup {
         if !ip.is_private() && !ip.is_loopback() {
             return Err(io::Error::other("setup needs a private address"));
         }
-        let certificate = if ip.is_loopback() {
-            None
-        } else {
-            Some(
-                rcgen::generate_simple_self_signed(vec![ip.to_string()])
-                    .map_err(io::Error::other)?,
-            )
-        };
-        Self::listen(ip, destination, certificate, LIFETIME).await
+        Self::listen(ip, destination, ip.is_private(), LIFETIME).await
     }
 
     async fn listen(
         ip: Ipv4Addr,
         destination: PathBuf,
-        certificate: Option<rcgen::CertifiedKey<rcgen::KeyPair>>,
+        refresh: bool,
         lifetime: Duration,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind((ip, 0))?;
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
-        let scheme = if certificate.is_some() {
-            "https"
-        } else {
-            "http"
-        };
         let upload = Arc::new(Upload {
             destination,
-            origin: format!("{scheme}://{addr}"),
+            origin: format!("http://{addr}"),
             server: Handle::new(),
             gate: Mutex::new(Gate::open(lifetime)),
         });
@@ -93,18 +80,8 @@ impl Setup {
             .route("/install", post(install))
             .with_state(upload.clone())
             .into_make_service();
-        let handle = upload.server.clone();
-        let refresh = certificate.is_some();
-        let task = if let Some(pair) = certificate {
-            crate::install_default_crypto_provider();
-            let der = pair.cert.der().to_vec();
-            let tls = RustlsConfig::from_der(vec![der], pair.signing_key.serialize_der()).await?;
-            let server = axum_server::from_tcp_rustls(listener, tls)?.handle(handle);
-            tokio::spawn(server.serve(app))
-        } else {
-            let server = axum_server::from_tcp(listener)?.handle(handle);
-            tokio::spawn(server.serve(app))
-        };
+        let server = axum_server::from_tcp(listener)?.handle(upload.server.clone());
+        let task = tokio::spawn(server.serve(app));
         upload
             .server
             .listening()
@@ -125,7 +102,7 @@ impl Setup {
                     upload.close();
                     break;
                 }
-                // The TV keeps the same address and TLS certificate while visible.
+                // The TV keeps the same address while visible.
                 let mut gate = upload.gate.lock().unwrap();
                 if matches!(*gate, Gate::Open { .. }) {
                     *gate = Gate::open(lifetime);
@@ -432,19 +409,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn https_setup_serves_the_temporary_certificate_and_installs_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("certs.json");
-        let pair = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-        let der = pair.cert.der().to_vec();
-        let mut s = Setup::listen(Ipv4Addr::LOCALHOST, path, Some(pair), LIFETIME)
-            .await
-            .unwrap();
-        let client = Client::builder()
-            .no_proxy()
-            .add_root_certificate(reqwest::Certificate::from_der(&der).unwrap())
-            .build()
-            .unwrap();
+    async fn setup_serves_an_uncached_http_page() {
+        let (_tmp, s) = start().await;
+        assert!(s.url().starts_with("http://127.0.0.1:"));
+        let client = Client::builder().no_proxy().build().unwrap();
         let page = client.get(s.url()).send().await.unwrap();
         assert_eq!(page.headers()["cache-control"], "no-store");
         assert!(page
@@ -452,31 +420,16 @@ mod tests {
             .await
             .unwrap()
             .contains("Install device certificates"));
-        let response = client
-            .post(format!("{}/install", s.url()))
-            .header("origin", s.url())
-            .header("x-setup-code", s.code())
-            .body(manifest(false, false))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(s.wait().await.unwrap());
     }
 
     #[tokio::test]
     async fn tv_rotates_code_without_changing_the_link() {
         let tmp = tempfile::tempdir().unwrap();
-        let pair = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-        let client = Client::builder()
-            .no_proxy()
-            .add_root_certificate(reqwest::Certificate::from_der(pair.cert.der()).unwrap())
-            .build()
-            .unwrap();
+        let client = Client::builder().no_proxy().build().unwrap();
         let s = Setup::listen(
             Ipv4Addr::LOCALHOST,
             tmp.path().join("certs.json"),
-            Some(pair),
+            true,
             Duration::from_secs(1),
         )
         .await
@@ -505,7 +458,7 @@ mod tests {
         let mut s = Setup::listen(
             Ipv4Addr::LOCALHOST,
             path.clone(),
-            None,
+            false,
             Duration::from_millis(20),
         )
         .await

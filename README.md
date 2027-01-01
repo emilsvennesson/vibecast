@@ -75,20 +75,11 @@ docker run --rm --network host \
 
 1. Install the APK from [Releases](https://github.com/emilsvennesson/vibecast/releases/latest)
    on Android TV 8.0 or later (ARM64 or x86_64).
-2. Open vibecast and allow local network access if prompted. The TV
-   shows a QR code and a setup link.
-3. Scan the QR code or open the link on a computer on the same network.
-   Use a trusted network. Your browser may warn about the TV’s temporary HTTPS certificate.
-4. Enter the code on the TV if prompted, choose `certs.json` and select
-   **Install certificates**.
+2. Open vibecast. Scan the QR code or open the link on a device on the same
+   network.
+3. Enter the code shown on the TV if prompted, then upload `certs.json`.
 
-To replace the file later, select **Certificate setup** on the receiver screen.
-Press Back to cancel without changing the installed certificates.
-
-The receiver starts automatically and runs alongside Android TV's built-in
-Cast receiver. To play video on the TV itself, install the
-[Kodi add-on](kodi/service.vibecast/README.md) on the TV and keep its default
-connection settings.
+Use a trusted network. The upload uses unencrypted HTTP.
 
 ## Connect a player
 
@@ -153,12 +144,6 @@ Each peer certificate is only valid for a limited time. You can list several
 entries under `certs`, and vibecast uses whichever one is currently valid,
 switching automatically when it expires. When no entry is valid, senders will
 reject the device.
-
-Browser setup accepts one file up to 2 MB. On TV, the code refreshes while
-setup is open. Leaving that screen stops uploads. On desktop, setup closes
-after five minutes or when you press Ctrl+C. Both stop after a successful
-upload or five incorrect codes. A rejected file leaves your existing
-certificates in place. Keep `certs.json` private.
 
 ## Cast receiver API
 

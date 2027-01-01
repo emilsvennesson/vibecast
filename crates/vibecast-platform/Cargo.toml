@@ -46,4 +46,6 @@ uuid = { workspace = true }
 axum.workspace = true
 axum-server.workspace = true
 tempfile.workspace = true
+
+[dev-dependencies]
 rcgen.workspace = true
