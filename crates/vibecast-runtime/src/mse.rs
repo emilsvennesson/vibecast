@@ -1,4 +1,5 @@
-//! Separate fMP4 SourceBuffers, exposed to players as a growing HLS presentation.
+//! Separate fMP4 SourceBuffers, exposed to players as a growing HLS or DASH presentation.
+mod dash;
 use bytes::{Bytes, BytesMut};
 use hls_m3u8::{
     tags::{ExtXMap, ExtXMedia, VariantStream},
@@ -16,10 +17,11 @@ const MAX_SEGMENTS: usize = 4096;
 const HLS: &str = "application/vnd.apple.mpegurl";
 
 #[derive(Default)]
-pub(super) struct Presentation(Mutex<State>);
+pub(super) struct Presentation(Mutex<State>, bool);
 
 #[derive(Default)]
 struct State {
+    availability_start: Option<time::OffsetDateTime>,
     tracks: BTreeMap<String, Track>,
     used: usize,
     ended: bool,
@@ -42,6 +44,7 @@ struct Init {
     scale: u32,
     media_time: u64,
     codec: String,
+    dimensions: Option<(u16, u16)>,
 }
 
 struct Fragment {
@@ -64,6 +67,7 @@ impl Init {
         if scale == 0 {
             return None;
         }
+        let mut dimensions = None;
         let codec = match (kind, track.mdia.minf.stbl.stsd.codecs.as_slice()) {
             ("audio", [Codec::Mp4a(a)]) => {
                 let config = &a.esds.es_desc.dec_config;
@@ -75,6 +79,7 @@ impl Init {
                 "mp4a.40.2".into()
             }
             ("video", [Codec::Avc1(v)]) => {
+                dimensions = Some((v.visual.width, v.visual.height));
                 let c = &v.avcc;
                 format!(
                     "avc1.{:02x}{:02x}{:02x}",
@@ -101,6 +106,7 @@ impl Init {
             defaults,
             scale,
             codec,
+            dimensions,
         })
     }
 
@@ -272,6 +278,10 @@ impl Track {
 }
 
 impl Presentation {
+    pub fn new(dash: bool) -> Self {
+        Self(Default::default(), dash)
+    }
+
     /// Check all queued appends before copying data from the JS heap. Both
     /// tracks advance together and a failed reservation keeps the old window.
     pub fn make_room(&self, incoming: usize, position: f64) -> Option<Vec<f64>> {
@@ -365,7 +375,11 @@ impl Presentation {
 
 impl MediaResources for Presentation {
     fn entry(&self) -> &'static str {
-        "index.m3u8"
+        if self.1 {
+            "index.mpd"
+        } else {
+            "index.m3u8"
+        }
     }
     fn seekable_range(&self) -> Option<vibecast_sdk::LiveSeekableRange> {
         let state = self.0.lock().ok()?;
@@ -385,6 +399,10 @@ impl MediaResources for Presentation {
     }
 
     fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
+        if name == "index.mpd" && self.1 {
+            let mut state = self.0.lock().ok()?;
+            return Some((dash::manifest(&mut state)?, "application/dash+xml"));
+        }
         let state = self.0.lock().ok()?;
         if name == self.entry() {
             let mut playlist = MasterPlaylist::builder();
@@ -468,6 +486,7 @@ mod tests {
                 media_time: 1024,
                 bytes: Bytes::from_static(b"init"),
                 codec: "mp4a.40.2".into(),
+                dimensions: None,
             }),
             ..Default::default()
         }
@@ -532,6 +551,43 @@ mod tests {
             .unwrap()
             .0
             .ends_with(b"#EXT-X-ENDLIST\n"));
+    }
+
+    #[test]
+    fn dash_refresh_keeps_the_same_period_origin_through_end_of_stream() {
+        use quick_xml::{events::Event, Reader};
+
+        let source = Presentation::new(true);
+        assert_eq!(source.entry(), "index.mpd");
+        assert!(source.read(source.entry()).is_none());
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), track());
+        let snapshot = || {
+            let (body, mime) = source.read(source.entry()).unwrap();
+            assert_eq!(mime, "application/dash+xml");
+            let mut reader = Reader::from_reader(body.as_ref());
+            let Event::Start(mpd) = reader.read_event().unwrap() else {
+                panic!("missing MPD")
+            };
+            assert_eq!(mpd.name().as_ref(), "MPD");
+            let attr = |name: &str| {
+                let value = mpd.try_get_attribute(name).unwrap().unwrap().value;
+                value.into_owned()
+            };
+            (attr("type"), attr("availabilityStartTime"))
+        };
+        source.append("audio", &fragment(0)).unwrap();
+        let (kind, origin) = snapshot();
+        assert_eq!(kind, "dynamic");
+        assert!(!origin.contains('.'));
+        source.append("audio", &fragment(3072)).unwrap();
+        assert_eq!(snapshot(), (kind, origin.clone()));
+        assert!(source.end());
+        assert_eq!(snapshot(), ("static".into(), origin));
     }
 
     #[test]

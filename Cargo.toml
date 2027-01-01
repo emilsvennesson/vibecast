@@ -49,6 +49,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync"
 tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"
 hls_m3u8 = "0.8"
+quick-xml = "0.43"
+time = { version = "0.3", features = ["formatting"] }
 mp4-atom = { version = "0.18", features = ["bytes"] }
 
 # Protobuf (CastV2 wire) — protox is a pure-Rust compiler so no `protoc` binary is needed.

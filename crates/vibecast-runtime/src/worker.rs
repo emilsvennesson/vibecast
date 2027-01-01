@@ -321,7 +321,9 @@ async fn prepare(
         .unwrap_or([player.max_resolution.width, player.max_resolution.height]);
     let device: Value =
         serde_json::from_str(&profile.device_capabilities).map_err(|_| Error::Invalid)?;
+    let mse_dash = profile.mse_dash;
     let capabilities = serde_json::json!({
+        "mseDash":mse_dash,
         "application":{"id":id,"name":name,"sessionId":identity.session_id,
             "launchingSenderId":identity.sender_id,"launchedFrom":"CAST",
             "iconUrl":app["icon_url"].as_str().unwrap_or_default()},
@@ -338,6 +340,7 @@ async fn prepare(
             let host = Rc::new(Host {
                 page,
                 capabilities,
+                mse_dash,
                 cookies,
                 xhr: Default::default(),
                 presentation: Default::default(),
@@ -500,6 +503,7 @@ async fn prepare(
 struct Host {
     page: Url,
     capabilities: String,
+    mse_dash: bool,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
     presentation: std::cell::RefCell<Option<(String, Arc<super::mse::Presentation>)>>,
@@ -608,6 +612,7 @@ fn navigate(
         host = Rc::new(Host {
             page: page.location,
             capabilities: host.capabilities.clone(),
+            mse_dash: host.mse_dash,
             cookies: host.cookies.clone(),
             xhr: Default::default(),
             presentation: Default::default(),
@@ -764,9 +769,10 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
             "__openMedia",
             Function::new(ctx.clone(), move || {
                 let id = uuid::Uuid::new_v4().to_string();
-                owner
-                    .presentation
-                    .replace(Some((id.clone(), Arc::default())));
+                owner.presentation.replace(Some((
+                    id.clone(),
+                    Arc::new(super::mse::Presentation::new(owner.mse_dash)),
+                )));
                 id
             })?,
         )?;

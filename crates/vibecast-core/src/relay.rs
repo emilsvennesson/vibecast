@@ -325,6 +325,7 @@ pub(crate) fn inline(
     let mime = if mime.starts_with("audio/")
         || mime.starts_with("video/")
         || mime == "application/vnd.apple.mpegurl"
+        || mime == "application/dash+xml"
     {
         mime
     } else {

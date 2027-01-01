@@ -81,6 +81,8 @@ Enable this trial on a trusted network by adding the following to
 dynamic_receivers = true
 # Uncomment to run web receivers even for bundled Cast IDs.
 # prefer_web_receivers = true
+# Publish MediaSource fragments as DASH. The default is HLS.
+# mse_dash = true
 # Optional reporting overrides for all web receivers and players.
 # receiver_resolution = [3840, 2160]
 # receiver_video_codecs = ["h264", "hevc"]
