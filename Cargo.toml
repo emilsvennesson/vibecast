@@ -30,7 +30,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 # The locked cargo-platform dependency of the UniFFI tooling requires Rust 1.91.
 rust-version = "1.91"

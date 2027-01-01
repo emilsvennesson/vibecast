@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/emilsvennesson/vibecast/compare/v0.2.2...v0.2.3) (2027-01-01)
+
+
+### Features
+
+* **cast:** add embedded receiver APIs and browser certificate setup ([#156](https://github.com/emilsvennesson/vibecast/issues/156)) ([f2175ac](https://github.com/emilsvennesson/vibecast/commit/f2175accb68dc089dee31c06c8a1886d06f27cfd))
+
 ## [0.2.2](https://github.com/emilsvennesson/vibecast/compare/v0.2.1...v0.2.2) (2026-12-05)
 
 
