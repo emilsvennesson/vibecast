@@ -1673,7 +1673,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
-    if name == "mse":
+    if name in ("mse","mse-window"):
         import mse
         return mse.exercise(cast, origin, player)
     if name == "blob":
@@ -1908,9 +1908,10 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name == "mse":
+        if name in ("mse","mse-window"):
             import mse
-            mse.generate(stack, origin)
+            origin.page = "/mse"
+            mse.generate(stack, origin, name == "mse-window")
         elif name == "live" and (chrome or kodi):
             origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"

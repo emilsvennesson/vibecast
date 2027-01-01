@@ -1,7 +1,8 @@
 // One attached media element per receiver. Native storage outlives the URL.
-globalThis.__installMediaSource = (canDisplayType, load) => {
+globalThis.__installMediaSource = (canDisplayType, position, load) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
-  for (const key of ["__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
+  const makeRoom = __makeMediaRoom;
+  for (const key of ["__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
   const fire = (target,type) => target.dispatchEvent({type,target});
   const ranges = range => ({
     length:range ? 1 : 0,
@@ -15,7 +16,16 @@ globalThis.__installMediaSource = (canDisplayType, load) => {
     source.sent = true;
     load(source.element,source.id);
   }
+  function updateRanges(source) {
+    const tracks = source.sourceBuffers;
+    if (tracks.every(b => b.buffered.length)) {
+      const a = Math.max(...tracks.map(b => b.buffered.start(0)));
+      const b = Math.min(...tracks.map(b => b.buffered.end(0)));
+      source.element.buffered = ranges(b>a ? [a,b] : null);
+    }
+  }
   class SourceBuffer extends EventTarget {
+    #pending = 0;
     #generation = 0;
     updating = false;
     buffered = ranges(null);
@@ -32,6 +42,7 @@ globalThis.__installMediaSource = (canDisplayType, load) => {
       if (this.source.readyState !== "open") throw Error("InvalidStateError");
       append(this.source.id,this.kind,null);
       this.#generation++;
+      this.#pending = 0;
       if (this.updating) {
         this.updating = false;
         fire(this,"abort");
@@ -44,25 +55,36 @@ globalThis.__installMediaSource = (canDisplayType, load) => {
           this.appendWindowStart !== 0 || this.appendWindowEnd !== Infinity)
         throw Error("NotSupportedError");
       if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw TypeError();
-      if (data.byteLength > 16*1024*1024) throw Error("QuotaExceededError");
+      const source = this.source;
+      const incoming = source.sourceBuffers.reduce((size,b) => size + b.#pending,data.byteLength);
+      const starts = data.byteLength <= 16*1024*1024 && makeRoom(source.id,incoming,position(source.element));
+      if (!starts) {
+        const error = Error("Insufficient space for media");
+        error.name = "QuotaExceededError";
+        throw error;
+      }
+      if (starts.length) {
+        for (const b of source.sourceBuffers) {
+          if (b.buffered.length)
+            b.buffered = ranges([starts[b.kind === "audio" ? 0 : 1], b.buffered.end(0)]);
+        }
+        updateRanges(source);
+      }
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) :
         new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
       const encoded = bytes.toBase64(), generation = this.#generation;
+      this.#pending = bytes.byteLength;
       this.updating = true;
       Promise.resolve().then(() => {
         if (generation !== this.#generation) return;
         fire(this,"updatestart");
         if (generation !== this.#generation) return;
         const range = append(this.source.id,this.kind,encoded);
+        this.#pending = 0;
         this.updating = false;
         if (range?.length) {
           this.buffered = ranges(range);
-          const tracks = this.source.sourceBuffers;
-          if (tracks.every(b => b.buffered.length)) {
-            const a = Math.max(...tracks.map(b => b.buffered.start(0)));
-            const b = Math.min(...tracks.map(b => b.buffered.end(0)));
-            this.source.element.buffered = ranges(b>a ? [a,b] : null);
-          }
+          updateRanges(this.source);
           start(this.source);
         }
         fire(this,range ? "update" : "error");

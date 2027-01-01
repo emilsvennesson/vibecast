@@ -1,15 +1,18 @@
 //! Separate fMP4 SourceBuffers, exposed to players as a growing HLS presentation.
 use bytes::{Bytes, BytesMut};
-use m3u8_rs::{
-    AlternativeMedia, AlternativeMediaType, Map, MasterPlaylist, MediaPlaylist, MediaPlaylistType,
-    MediaSegment, VariantStream,
+use hls_m3u8::{
+    tags::{ExtXMap, ExtXMedia, VariantStream},
+    types::{MediaType, StreamData},
+    MasterPlaylist, MediaPlaylist, MediaSegment,
 };
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::time::Duration;
 use vibecast_sdk::MediaResources;
 
 const LIMIT: usize = 64 * 1024 * 1024;
+const MAX_SEGMENTS: usize = 4096;
 const HLS: &str = "application/vnd.apple.mpegurl";
 
 #[derive(Default)]
@@ -29,6 +32,8 @@ struct Track {
     init: Option<Init>,
     fragment: Option<Fragment>,
     segments: Vec<(Fragment, Bytes)>,
+    sequence: u64,
+    target: u64,
 }
 
 struct Init {
@@ -195,8 +200,12 @@ impl Track {
                 }
                 b"mdat" => {
                     let f = self.fragment.take()?;
-                    if size != f.size || self.segments.len() >= 4096 {
+                    if size != f.size || self.segments.len() >= MAX_SEGMENTS {
                         return None;
+                    }
+                    if self.target == 0 {
+                        self.target =
+                            (f.end - f.start).div_ceil(u64::from(self.init.as_ref()?.scale));
                     }
                     self.segments
                         .push((f, self.pending.split_to(self.scanned).freeze()));
@@ -221,38 +230,98 @@ impl Track {
         ])
     }
 
+    // Retain a full target duration behind playback and at least three
+    // target durations in the playlist, including during a paused seek.
+    fn removable(&self, position: f64) -> usize {
+        let Some([_, end]) = self.range() else {
+            return 0;
+        };
+        let target = self.target as f64;
+        let before = (position - target).min(end - 3.0 * target);
+        let scale = f64::from(self.init.as_ref().unwrap().scale);
+        self.segments
+            .partition_point(|(f, _)| f.end as f64 / scale <= before)
+    }
+
     fn playlist(&self, kind: &str, ended: bool) -> Option<Bytes> {
         let scale = f64::from(self.init.as_ref()?.scale);
         let duration = |f: &Fragment| (f.end - f.start) as f64 / scale;
-        let target = duration(&self.segments.first()?.0).ceil();
-        let playlist = MediaPlaylist {
-            version: Some(7),
-            target_duration: target as u64,
-            playlist_type: Some(MediaPlaylistType::Event),
-            end_list: ended,
-            segments: self
-                .segments
-                .iter()
-                .enumerate()
-                .map(|(i, (f, _))| MediaSegment {
-                    uri: format!("{kind}-{i}.m4s"),
-                    duration: duration(f) as f32,
-                    map: (i == 0).then(|| Map {
-                        uri: format!("{kind}.mp4"),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        };
-        let mut out = Vec::new();
-        playlist.write_to(&mut out).ok()?;
-        Some(out.into())
+        self.segments.first()?;
+        let mut segments = Vec::with_capacity(self.segments.len());
+        for (i, (f, _)) in self.segments.iter().enumerate() {
+            let mut segment = MediaSegment::builder();
+            if i == 0 {
+                segment.map(ExtXMap::new(format!("{kind}.mp4")));
+            }
+            segments.push(
+                segment
+                    .uri(format!("{kind}-{}.m4s", self.sequence + i as u64))
+                    .duration(Duration::try_from_secs_f64(duration(f)).ok()?)
+                    .build()
+                    .ok()?,
+            );
+        }
+        let playlist = MediaPlaylist::builder()
+            .target_duration(Duration::from_secs(self.target))
+            .media_sequence(usize::try_from(self.sequence).ok()?)
+            .has_end_list(ended)
+            .segments(segments)
+            .build()
+            .ok()?;
+        Some(playlist.to_string().into())
     }
 }
 
 impl Presentation {
+    /// Check all queued appends before copying data from the JS heap. Both
+    /// tracks advance together and a failed reservation keeps the old window.
+    pub fn make_room(&self, incoming: usize, position: f64) -> Option<Vec<f64>> {
+        let mut state = self.0.lock().ok()?;
+        if state.ended || incoming > LIMIT || !position.is_finite() {
+            return None;
+        }
+        if incoming <= LIMIT - state.used
+            && state
+                .tracks
+                .values()
+                .all(|t| t.segments.len() < MAX_SEGMENTS)
+        {
+            return Some(Vec::new());
+        }
+        let mut reclaimed = 0;
+        for track in state.tracks.values() {
+            let count = track.removable(position);
+            if track.segments.len() - count >= MAX_SEGMENTS {
+                return None;
+            }
+            reclaimed += track.segments[..count]
+                .iter()
+                .map(|(_, b)| b.len())
+                .sum::<usize>();
+        }
+        if incoming > LIMIT - state.used + reclaimed {
+            return None;
+        }
+        for track in state.tracks.values_mut() {
+            let count = track.removable(position);
+            track.segments.drain(..count);
+            track.sequence += count as u64;
+        }
+        state.used -= reclaimed;
+        Some(
+            ["audio", "video"]
+                .iter()
+                .map(|kind| {
+                    state
+                        .tracks
+                        .get(*kind)
+                        .and_then(Track::range)
+                        .map_or(0.0, |r| r[0])
+                })
+                .collect(),
+        )
+    }
+
     pub fn append(&self, kind: &str, data: &[u8]) -> Option<Vec<f64>> {
         let mut state = self.0.lock().ok()?;
         if state.ended || !matches!(kind, "audio" | "video") || data.len() > LIMIT - state.used {
@@ -299,21 +368,18 @@ impl MediaResources for Presentation {
     fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
         let state = self.0.lock().ok()?;
         if name == self.entry() {
-            let mut playlist = MasterPlaylist {
-                version: Some(7),
-                ..Default::default()
-            };
+            let mut playlist = MasterPlaylist::builder();
             let av = state.tracks.len() == 2;
             if av {
-                playlist.alternatives.push(AlternativeMedia {
-                    media_type: AlternativeMediaType::Audio,
-                    uri: Some("audio.m3u8".into()),
-                    group_id: "audio".into(),
-                    name: "Main".into(),
-                    default: true,
-                    autoselect: true,
-                    ..Default::default()
-                });
+                playlist.media(vec![ExtXMedia::builder()
+                    .media_type(MediaType::Audio)
+                    .uri("audio.m3u8")
+                    .group_id("audio")
+                    .name("Main")
+                    .is_default(true)
+                    .is_autoselect(true)
+                    .build()
+                    .ok()?]);
             }
             let mut codecs = Vec::new();
             let mut rate = 0.0;
@@ -324,16 +390,19 @@ impl MediaResources for Presentation {
                 rate += 8.0 * bytes.len() as f64 * f64::from(init.scale) / (f.end - f.start) as f64;
             }
             let main = state.tracks.keys().next_back()?;
-            playlist.variants.push(VariantStream {
-                bandwidth: rate.ceil() as u64,
-                uri: format!("{main}.m3u8"),
-                codecs: Some(codecs.join(",")),
+            playlist.variant_streams(vec![VariantStream::ExtXStreamInf {
+                uri: format!("{main}.m3u8").into(),
                 audio: av.then(|| "audio".into()),
-                ..Default::default()
-            });
-            let mut out = Vec::new();
-            playlist.write_to(&mut out).ok()?;
-            return Some((out.into(), HLS));
+                subtitles: None,
+                frame_rate: None,
+                closed_captions: None,
+                stream_data: StreamData::builder()
+                    .bandwidth(rate.ceil() as u64)
+                    .codecs(codecs)
+                    .build()
+                    .ok()?,
+            }]);
+            return Some((playlist.build().ok()?.to_string().into(), HLS));
         }
         let (stem, ext) = name.split_once('.')?;
         let (kind, idx) = stem.split_once('-').unwrap_or((stem, ""));
@@ -347,7 +416,14 @@ impl MediaResources for Presentation {
             "m3u8" if stem == kind => Some((track.playlist(kind, state.ended)?, HLS)),
             "mp4" if stem == kind => Some((track.init.as_ref()?.bytes.clone(), mime)),
             "m4s" => Some((
-                track.segments.get(idx.parse::<usize>().ok()?)?.1.clone(),
+                track
+                    .segments
+                    .get(
+                        usize::try_from(idx.parse::<u64>().ok()?.checked_sub(track.sequence)?)
+                            .ok()?,
+                    )?
+                    .1
+                    .clone(),
                 mime,
             )),
             _ => None,
@@ -437,6 +513,59 @@ mod tests {
             .unwrap()
             .0
             .ends_with(b"#EXT-X-ENDLIST\n"));
+    }
+
+    #[test]
+    fn pressure_preserves_playback_and_segment_identity_across_refreshes() {
+        let source = Presentation::default();
+        let mut audio = track();
+        let init = audio.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1536; // Two seconds per fragment.
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), audio);
+        let len = fragment(0).len();
+        for n in 0..8 {
+            source.append("audio", &fragment(n * 3072)).unwrap();
+        }
+        let playlist = || {
+            std::str::from_utf8(&source.read("audio.m3u8").unwrap().0)
+                .unwrap()
+                .parse::<MediaPlaylist>()
+                .unwrap()
+        };
+        let initial = playlist();
+        assert_eq!(initial.media_sequence, 0);
+        assert!(initial.playlist_type.is_none());
+        let retained = source.read("audio-4.m4s").unwrap().0;
+        // A paused or insufficiently advanced playhead cannot free enough.
+        let incoming = LIMIT - 5 * len;
+        assert!(source.make_room(incoming, 0.0).is_none());
+        assert!(source.make_room(incoming, 6.0).is_none());
+        assert_eq!(playlist(), initial);
+        assert_eq!(source.make_room(incoming, 8.0).unwrap(), [6.0, 0.0]);
+        assert_eq!(source.0.lock().unwrap().used, 5 * len);
+        let advanced = playlist();
+        assert_eq!(advanced.media_sequence, 3);
+        assert_eq!(advanced.target_duration, initial.target_duration);
+        assert_eq!(advanced.segments[0].map, initial.segments[0].map);
+        assert_eq!(advanced.segments[0].uri(), "audio-3.m4s");
+        assert!(source.read("audio-2.m4s").is_none());
+        assert_eq!(source.read("audio-4.m4s").unwrap().0, retained);
+        source.append("audio", &fragment(8 * 3072)).unwrap();
+        // Keep three target durations available even at the live edge.
+        assert_eq!(
+            source.make_room(LIMIT - 3 * len, 18.0).unwrap(),
+            [12.0, 0.0]
+        );
+        let final_list = playlist();
+        assert_eq!(final_list.media_sequence, 6);
+        assert_eq!(final_list.segments.num_elements(), 3);
+        assert_eq!(final_list.segments[2].uri(), "audio-8.m4s");
     }
 
     #[test]

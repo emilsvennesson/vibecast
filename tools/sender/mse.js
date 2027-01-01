@@ -49,8 +49,8 @@ context.addCustomMessageListener(namespace,async event=>{
     }
     step = "play";
     if (event.data.last) source.endOfStream();
-    else await video.play();
-    reply({type:"ready",end:video.buffered.end(0),state:source.readyState});
+    else if (video.paused) await video.play();
+    reply({type:"ready",start:video.buffered.start(0),end:video.buffered.end(0),state:source.readyState});
   } catch(e) {reply({type:"failure",step,reason:e.message});}
 });
 context.start();

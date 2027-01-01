@@ -465,7 +465,8 @@
   }
   let activeElement, elementMedia, statusContentId, nextLoad = 1;
   const proto = HTMLMediaElement.prototype;
-  const playSource = __installMediaSource(canDisplayType,(el,id) => {
+  const playSource = __installMediaSource(canDisplayType,
+    el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id) => {
     activeElement = el;
     statusContentId = null;
     publicId = "media-element-" + nextLoad++;

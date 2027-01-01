@@ -507,8 +507,9 @@ accepts separate clear AVC and AAC-LC fMP4 tracks on one attached element.
 The [fragment parser](../crates/vibecast-runtime/src/mse.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
 timing, defaults and single-entry edit lists. A partial box stays pending
-across appends. Complete fragments become load-local HLS EVENT resources
-without transcoding. The player reads the same opaque bridge URLs used by
+across appends. Complete fragments become load-local HLS resources
+without transcoding. [hls_m3u8](https://docs.rs/hls_m3u8/0.8.0/hls_m3u8/) writes
+the master and sliding media playlists. The player reads the same opaque bridge URLs used by
 other generated media. `endOfStream()` finishes both playlists.
 
 `test mse` generates 12 seconds of video and a test tone, splits the first box
@@ -517,12 +518,25 @@ delay. It withholds the second half until a player reports PLAYING. The
 decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
 limits are 16 MiB per append, 64 MiB retained per presentation and 4,096
-fragments per track. A single presentation must fit those limits.
+fragments per track. When an append needs more space, the runtime evicts
+complete fragments behind playback. It keeps one target duration behind
+the reported position and at least three target durations in each playlist.
+Sequence numbers advance without reusing segment URLs. An append that
+cannot fit raises `QuotaExceededError` without discarding the old window.
+These limits cover media payloads. Allocator capacity, in-flight responses
+and JavaScript copies can require additional memory.
+
+`test mse-window` crosses the byte limit with a 24-second, 24 Mb/s fixture.
+Chrome reports the absolute playback time. Desktop Kodi can rebase its clock
+to the start of the retained window. Its Cast position can therefore move
+backward and repeated eviction can stall on a window-relative clock.
+The harness checks the reported duration against the remaining window and
+verifies elapsed playback and natural completion in either case.
 
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on eviction, remove, timestamp offsets, append windows, seek recovery,
+  work on explicit range removal, timestamp offsets, append windows, seek recovery,
   gaps, representation changes, WebM and error recovery. Only continuous
   segments with one track per buffer are supported. Measure latency,
   sustained sync and memory on Android TV.

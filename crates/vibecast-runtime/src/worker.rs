@@ -772,6 +772,18 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         )?;
         let owner = host.clone();
         ctx.globals().set(
+            "__makeMediaRoom",
+            Function::new(
+                ctx.clone(),
+                move |id: String, incoming: usize, position: f64| {
+                    let active = owner.presentation.borrow();
+                    let (_, source) = active.as_ref().filter(|(key, _)| key == &id)?;
+                    source.make_room(incoming, position)
+                },
+            )?,
+        )?;
+        let owner = host.clone();
+        ctx.globals().set(
             "__appendMedia",
             Function::new(
                 ctx.clone(),
