@@ -232,11 +232,10 @@ impl Track {
 
     // Retain a full target duration behind playback and at least three
     // target durations in the playlist, including during a paused seek.
-    fn removable(&self, position: f64) -> usize {
+    fn removable(&self, position: f64, target: f64) -> usize {
         let Some([_, end]) = self.range() else {
             return 0;
         };
-        let target = self.target as f64;
         let before = (position - target).min(end - 3.0 * target);
         let scale = f64::from(self.init.as_ref().unwrap().scale);
         self.segments
@@ -288,9 +287,12 @@ impl Presentation {
         {
             return Some(Vec::new());
         }
+        // AAC frame rounding can make its target one second longer than
+        // video's. Use the same playback margin for both renditions.
+        let target = state.tracks.values().map(|t| t.target).max()? as f64;
         let mut reclaimed = 0;
         for track in state.tracks.values() {
-            let count = track.removable(position);
+            let count = track.removable(position, target);
             if track.segments.len() - count >= MAX_SEGMENTS {
                 return None;
             }
@@ -303,7 +305,7 @@ impl Presentation {
             return None;
         }
         for track in state.tracks.values_mut() {
-            let count = track.removable(position);
+            let count = track.removable(position, target);
             track.segments.drain(..count);
             track.sequence += count as u64;
         }
@@ -530,6 +532,28 @@ mod tests {
             .unwrap()
             .0
             .ends_with(b"#EXT-X-ENDLIST\n"));
+    }
+
+    #[test]
+    fn eviction_keeps_nearly_aligned_renditions_together() {
+        let source = Presentation::default();
+        for (kind, scale) in [("audio", 1535), ("video", 1536)] {
+            let mut t = track();
+            let init = t.init.as_mut().unwrap();
+            init.media_time = 0;
+            init.scale = scale;
+            source.0.lock().unwrap().tracks.insert(kind.into(), t);
+            for n in 0..10 {
+                source.append(kind, &fragment(n * 3072)).unwrap();
+            }
+        }
+        let starts = source
+            .make_room(LIMIT - 14 * fragment(0).len(), 10.5)
+            .unwrap();
+        assert_eq!(starts[1], 6.0);
+        assert!((starts[0] - starts[1]).abs() < 0.01);
+        let range = source.seekable_range().unwrap();
+        assert_eq!((range.start, range.end), (starts[0], 20.0));
     }
 
     #[test]
