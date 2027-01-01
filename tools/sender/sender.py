@@ -131,6 +131,7 @@ def main():
         help="select the supplied relay URL for Kodi comparisons",
     )
     players = test.add_mutually_exclusive_group()
+    players.add_argument("--kodi-gap",dest="kodi_gap",help="Kodi add-ons folder for Docker audio test")
     players.add_argument("--kodi", help="Path to Kodi.app for a macOS portable player")
     players.add_argument("--chrome", help="Path to Chrome for a real browser player")
     remote = sub.add_parser(
@@ -186,8 +187,12 @@ def main():
     if args.action == "test":
         if args.host or args.device or args.port or bool(args.scenario) == args.all:
             parser.error("test uses loopback only. Specify one scenario or --all")
-        if args.scenario == "gap" and (not args.chrome or args.cors or args.android):
-            parser.error("gap requires local --chrome without --cors")
+        if args.kodi_gap:
+            if args.scenario != "gap":
+                parser.error("--kodi-gap requires gap")
+            args.kodi = args.kodi_gap
+        if args.scenario == "gap" and (not (args.chrome or args.kodi_gap) or args.cors or args.android):
+            parser.error("gap requires --chrome or --kodi-gap without --cors")
         if args.cors and not (args.chrome or args.kodi):
             parser.error("--cors requires --chrome or --kodi")
         if args.force_relay and not args.kodi:

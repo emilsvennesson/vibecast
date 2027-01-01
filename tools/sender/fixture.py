@@ -1318,7 +1318,11 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
     bridge = port(receiver, "player")
     if android:
         bridge = forward(stack, bridge, mirror=bool(chrome or kodi))
-    if kodi:
+    if kodi and origin and origin.gaps is not None:
+        import gap
+
+        gap.kodi(stack, origin, bridge, kodi)
+    elif kodi:
         if force_relay:
             bridge = relay_bridge(stack, bridge)
         kodi_player(stack, kodi, bridge)

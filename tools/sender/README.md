@@ -343,3 +343,20 @@ HTTP lines show seconds since QUEUE_LOAD. Status lines give elapsed seconds,
 the player state, current and preloaded item IDs, then media position. Status
 is sampled every half second. Compare the next item's GET time with the first
 reported preload ID. Neither measures the gap at the audio output.
+
+### Measure Kodi audio transitions
+
+From `tools/sender`, build the test image once and pass the directory containing
+the installed Kodi dependencies `script.module.websocket` and
+`script.module.inputstreamhelper`. The harness copies those two modules and
+the checkout's add-on to a temporary directory. Docker Desktop must be able
+to access the fixture's loopback ports via `host.docker.internal`.
+
+```sh
+docker build -t vibecast-kodi-gap -f Kodi.Dockerfile .
+uv run --locked sender.py test gap --kodi-gap "$HOME/Library/Application Support/Kodi/addons"
+```
+
+Kodi runs in Xvfb with a private PulseAudio null sink. The meter reads only
+that sink's 48 kHz stereo output and discards the recording on exit.
+The same three clips and channel boundaries are used as in the Chrome probe.

@@ -1,7 +1,11 @@
-"""Measure post-decode audio gaps on a private browser fixture."""
+"""Measure decoded audio in a private Chrome or Kodi fixture."""
 
 import io
 import math
+import shutil
+import tempfile
+import time
+import uuid
 import struct
 import subprocess
 import wave
@@ -18,7 +22,9 @@ def tone(right):
     cycle = bytearray()
     for i in range(128):
         value = round(4096 * math.sin(math.tau * (i + 0.5) / 128))
-        cycle.extend(struct.pack("<hh", 0, value) if right else struct.pack("<hh", value, 0))
+        cycle.extend(
+            struct.pack("<hh", 0, value) if right else struct.pack("<hh", value, 0)
+        )
     with wave.open(output, "wb") as track:
         track.setparams((2, 2, 48000, 0, "NONE", ""))
         track.writeframes(cycle * 750)
@@ -32,7 +38,9 @@ def pages(bridge):
     with urlopen(root, timeout=5) as response:
         html = response.read()
     with urlopen(root + "/player.js", timeout=5) as response:
-        script = response.read().replace(b"window.location.host", f'"127.0.0.1:{bridge}"'.encode())
+        script = response.read().replace(
+            b"window.location.host", f'"127.0.0.1:{bridge}"'.encode()
+        )
     bootstrap = b"""<script type="module">
       const context = new AudioContext({sampleRate:48000});
       await context.audioWorklet.addModule('/meter.js');
@@ -43,15 +51,29 @@ def pages(bridge):
       await context.resume();
       await import('/player.js');
     </script>"""
+    return {
+        "/meter": (
+            "text/html",
+            html.replace(b'<script defer src="/player.js"></script>', bootstrap),
+        ),
+        "/player.js": ("text/javascript", script),
+        "/meter.js": (
+            "text/javascript",
+            Path(__file__).with_name("meter.js").read_bytes(),
+        ),
+        **clips(),
+    }
+
+
+def clips():
     left = tone(False)
     flac = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "flac", "pipe:1"],
-        input=left, capture_output=True, check=True,
+        input=left,
+        capture_output=True,
+        check=True,
     ).stdout
     return {
-        "/meter": ("text/html", html.replace(b'<script defer src="/player.js"></script>', bootstrap)),
-        "/player.js": ("text/javascript", script),
-        "/meter.js": ("text/javascript", Path(__file__).with_name("meter.js").read_bytes()),
         "/left.wav": ("audio/wav", left),
         "/right.wav": ("audio/wav", tone(True)),
         "/left.flac": ("audio/flac", flac),
@@ -61,11 +83,32 @@ def pages(bridge):
 def exercise(cast, origin, request):
     launch(cast, IDS["default"])
     items = [
-        {"media": {"contentId": origin.root + path, "contentType": origin.meter[path][0]}}
+        {
+            "media": {
+                "contentId": origin.root + path,
+                "contentType": origin.meter[path][0],
+            }
+        }
         for path in ("/left.wav", "/right.wav", "/left.flac")
     ]
     request(cast, "QUEUE_LOAD", items=items)
-    wait_for("decoded left, right and left channels", lambda: len(origin.gaps) == 2, 25)
+    if hasattr(origin, "recording"):
+        wait_for(
+            "Kodi playback",
+            lambda: cast.media_controller.status.player_state == "PLAYING",
+            20,
+        )
+        wait_for(
+            "end of audio queue",
+            lambda: cast.media_controller.status.player_state == "IDLE",
+            35,
+        )
+        time.sleep(2)
+        origin.gaps = measure(origin.recording.read_bytes())
+    else:
+        wait_for(
+            "decoded left, right and left channels", lambda: len(origin.gaps) == 2, 25
+        )
     for i, label in enumerate(("PCM to PCM", "PCM to FLAC")):
         frames, samples = origin.gaps[i]
         assert 95000 <= samples <= 97000, (label, samples)
@@ -73,4 +116,68 @@ def exercise(cast, origin, request):
             f"{label} gap {frames} frames ({frames / 48:.2f} ms at 48 kHz), "
             f"{samples}/96000 signal frames in preceding clip"
         )
-    wait_for("natural end of audio queue", lambda: cast.media_controller.status.player_state == "IDLE", 10)
+    wait_for(
+        "natural end of audio queue",
+        lambda: cast.media_controller.status.player_state == "IDLE",
+        10,
+    )
+
+
+def measure(raw):
+    # Reject silence and low-level dither. Identify tracks by their active side.
+    regions = []
+    for frame, (left, right) in enumerate(struct.iter_unpack("<hh", raw)):
+        if max(abs(left), abs(right)) < 32:
+            continue
+        side = int(abs(right) > abs(left))
+        if not regions or regions[-1][0] != side:
+            regions.append([side, frame, frame, 0])
+        regions[-1][2] = frame
+        regions[-1][3] += 1
+    assert [r[0] for r in regions] == [0, 1, 0], regions[:6]
+    assert 95000 <= regions[-1][3] <= 97000, regions[-1]
+    return [(b[1] - a[2] - 1, a[3]) for a, b in zip(regions, regions[1:])]
+
+
+def kodi(stack, origin, bridge, installed):
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    addons = root / "addons"
+    tools = Path(__file__).parent
+    for name in ("script.module.websocket", "script.module.inputstreamhelper"):
+        shutil.copytree(Path(installed) / name, addons / name)
+    shutil.copytree(
+        tools.parents[1] / "kodi/service.vibecast",
+        addons / "service.vibecast",
+        ignore=shutil.ignore_patterns("__pycache__", "tests"),
+    )
+    shutil.copy(tools / "kodi-gap.sh", root)
+    output = root / "output"
+    output.mkdir()
+    origin.recording = output / "audio.raw"
+    origin.meter = clips()
+    name = "vibecast-gap-" + uuid.uuid4().hex
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--init",
+            "--rm",
+            "-d",
+            "--name",
+            name,
+            "-v",
+            f"{root}:/fixture:ro",
+            "-v",
+            f"{output}:/output",
+            "vibecast-kodi-gap",
+            "sh",
+            "/fixture/kodi-gap.sh",
+            str(bridge),
+            str(origin.server_port),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    stack.callback(
+        subprocess.run, ["docker", "rm", "-f", name], stdout=subprocess.DEVNULL
+    )
