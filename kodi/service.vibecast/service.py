@@ -388,6 +388,7 @@ class VibecastService:
         self._command_queue: queue.Queue[dict[str, Any]] = queue.Queue()
 
         self._state_hint = PLAYER_STATE_IDLE
+        self._av_started = False
         self._is_paused = False
         self._pending_seek = 0.0
         self._autoplay_enabled = True
@@ -1309,7 +1310,7 @@ class VibecastService:
         if session_id is None:
             return
 
-        if self._player.isPlaying():
+        if self._av_started and self._player.isPlaying():
             state = PLAYER_STATE_PAUSED if is_paused else PLAYER_STATE_PLAYING
         self._report_state(session_id, state, force=force)
 
@@ -1356,7 +1357,8 @@ class VibecastService:
         self._send_payload(payload)
 
     def _player_metrics(self, player_state: str) -> tuple[float, float | None]:
-        if player_state == PLAYER_STATE_IDLE:
+        # Kodi may still expose the previous file while its replacement opens.
+        if player_state == PLAYER_STATE_IDLE or not self._av_started:
             return self._last_known_time, self._last_known_duration
 
         if not self._player.isPlaying():

@@ -84,6 +84,27 @@ def register_frame_for(config):
 
 
 class StreamProtocolTests(unittest.TestCase):
+    def test_replacement_does_not_report_previous_audio_before_av_start(self):
+        player = VibecastService.__new__(VibecastService)
+        player._state_lock = threading.RLock()
+        player._active_session_id = "queue"
+        player._active_media = {"loadId": 2}
+        player._av_started = False
+        player._is_paused = False
+        player._state_hint = "BUFFERING"
+        player._last_known_time = 0
+        player._last_known_duration = 60
+        player._player = Mock()
+        player._player.isPlaying.return_value = True
+        player._player.getTime.return_value = 7
+        player._player.getTotalTime.return_value = 10
+        player._send_payload = Mock()
+        player._report_current_state(force=True)
+        report = player._send_payload.call_args.args[0]
+        self.assertEqual(report["playerState"], "BUFFERING")
+        self.assertEqual(report["currentTime"], 0)
+        self.assertEqual(report["duration"], 60)
+
     def test_late_stop_does_not_clear_new_load_in_same_session(self):
         service = VibecastService.__new__(VibecastService)
         service._state_lock = threading.RLock()
