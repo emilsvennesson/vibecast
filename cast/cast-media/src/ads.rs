@@ -288,6 +288,31 @@ impl MediaSession {
     }
 }
 
+/// Client-stitched clips run on a separate clock while the content is paused.
+pub struct ClientBreak {
+    pub break_id: String,
+    pub break_clip_id: String,
+    pub current_break_time: f64,
+    pub current_break_clip_time: f64,
+    pub when_skippable: Option<f64>,
+}
+
+impl ClientBreak {
+    pub(super) fn status(&self) -> Value {
+        let mut status = json!({"breakId":self.break_id,"breakClipId":self.break_clip_id,
+            "currentBreakTime":self.current_break_time,"currentBreakClipTime":self.current_break_clip_time});
+        if let Some(t) = self.when_skippable {
+            status["whenSkippable"] = json!(t);
+        }
+        status
+    }
+
+    pub(super) fn skippable(&self) -> bool {
+        self.when_skippable
+            .is_some_and(|t| t >= 0. && self.current_break_clip_time >= t)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -306,15 +306,18 @@
   function sendStateReport(sessionId, playerState, idleReason = null, force = false, loadId = app.activeLoad?.media.loadId) {
     if (!canSend()) return;
 
-    const currentTime = audioQueue?.current ? audioPosition() :
+    // Until Shaka has replaced the source, the element describes the previous load.
+    const loading = playerState === "BUFFERING" && !app.activeLoad?.ready;
+    const currentTime = loading ? (app.activeLoad?.media.startTime ?? 0) :
+      audioQueue?.current ? audioPosition() :
       (Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0);
-    const duration = audioQueue?.current?.buffer.duration ??
+    const duration = loading ? (app.activeLoad?.media.duration ?? null) : audioQueue?.current?.buffer.duration ??
       (Number.isFinite(videoEl.duration) ? videoEl.duration : null);
     const roundedTime = Math.round(currentTime * 10) / 10;
     const roundedDuration = duration === null ? "none" : String(Math.round(duration * 10) / 10);
     const ranges = videoEl.buffered;
     let bufferedUntil = audioQueue?.current?.buffer.duration;
-    for (let i = 0; i < ranges.length; i++) {
+    for (let i = 0; !loading && i < ranges.length; i++) {
       if (ranges.start(i) <= currentTime && currentTime <= ranges.end(i)) {
         bufferedUntil = ranges.end(i);
         break;
@@ -1372,6 +1375,7 @@
       sendStateReport(command.sessionId, started ? "PLAYING" : "PAUSED", null, true);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (app.activeLoad !== command) return;
       pushLog("err", "Load failed: " + message);
       sendError("PLAYBACK_LOAD_FAILED", message);
     }

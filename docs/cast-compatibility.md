@@ -347,10 +347,19 @@ and changing the final destination. It uses two senders and has passed on
 Chrome and Kodi. The host resolves selected IDs against the current schedule.
 Editing individual clip definitions through the seek callback is still pending.
 
+For manual client stitching, vibecast keeps the programme and its proxy
+routes while the selected player loads separate HTTP(S) ad files. Clip
+reports use a fresh load ID, preserving the sender's media session. The
+content clock stays at the insertion point until the programme is reloaded
+at its resume position. The `test stitched` sender fixture covers pre-roll,
+a seek across a mid-roll, post-roll and two senders. With a real player it
+also tries a missing clip followed by a two-second clip that ends naturally.
+This approach reloads the main stream and does not guarantee seamless splices.
+
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
-- Resolve and play client-side clips and VAST/VMAP requests. Implement
-  creative information, tracking, interception and failure handling.
+- Resolve VAST/VMAP requests. Implement creative information, tracking,
+  clip interception and detailed error events.
 - Apply receiver replay preferences to client-stitched breaks.
 
 - **Proof** — Run pre-, mid- and post-roll with a failed clip, a seek over

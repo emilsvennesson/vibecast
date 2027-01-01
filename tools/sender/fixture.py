@@ -182,6 +182,13 @@ class Origin(BaseHTTPRequestHandler):
                 body = bytes([raw[0] ^ 255]) + raw[1:]
             else:
                 body = (self.server.dash / filename).read_bytes()
+        elif self.path == "/ad-error.wav":
+            self.server.failed_ad.set()
+            self.send_error(404)
+            return
+        elif self.path == "/short-ad.wav":
+            self.server.short_ad.set()
+            mime, body = "audio/wav", silence(2)
         elif self.path in ("/audio.wav", "/second.wav", "/third.wav"):
             self.server.reads.set()
             mime = "audio/wav"
@@ -260,7 +267,7 @@ def respond(ws, root):
         action = cmd["type"]
         if action == "load":
             url = cmd["media"]["streams"][0]["url"]
-            if url != root + "/audio.wav":
+            if url not in (root + "/audio.wav", root + "/second.wav"):
                 raise ValueError("unexpected audio route")
             with urlopen(url, timeout=5) as response:
                 if response.read()[:4] != b"RIFF":
@@ -432,6 +439,75 @@ def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
         return channel.replies[expect]
     finally:
         cast.unregister_handler(channel)
+
+
+def exercise_stitched(cast, origin, player, cast_port):
+    extra = [
+        {"id": "missing", "contentId": origin.root + "/ad-error.wav", "contentType": "audio/wav"},
+        {"id": "short", "contentId": origin.root + "/short-ad.wav", "contentType": "audio/wav"},
+    ] if player else []
+    launch(cast, IDS["default"])
+    mc = cast.media_controller
+    media_request(
+        cast, "LOAD", autoplay=True,
+        media={
+            "contentId": "main",
+            "contentUrl": origin.root + origin.media,
+            "contentType": origin.mime,
+            "metadata": {"title": "Programme"},
+            "breaks": [
+                {"id": "pre", "position": 0, "breakClipIds": [c["id"] for c in extra] + ["first"]},
+                {"id": "mid", "position": 8, "breakClipIds": ["second"]},
+                {"id": "post", "position": -1, "breakClipIds": ["last"]},
+            ],
+            "breakClips": [
+                {"id": name, "contentId": origin.root + "/second.wav",
+                 "contentType": "audio/wav", "title": name,
+                 "whenSkippable": 2 if player and name == "second" else 0}
+                for name in ("first", "second", "last")
+            ] + extra,
+        },
+    )
+    def status(sender):
+        return media_request(sender, "GET_STATUS")["status"][0]
+
+    def playing(sender, clip):
+        current = status(sender)
+        ad = current.get("breakStatus", {})
+        return (current["playerState"] == "PLAYING" and ad.get("breakClipId") == clip
+                and (not player or ad.get("currentBreakClipTime", 0) > 0.3))
+
+    wait_for("pre-roll", lambda: playing(cast, "first"), 20)
+    initial = status(cast)
+    if player:
+        assert origin.failed_ad.is_set() and origin.short_ad.is_set()
+        assert initial["breakStatus"]["currentBreakTime"] >= 2
+    assert initial["currentTime"] == 0 and initial["media"]["contentId"] == "main"
+    with connect("127.0.0.1", cast_port) as peer:
+        peer.media_controller.block_until_active(timeout=5)
+        assert playing(peer, "first")
+        media_request(peer, "SKIP_AD")
+        wait_for("main content", lambda: playing(cast, None) if not player else
+                 mc.status.current_time > 0.5 and "breakStatus" not in status(cast))
+        media_request(cast, "SEEK", currentTime=15)
+        wait_for("mid-roll", lambda: playing(peer, "second"))
+        mid = status(peer)
+        assert mid["currentTime"] == 8 and mid["mediaSessionId"] == initial["mediaSessionId"]
+        if player:
+            assert not mid["supportedMediaCommands"] & 512
+            media_request(peer, "SKIP_AD", "INVALID_REQUEST")
+            wait_for("mid-roll skippable", lambda: status(cast)["supportedMediaCommands"] & 512)
+        media_request(cast, "SKIP_AD")
+        wait_for("main restored", lambda: 15 <= mc.status.current_time < 19 and
+                 "breakStatus" not in status(peer))
+        if player:
+            wait_for("main advancing", lambda: 15.5 < mc.status.current_time < 19)
+        media_request(peer, "SEEK", currentTime=58 if player else 60)
+        wait_for("post-roll", lambda: playing(cast, "last"))
+        assert status(peer)["mediaSessionId"] == initial["mediaSessionId"]
+        media_request(cast, "SKIP_AD")
+        wait_for("end after post-roll", lambda: mc.status.player_state == "IDLE")
+    print("PASS stitched pre-, mid- and post-roll with two senders", player or "simulated")
 
 
 def exercise_ads(cast, origin, player, cast_port):
@@ -1217,6 +1293,8 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
+    if name == "stitched":
+        return exercise_stitched(cast, origin, player, cast_port)
     if name == "ads":
         return exercise_ads(cast, origin, player, cast_port)
     if name == "controls":
@@ -1411,7 +1489,7 @@ def run(
         origin.reference = Path(reference).resolve() if name == "reference" else None
         origin.live_receiver = live_receiver
         origin.page = (
-            "/direct" if name in ("default", "queue", "controls", "gap", "gapless") else "/index.html"
+            "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
         )
         if name in ("load","cloud","ads"):
             origin.page = "/" + name
@@ -1420,6 +1498,8 @@ def run(
         origin.seconds = 7 if name == "gapless" else 2
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
+        origin.failed_ad = threading.Event()
+        origin.short_ad = threading.Event()
         origin.waiting_page = threading.Event()
         origin.manifest_hook = threading.Event()
         origin.segment_hook = threading.Event()

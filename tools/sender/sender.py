@@ -99,7 +99,7 @@ def main():
     test = sub.add_parser("test")
     test.add_argument(
         "scenario",
-        choices=[*IDS, "custom", "reference", "queue", "controls", "load", "cloud", "ads", "gap", "gapless"],
+        choices=[*IDS, "custom", "reference", "queue", "controls", "stitched", "load", "cloud", "ads", "gap", "gapless"],
         nargs="?",
     )
     test.add_argument(
@@ -209,7 +209,7 @@ def main():
             parser.error(
                 "--live-receiver requires default, queue or controls with --chrome or --kodi on desktop"
             )
-        scenarios = [*IDS, "queue", "controls"]
+        scenarios = [*IDS, "queue", "controls", "stitched"]
         if args.dynamic:
             scenarios.extend(["custom", "load", "cloud", "ads"])
         for name in scenarios if args.all else [args.scenario]:

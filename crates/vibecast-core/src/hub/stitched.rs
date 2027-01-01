@@ -1,0 +1,290 @@
+// The Cast session and main proxy survive physical player loads for ad clips.
+use super::{DeviceHub, Session};
+use cast_media::ClientBreak;
+use cast_messages::{IdleReason, PlayerState, StreamType};
+use std::collections::VecDeque;
+use vibecast_player_api::{PlaybackMediaPayload, PlayerCommand, PlayerReport};
+use vibecast_sdk::{PlaybackMedia, PlaybackStream};
+
+struct Clip {
+    status: ClientBreak,
+    media: PlaybackMedia,
+}
+
+pub(super) struct Stitched {
+    main: PlaybackMediaPayload,
+    clips: VecDeque<Clip>,
+    post: bool,
+    elapsed: f64,
+}
+
+impl Session {
+    pub(super) fn prepare_stitched(&mut self, payload: &mut PlaybackMediaPayload) {
+        let Some(info) = &self.coordinator.current_media else {
+            return;
+        };
+        if info.ads.breaks.is_empty() || info.ads.breaks.iter().any(|b| b["isEmbedded"] == true) {
+            return;
+        }
+        payload.gapless = false;
+        payload.preload_id = None;
+        self.stitched = Some(Stitched {
+            main: payload.clone(),
+            clips: VecDeque::new(),
+            post: false,
+            elapsed: 0.,
+        });
+    }
+
+    pub(super) fn start_break(
+        &mut self,
+        position: f64,
+        post: bool,
+        autoplay: bool,
+        selection: Option<&[String]>,
+    ) -> bool {
+        let Some(stitched) = &mut self.stitched else {
+            return false;
+        };
+        let c = &mut self.coordinator;
+        let Some(info) = &mut c.current_media else {
+            return false;
+        };
+        let ads = &mut info.ads;
+        let mut choices = Vec::new();
+        for (i, br) in ads.breaks.iter().enumerate() {
+            let Some(t) = br["position"].as_f64() else {
+                continue;
+            };
+            if let Some(ids) = selection {
+                if let Some(order) = ids.iter().position(|id| br["id"] == *id) {
+                    choices.push((i, order as f64));
+                }
+            } else if br["isWatched"] != true
+                && (if post {
+                    t == -1.
+                } else {
+                    t >= 0.
+                        && t >= c.current_time.min(position)
+                        && t <= c.current_time.max(position)
+                })
+            {
+                choices.push((i, (position - t).abs()));
+            }
+        }
+        choices.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (i, _) in choices {
+            let br = &mut ads.breaks[i];
+            let Some(id) = br["id"].as_str() else {
+                continue;
+            };
+            let Some(items) = br["breakClipIds"].as_array() else {
+                continue;
+            };
+            let before = stitched.clips.len();
+            for key in items {
+                let Some(key) = key.as_str() else { continue };
+                let Some(clip) = ads.break_clips.iter().find(|clip| clip["id"] == key) else {
+                    continue;
+                };
+                let Some(url) = clip["contentUrl"]
+                    .as_str()
+                    .or_else(|| clip["contentId"].as_str())
+                else {
+                    continue;
+                };
+                let Some(mime) = clip["contentType"].as_str() else {
+                    continue;
+                };
+                if !url::Url::parse(url)
+                    .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+                {
+                    continue;
+                }
+                let mut media = PlaybackMedia::new(
+                    &self.channel.id,
+                    vec![PlaybackStream::url(url, mime)],
+                    StreamType::Buffered,
+                );
+                media.title = clip["title"].as_str().map(str::to_owned);
+                media.duration = clip["duration"].as_f64();
+                media.autoplay = autoplay;
+                stitched.clips.push_back(Clip {
+                    media,
+                    status: ClientBreak {
+                        break_id: id.to_owned(),
+                        break_clip_id: key.to_owned(),
+                        current_break_time: 0.,
+                        current_break_clip_time: 0.,
+                        when_skippable: clip["whenSkippable"].as_f64().filter(|t| *t >= 0.),
+                    },
+                });
+            }
+            if stitched.clips.len() > before && selection.is_none() {
+                break;
+            }
+        }
+        if stitched.clips.is_empty() {
+            return false;
+        }
+        stitched.post = post;
+        stitched.main.start_time = position;
+        stitched.main.autoplay = autoplay;
+        stitched.elapsed = 0.;
+        self.discard_preload();
+        true
+    }
+}
+
+impl DeviceHub {
+    pub(super) async fn next_clip(&mut self, id: &str, request: i64) {
+        let route = format!("{id}-ad");
+        self.proxy.unregister_manifest(&route);
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let Some(stitched) = &mut session.stitched else {
+            return;
+        };
+        let c = &mut session.coordinator;
+        let previous = c.client_break.take();
+        if previous.is_some()
+            && matches!(c.player_state, PlayerState::Playing | PlayerState::Paused)
+        {
+            stitched.main.autoplay = c.player_state == PlayerState::Playing;
+        }
+        c.generation += 1;
+        let generation = c.generation;
+        let clip = stitched.clips.pop_front();
+        let mut payload = if let Some(mut clip) = clip {
+            if let Some(prev) = previous.filter(|p| p.break_id == clip.status.break_id) {
+                stitched.elapsed = prev.current_break_time;
+            } else {
+                stitched.elapsed = 0.;
+            }
+            clip.media.autoplay = stitched.main.autoplay;
+            clip.status.current_break_time = stitched.elapsed;
+            c.current_time = if stitched.post {
+                stitched.main.start_time
+            } else {
+                c.current_media
+                    .as_ref()
+                    .and_then(|m| {
+                        m.ads
+                            .breaks
+                            .iter()
+                            .find(|br| br["id"] == clip.status.break_id)
+                    })
+                    .and_then(|br| br["position"].as_f64())
+                    .unwrap_or(stitched.main.start_time)
+            };
+            c.client_break = Some(clip.status);
+            self.attach_proxies(id, &route, generation, clip.media).1
+        } else if stitched.post {
+            let end = stitched.main.start_time;
+            self.player
+                .send(PlayerCommand::Stop {
+                    session_id: id.into(),
+                })
+                .await;
+            if request != 0 {
+                let status = c.status_response(request);
+                self.broadcast(id, cast_receiver::namespace::MEDIA, &status)
+                    .await;
+            }
+            self.apply_state(
+                id,
+                PlayerState::Idle,
+                end,
+                None,
+                Some(IdleReason::Finished),
+                true,
+            )
+            .await;
+            return;
+        } else {
+            c.current_time = stitched.main.start_time;
+            let mut main = stitched.main.clone();
+            main.playback_rate = c.playback_rate;
+            if c.track_control {
+                main.active_track_ids = Some(c.active_track_ids.clone());
+            }
+            main
+        };
+        payload.load_id = Some(generation);
+        self.transition(id, request, |c| {
+            c.player_state = PlayerState::Buffering;
+            c.buffered_until = None;
+            c.idle_reason = None;
+        })
+        .await;
+        self.player
+            .send(PlayerCommand::Load {
+                session_id: id.into(),
+                media: payload,
+            })
+            .await;
+        self.notify_app(id).await;
+    }
+
+    pub(super) async fn clip_report(&mut self, id: &str, report: PlayerReport) {
+        let PlayerReport::State {
+            player_state,
+            current_time,
+            duration,
+            idle_reason,
+            ..
+        } = report
+        else {
+            if matches!(report, PlayerReport::Error { .. }) {
+                self.next_clip(id, 0).await;
+            }
+            return;
+        };
+        if matches!(
+            idle_reason,
+            Some(IdleReason::Cancelled | IdleReason::Interrupted)
+        ) {
+            self.stop_playback(id, 0).await;
+            return;
+        }
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let Some(stitched) = session.stitched.as_ref() else {
+            return;
+        };
+        let c = &mut session.coordinator;
+        let Some(ad) = &mut c.client_break else {
+            return;
+        };
+        // Some players report their last periodic sample at EOF.
+        let elapsed = if idle_reason == Some(IdleReason::Finished) {
+            duration.unwrap_or(current_time).max(current_time)
+        } else {
+            current_time
+        };
+        ad.current_break_clip_time = elapsed;
+        ad.current_break_time = stitched.elapsed + elapsed;
+        if player_state == PlayerState::Idle {
+            self.next_clip(id, 0).await;
+            return;
+        }
+        if player_state == PlayerState::Playing {
+            if let Some(media) = &mut c.current_media {
+                if let Some(br) = media
+                    .ads
+                    .breaks
+                    .iter_mut()
+                    .find(|br| br["id"] == ad.break_id && br["isWatched"] != true)
+                {
+                    br["isWatched"] = true.into();
+                    c.sync_queue_metadata();
+                }
+            }
+        }
+        self.transition(id, 0, |c| c.player_state = player_state)
+            .await;
+        self.notify_app(id).await;
+    }
+}

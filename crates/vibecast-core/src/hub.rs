@@ -1,4 +1,5 @@
 //! Adapt vibecast providers, player reports and proxy registration to Cast sessions.
+mod stitched;
 use async_trait::async_trait;
 use cast_media::{Command, MediaSession as Coordinator, PreloadKey};
 use cast_messages::{
@@ -386,6 +387,7 @@ struct Session {
     preload_id: u64,
     preload: Option<Preload>,
     active_route: Option<Box<PlayerPreload>>,
+    stitched: Option<stitched::Stitched>,
     app_key: String,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
@@ -404,6 +406,9 @@ impl Session {
     }
 
     fn update_preload(&mut self) {
+        if self.coordinator.client_break.is_some() {
+            return;
+        }
         let target = self.coordinator.preload_target();
         if self.preload.as_ref().map(|p| p.key) == target {
             return;
@@ -741,6 +746,7 @@ impl Handler for DeviceHub {
             preload_id: 0,
             preload: None,
             active_route: None,
+            stitched: None,
             app_key: app_key.to_string(),
             app,
             ctx,
@@ -893,8 +899,15 @@ impl DeviceHub {
             }
             Command::Play(r) => self.play(id, r).await,
             Command::Pause(r) => self.pause(id, r).await,
+            Command::SkipAd(r) => self.next_clip(id, r).await,
             Command::Seek(r, time, resume) => {
-                self.seek(id, r, time, resume).await;
+                let autoplay =
+                    resume.unwrap_or(session.coordinator.player_state != PlayerState::Paused);
+                if session.start_break(time, false, autoplay, breaks) {
+                    self.next_clip(id, r).await;
+                } else {
+                    self.seek(id, r, time, resume).await;
+                }
             }
             Command::Rate(r) | Command::Tracks(r) => {
                 let coordinator = &session.coordinator;
@@ -1288,7 +1301,12 @@ impl DeviceHub {
                 let raw = session
                     .coordinator
                     .seek_with_breaks(position, breaks.as_deref());
-                self.seek(&session_id, 0, raw, None).await;
+                let autoplay = session.coordinator.player_state != PlayerState::Paused;
+                if session.start_break(raw, false, autoplay, breaks.as_deref()) {
+                    self.next_clip(&session_id, 0).await;
+                } else {
+                    self.seek(&session_id, 0, raw, None).await;
+                }
             }
             AppPlaybackCommand::Stop => self.stop_playback(&session_id, 0).await,
         }
@@ -1381,6 +1399,13 @@ impl DeviceHub {
         };
         self.broadcast(session_id, ns::MEDIA, &loading).await;
         self.broadcast(session_id, ns::MEDIA, &buffering).await;
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.prepare_stitched(&mut payload);
+            if session.start_break(payload.start_time, false, payload.autoplay, None) {
+                self.next_clip(session_id, 0).await;
+                return;
+            }
+        }
 
         self.player
             .send(PlayerCommand::Load {
@@ -1571,6 +1596,10 @@ impl DeviceHub {
         {
             return;
         }
+        if session.coordinator.client_break.is_some() {
+            self.clip_report(&session_id, report).await;
+            return;
+        }
         match report {
             PlayerReport::State {
                 player_state,
@@ -1582,6 +1611,14 @@ impl DeviceHub {
                 playback_rate_range,
                 ..
             } => {
+                let finished =
+                    player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Finished);
+                if (player_state == PlayerState::Playing || finished)
+                    && session.start_break(current_time, finished, true, None)
+                {
+                    self.next_clip(&session_id, 0).await;
+                    return;
+                }
                 let coordinator = &mut session.coordinator;
                 coordinator.buffered_until =
                     buffered_until.filter(|t| t.is_finite() && *t >= current_time);
@@ -1845,7 +1882,9 @@ impl DeviceHub {
     fn unregister_proxies(&mut self, session_id: &str) {
         if let Some(session) = self.sessions.get_mut(session_id) {
             session.active_route = None;
+            session.stitched = None;
         }
+        self.proxy.unregister_manifest(&format!("{session_id}-ad"));
         self.proxy.unregister_manifest(session_id);
         self.proxy.unregister_license(session_id);
     }

@@ -43,7 +43,7 @@ pub async fn handle(media: &mut MediaSession, channel: &Channel, event: Event) {
                     (id, media.player_state, media.current_time, None)
                 }
                 Command::Stop(id) => (id, PlayerState::Idle, 0.0, Some(IdleReason::Cancelled)),
-                Command::Volume(_) => return,
+                Command::Volume(_) | Command::SkipAd(_) => return,
             };
             let status = media.report(state, time, None, reason, id);
             let _ = channel.broadcast(MEDIA, &status).await;

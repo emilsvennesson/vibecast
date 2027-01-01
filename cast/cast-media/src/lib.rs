@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use cast_receiver::{messages::*, namespace::MEDIA, Channel, Sender};
 mod ads;
-pub use ads::stream_time;
+pub use ads::{stream_time, ClientBreak};
 mod controls;
 mod queue;
 use queue::{Action, Edit, Queue};
@@ -77,6 +77,7 @@ pub struct MediaSession {
     pub buffered_until: Option<f64>,
     skipped_until: Option<f64>,
     breaks: ads::BreakPlayback,
+    pub client_break: Option<ClientBreak>,
     queue_observer: Option<QueueObserver>,
     /// Allow a receiver-managed queue to supply stable item IDs.
     pub receiver_queue: bool,
@@ -107,6 +108,7 @@ impl MediaSession {
             buffered_until: None,
             skipped_until: None,
             breaks: Default::default(),
+            client_break: None,
             queue_observer: None,
             receiver_queue: false,
             limit_queue_status: true,
@@ -137,6 +139,7 @@ impl MediaSession {
         self.player_state = PlayerState::Idle;
         self.current_time = 0.0;
         self.breaks = Default::default();
+        self.client_break = None;
         self.skipped_until = None;
         self.idle_reason = idle_reason;
     }
@@ -144,6 +147,7 @@ impl MediaSession {
     /// Clear the current media descriptors.
     pub fn clear_media(&mut self) {
         self.current_media = None;
+        self.client_break = None;
         self.live_seekable_range = None;
         self.buffered_until = None;
         self.queue = Queue::default();
@@ -221,7 +225,14 @@ impl MediaSession {
             PlayerState::Playing | PlayerState::Paused | PlayerState::Buffering
         );
         let ad = self.active_ad();
-        let commands = if is_active {
+        let client = self.client_break.as_ref().filter(|_| is_active);
+        let commands = if let Some(clip) = client {
+            let mut flags = media_command::ACTIVE & !media_command::SEEK;
+            if clip.skippable() {
+                flags |= media_command::SKIP_AD;
+            }
+            flags
+        } else if is_active {
             let mut flags = media_command::ACTIVE | self.queue.flags();
             if ad.as_ref().is_some_and(|clip| clip.skip_to.is_some()) {
                 flags |= media_command::SKIP_AD;
@@ -247,7 +258,9 @@ impl MediaSession {
             0.0
         };
         Some(MediaStatus {
-            break_status: ad.map(|clip| clip.status),
+            break_status: client
+                .map(ClientBreak::status)
+                .or_else(|| ad.map(|clip| clip.status)),
             live_seekable_range: self.live_seekable_range.filter(|_| is_active).map(|range| {
                 LiveSeekableRange {
                     start: self.content_time(range.start),
@@ -350,6 +363,7 @@ pub enum Command {
     Play(i64),
     Pause(i64),
     Seek(i64, f64, Option<bool>),
+    SkipAd(i64),
     Rate(i64),
     Tracks(i64),
     Stop(i64),
@@ -697,6 +711,19 @@ impl MediaSession {
             _ if self.current_media.is_none() => None,
             R::Play(_) => return Some(Command::Play(id)),
             R::Pause(_) => return Some(Command::Pause(id)),
+            R::SkipAd(_)
+                if self
+                    .client_break
+                    .as_ref()
+                    .is_some_and(ClientBreak::skippable) =>
+            {
+                return Some(Command::SkipAd(id));
+            }
+            R::Seek(_) | R::SetPlaybackRate(_) | R::EditTracksInfo(_)
+                if self.client_break.is_some() =>
+            {
+                None
+            }
             R::SkipAd(_) => {
                 if let Some(end) = self.skip_target() {
                     return Some(Command::Seek(id, end, None));
