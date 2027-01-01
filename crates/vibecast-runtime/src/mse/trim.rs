@@ -1,0 +1,173 @@
+//! Coded frame removal for clear fragmented MP4. Only re-encode the boxes at
+//! the cut boundaries. Compressed samples remain byte-for-byte unchanged.
+use super::{Bytes, Fragment, Init, Track, LIMIT, MAX_SEGMENTS};
+use mp4_atom::{Decode, Encode, Header, Mdat, Moof, TrunSamples};
+
+#[derive(Clone, Copy)]
+pub(super) struct Sample {
+    pub index: usize,
+    pub dts: u64,
+    pub offset: usize,
+    pub timestamp: u64,
+    pub sync: bool,
+}
+
+impl Track {
+    pub(super) fn remove(&mut self, start: f64, end: f64, used: &mut usize) -> Option<()> {
+        let Some(init) = &self.init else {
+            return Some(());
+        };
+        let scale = f64::from(init.scale);
+        let first = self
+            .segments
+            .partition_point(|(f, _)| f.end as f64 / scale <= start);
+        let mut last = first;
+        let mut kept = Vec::new();
+        // Keep the prefix before start and resume decoding only at a random
+        // access point at or after end, even if it is in a later fragment.
+        for (f, bytes) in &self.segments[first..] {
+            if last == first && f.start as f64 / scale >= end {
+                return Some(());
+            }
+            if f.start as f64 / scale >= start && f.end as f64 / scale <= end {
+                last += 1;
+                continue;
+            }
+            let (moof, payload) = parse(bytes)?;
+            let mut cut = None;
+            let mut resume = None;
+            let original = init.fragment(&moof, |sample| {
+                let t = sample.timestamp as f64 / scale;
+                if t >= start && cut.is_none() {
+                    cut = Some(sample);
+                }
+                if sample.sync && t >= end && resume.is_none() {
+                    resume = Some(sample);
+                }
+            })?;
+            // No sample starts in this interval and the next sample is sync.
+            if resume.is_some_and(|s| cut.is_some_and(|c| c.index == s.index)) && last == first {
+                return Some(());
+            }
+            if resume.is_some_and(|s| s.index == 0) {
+                break;
+            }
+            if let Some(cut) = cut {
+                if cut.index != 0 {
+                    kept.push(piece(init, &moof, &payload[..cut.offset], None, cut.index)?);
+                }
+            } else {
+                // start falls inside the final sample. Its timestamp precedes start.
+                kept.push((original, bytes.clone()));
+            }
+            last += 1;
+            if let Some(s) = resume {
+                kept.push(piece(
+                    init,
+                    &moof,
+                    &payload[s.offset..],
+                    Some(s),
+                    usize::MAX,
+                )?);
+                break;
+            }
+        }
+        let size = |items: &[(Fragment, Bytes)]| items.iter().map(|(_, b)| b.len()).sum::<usize>();
+        let total = *used - size(&self.segments[first..last]) + size(&kept);
+        if total > LIMIT || self.segments.len() - (last - first) + kept.len() > MAX_SEGMENTS {
+            return None;
+        }
+        if first == 0 {
+            self.sequence += last.saturating_sub(kept.len()) as u64;
+        }
+        self.segments.splice(first..last, kept);
+        *used = total;
+        Some(())
+    }
+}
+
+fn parse(mut bytes: &[u8]) -> Option<(Moof, &[u8])> {
+    let mut moof = None;
+    let mut moof_start = 0;
+    while !bytes.is_empty() {
+        let mut atom = bytes;
+        let h = Header::decode(&mut bytes).ok()?;
+        let (body, rest) = bytes.split_at_checked(h.size?)?;
+        match &<[u8; 4]>::from(h.kind) {
+            b"moof" => {
+                moof_start = atom.len();
+                moof = Some(Moof::decode(&mut atom).ok()?);
+            }
+            b"mdat" => {
+                let moof = moof?;
+                // This parser requires one contiguous payload in decode order.
+                let first = moof.traf.first()?.trun.first()?;
+                if first.data_offset.is_some_and(|offset| {
+                    usize::try_from(offset).ok() != Some(moof_start - bytes.len())
+                }) {
+                    return None;
+                }
+                return Some((moof, body));
+            }
+            _ => (),
+        }
+        bytes = rest;
+    }
+    None
+}
+
+fn piece(
+    init: &Init,
+    original: &Moof,
+    data: &[u8],
+    from: Option<Sample>,
+    count: usize,
+) -> Option<(Fragment, Bytes)> {
+    let mut moof = original.clone();
+    let traf = moof.traf.first_mut()?;
+    // Sample-indexed auxiliary boxes would also need to be sliced.
+    if !traf.sbgp.is_empty()
+        || !traf.sgpd.is_empty()
+        || !traf.subs.is_empty()
+        || !traf.saiz.is_empty()
+        || !traf.saio.is_empty()
+    {
+        return None;
+    }
+    let mut skip = 0;
+    if let Some(sample) = from {
+        traf.tfdt.as_mut()?.base_media_decode_time = sample.dts;
+        skip = sample.index;
+    }
+    let mut left = count;
+    traf.trun.retain_mut(|run| {
+        let n = run.samples.len();
+        let take = n.saturating_sub(skip).min(left);
+        if take != 0 {
+            let entries = run.samples.iter().skip(skip).take(take).collect();
+            run.samples = TrunSamples::Explicit(entries);
+            run.data_offset = None;
+            left -= take;
+        }
+        skip = skip.saturating_sub(n);
+        take != 0
+    });
+    let fragment = init.fragment(&moof, |_| {})?;
+    if fragment.size != data.len() {
+        return None;
+    }
+    // The first trun addresses mdat relative to moof. Subsequent runs follow
+    // the previous run's data. Measure with the fixed-width offset present.
+    moof.traf[0].trun[0].data_offset = Some(0);
+    let mut bytes = Vec::new();
+    moof.encode(&mut bytes).ok()?;
+    moof.traf[0].trun[0].data_offset = Some(i32::try_from(bytes.len() + 8).ok()?);
+    bytes.clear();
+    moof.encode(&mut bytes).ok()?;
+    Mdat {
+        data: data.to_vec(),
+    }
+    .encode(&mut bytes)
+    .ok()?;
+    Some((fragment, bytes.into()))
+}

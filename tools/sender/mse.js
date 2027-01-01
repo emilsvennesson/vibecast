@@ -48,7 +48,15 @@ context.addCustomMessageListener(namespace,async event=>{
       if (ended) expectError("TypeError",()=>buffers[0].remove(source.duration+1,Infinity));
       let reopened = false;
       source.onsourceopen = ()=>{reopened = true;};
-      await removeMiddle();
+      if (ended) {
+        const [v,a] = buffers;
+        await update(v,()=>v.remove(2.5,3));
+        if (v.buffered.end(0) !== 2.5 || v.buffered.start(1) !== 4)
+          throw Error("video must resume at next keyframe");
+        await update(a,()=>a.remove(2.5,3));
+        if (a.buffered.end(0) !== 118*1024/48000 || a.buffered.start(1) !== 141*1024/48000)
+          throw Error("audio frame boundary");
+      } else await removeMiddle();
       if (ended !== reopened || source.readyState !== "open") throw Error("sourceopen");
       video.onseeking = ()=>reply({type:"seeking",time:video.currentTime});
       reply({type:"removed"});

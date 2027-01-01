@@ -555,10 +555,13 @@ STOP supersedes the request. The 30-second timeout covers both appends and
 decoder startup.
 
 The runtime supports [range removal](https://www.w3.org/TR/media-source-2/#sourcebuffer-range-removal)
-at fragment granularity. `SourceBuffer.remove(start, end)` drops complete
-fragments overlapping the interval. Non-aligned requests may discard earlier
-frames or leave dependencies at the next fragment boundary. Frame-accurate
-trimming through the next random access point remains open. Update events
+for clear fMP4 with contiguous samples in decode order. `SourceBuffer.remove(start, end)`
+cuts at sample timestamps and resumes at the next sync sample at or after
+the end. The writer rebuilds boundary boxes and copies compressed samples.
+The sender verifies a cut from 2.5 to 3 seconds removes 36 video frames
+through the next keyframe and 23 AAC frames. Reordered video can lose
+additional dependent frames. Partial cuts with sample-indexed auxiliary
+boxes are unsupported. Update events
 use the runtime's promise queue. Removal cannot revoke data already decoded
 or cached by a player.
 
@@ -603,7 +606,7 @@ Android TV.
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on coded frame removal, timestamp offsets, append windows,
+  work on reordered frames, timestamp offsets, append windows,
   playing through unfilled gaps, representation changes, WebM and error recovery.
   One track per buffer is supported. Measure latency,
   sustained sync and memory on Android TV.

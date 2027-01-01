@@ -31,7 +31,7 @@ def generate(stack, origin, rolling):
     origin.fragments = {p.name: p.read_bytes() for p in root.glob("*.m4s")}
 
 
-def inspect_mpd(origin, end, closed, gap=False):
+def inspect_mpd(origin, end, closed, gaps=None):
     with urlopen(origin.mpd_url, timeout=5) as reply:
         assert reply.headers.get_content_type() == "application/dash+xml"
         root = ElementTree.fromstring(reply.read())
@@ -57,8 +57,10 @@ def inspect_mpd(origin, end, closed, gap=False):
         assert abs(position / scale - 2 * number) < 0.1
         urls = [template.attrib["initialization"]]
         for segment in segments:
-            if gap and kind == "video" and position == 2 * scale:
-                position = 4 * scale
+            if gaps and kind in gaps:
+                left, right = gaps[kind]
+                if position == round(left * scale):
+                    position = round(right * scale)
             assert int(segment.attrib["t"]) == position
             position += int(segment.attrib["d"])
             urls.append(template.attrib["media"].replace("$Time$", segment.attrib["t"]))
@@ -190,7 +192,7 @@ def exercise(cast, origin, player, recover):
                 assert "removed" in channel.received, channel.received
             finally:
                 cast.unregister_handler(channel)
-            gap = inspect_mpd(origin, 6, False, gap=True)
+            gap = inspect_mpd(origin, 6, False, gaps={"video": (2, 4)})
             assert gap["audio"] == original["audio"]
             _, video = original["video"]
             assert gap["video"][1] == [video[0], video[1], video[3]]
@@ -222,27 +224,17 @@ def exercise(cast, origin, player, recover):
         if origin.rolling:
             assert time.monotonic() - started >= 42
     else:
-        # ffprobe builds without libxml2 lack the DASH demuxer. Feed each
-        # track using the initialization and media URLs from the MPD.
-        for kind, (sequence, urls) in inspect_mpd(origin, 12, True).items():
-            assert sequence == 0
-            data = bytearray()
-            for name in urls:
-                with urlopen(urljoin(origin.mpd_url, name), timeout=5) as response:
-                    data.extend(response.read())
-            decoded = subprocess.check_output([
-                "ffprobe", "-v", "error", "-count_frames", "-show_entries",
-                "stream=codec_type,nb_read_frames", "-of", "json", "pipe:0",
-            ], input=data, timeout=20)
-            stream, = json.loads(decoded)["streams"]
-            assert stream["codec_type"] == kind
-            assert int(stream["nb_read_frames"]) >= (288 if kind == "video" else 562)
+        before = count_frames(origin, inspect_mpd(origin, 12, True))
+        assert before["video"] == 288 and before["audio"] >= 562, before
         # Removal after endOfStream reopens the source. A Cast seek into the
         # hole must request fresh data, even with later fragments present.
         channel = send(cast, "urn:x-cast:test.fragments", {"remove": True})
         try:
             wait_for("reopened source", lambda: bool(channel.received))
             assert "removed" in channel.received, channel.received
+            gaps = {"video": (2.5, 4), "audio": (118*1024/48000, 141*1024/48000)}
+            after = count_frames(origin, inspect_mpd(origin, 12, False, gaps))
+            assert after == {"video": before["video"] - 36, "audio": before["audio"] - 23}, after
             pending = media_request(cast, "SEEK", currentTime=3)["status"][0]
             assert pending["playerState"] == "BUFFERING" and pending["currentTime"] == 3
             wait_for("seek into gap", lambda: "seeking" in channel.received)
@@ -251,6 +243,26 @@ def exercise(cast, origin, player, recover):
             cast.unregister_handler(channel)
         mc.stop()
     print("PASS separate fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
+
+
+def count_frames(origin, mpd):
+    # ffprobe builds without libxml2 lack the DASH demuxer. Feed each
+    # track using the initialization and media URLs from the MPD.
+    counts = {}
+    for kind, (sequence, urls) in mpd.items():
+        assert sequence == 0
+        data = bytearray()
+        for name in urls:
+            with urlopen(urljoin(origin.mpd_url, name), timeout=5) as response:
+                data.extend(response.read())
+        decoded = subprocess.check_output([
+            "ffprobe", "-v", "error", "-count_frames", "-show_entries",
+            "stream=codec_type,nb_read_frames", "-of", "json", "pipe:0",
+        ], input=data, timeout=20)
+        stream, = json.loads(decoded)["streams"]
+        assert stream["codec_type"] == kind
+        counts[kind] = int(stream["nb_read_frames"])
+    return counts
 
 
 def inspect_window(origin):

@@ -1,5 +1,6 @@
 //! Separate fMP4 SourceBuffers, exposed to players as a growing DASH presentation.
 mod dash;
+mod trim;
 use bytes::{Bytes, BytesMut};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Trex};
 use std::collections::BTreeMap;
@@ -103,7 +104,7 @@ impl Init {
         })
     }
 
-    fn fragment(&self, moof: Moof) -> Option<Fragment> {
+    fn fragment(&self, moof: &Moof, mut visit: impl FnMut(trim::Sample)) -> Option<Fragment> {
         let [traf] = moof.traf.as_slice() else {
             return None;
         };
@@ -118,6 +119,7 @@ impl Init {
         let mut start = u64::MAX;
         let mut end = 0u64;
         let mut size = 0usize;
+        let mut index = 0;
         for run in &traf.trun {
             if run.samples.len() > 65536 {
                 return None;
@@ -135,7 +137,20 @@ impl Init {
                     return None;
                 }
                 let pts = dts.checked_add_signed(sample.cts.unwrap_or(0))?;
-                start = start.min(pts.saturating_sub(self.media_time));
+                let timestamp = pts.saturating_sub(self.media_time);
+                let flags = sample
+                    .flags
+                    .or(h.default_sample_flags)
+                    .unwrap_or(self.defaults.default_sample_flags);
+                visit(trim::Sample {
+                    index,
+                    dts,
+                    offset: size,
+                    timestamp,
+                    sync: flags & 0x10000 == 0 && (flags >> 24) & 3 != 1,
+                });
+                index += 1;
+                start = start.min(timestamp);
                 end = end.max(
                     pts.checked_add(u64::from(duration))?
                         .saturating_sub(self.media_time),
@@ -187,7 +202,7 @@ impl Track {
                     let f = self
                         .init
                         .as_ref()?
-                        .fragment(Moof::decode(&mut atom).ok()?)?;
+                        .fragment(&Moof::decode(&mut atom).ok()?, |_| {})?;
                     self.fragment = Some(f);
                 }
                 b"mdat" => {
@@ -306,7 +321,6 @@ impl Presentation {
         ranges.into_iter().flat_map(|r| [r.start, r.end]).collect()
     }
 
-    /// Fragments are indivisible. Retire every fragment touching [start, end).
     pub fn remove(&self, kind: &str, start: f64, end: f64) -> bool {
         let Ok(mut state) = self.0.lock() else {
             return false;
@@ -314,27 +328,13 @@ impl Presentation {
         if !start.is_finite() || start < 0.0 || end.is_nan() || end <= start {
             return false;
         }
-        state.ended = false;
-        let Some(track) = state.tracks.get_mut(kind) else {
-            return true;
-        };
-        let Some(init) = &track.init else { return true };
-        let scale = f64::from(init.scale);
-        let first = track
-            .segments
-            .partition_point(|(f, _)| f.end as f64 / scale <= start);
-        let last = track
-            .segments
-            .partition_point(|(f, _)| (f.start as f64 / scale) < end);
-        if first == 0 {
-            track.sequence += last as u64;
+        let State { tracks, used, .. } = &mut *state;
+        if let Some(track) = tracks.get_mut(kind) {
+            if track.remove(start, end, used).is_none() {
+                return false;
+            }
         }
-        let freed = track
-            .segments
-            .drain(first..last)
-            .map(|(_, b)| b.len())
-            .sum::<usize>();
-        state.used -= freed;
+        state.ended = false;
         true
     }
 
@@ -622,6 +622,51 @@ mod tests {
         assert!(source.remove("audio", 0., f64::INFINITY));
         assert!(source.ranges("").is_empty());
         assert_eq!(source.0.lock().unwrap().used, 5 * fragment(0).len());
+    }
+
+    #[test]
+    fn trim_preserves_partial_samples_and_drops_dependencies_until_sync() {
+        let source = Presentation::default();
+        let mut t = track();
+        let init = t.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        source.0.lock().unwrap().tracks.insert("audio".into(), t);
+        let data = fragment(0);
+        source.append("audio", &data).unwrap();
+        assert!(source.remove("audio", 0.1, 0.9));
+        assert_eq!(source.read("audio-0.m4s").unwrap().0, data);
+        assert!(source.remove("audio", 0.5, 2.0));
+        assert_eq!(source.ranges("audio"), [0., 1., 2., 3.]);
+        let prefix = source.read("audio-0.m4s").unwrap().0;
+        let suffix = source.read("audio-2048.m4s").unwrap().0;
+        assert!(prefix.ends_with(b"ab"));
+        assert!(suffix.ends_with(b"ef"));
+        assert_eq!(source.0.lock().unwrap().used, prefix.len() + suffix.len());
+
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        init.defaults.default_sample_flags = 0x01010000;
+        let mut moof = Moof::decode(&mut &data[..]).unwrap();
+        moof.traf[0].trun[0].samples = TrunSamples::Inherited {
+            count: 3,
+            first_flags: Some(0x02000000),
+        };
+        let mut sync = Vec::new();
+        moof.encode(&mut sync).unwrap();
+        sync.extend_from_slice(&data[data.len() - 14..]);
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("video".into(), video);
+        source.append("video", &sync).unwrap();
+        source.append("video", &fragment(3072)).unwrap();
+        assert!(source.remove("video", 1., 1.5));
+        assert_eq!(source.ranges("video"), [0., 1.]);
     }
 
     #[test]
