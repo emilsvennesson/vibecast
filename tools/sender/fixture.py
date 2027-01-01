@@ -46,7 +46,13 @@ class Origin(BaseHTTPRequestHandler):
         root = self.server.root
         mime = "application/json"
         status = 200
-        if self.path.startswith("/registry?"):
+        if self.path in self.server.meter:
+            mime, body = self.server.meter[self.path]
+        elif self.server.meter and re.fullmatch(r"/measured/[01]/[0-9]+/[0-9]+", self.path):
+            index, frames, count = map(int, self.path.split("/")[2:])
+            self.server.gaps[index] = (frames, count)
+            body = b"{}"
+        elif self.path.startswith("/registry?"):
             from urllib.parse import parse_qs, urlsplit
 
             app = parse_qs(urlsplit(self.path).query)["a"][0]
@@ -977,6 +983,10 @@ def exercise_cloud(cast, cast_port, origin, player):
 
 
 def exercise(cast, name, origin, player, cast_port, dynamic):
+    if name == "gap":
+        import gap
+
+        return gap.exercise(cast, origin, media_request)
     if name == "cloud":
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
@@ -1173,10 +1183,12 @@ def run(
         origin.reference = Path(reference).resolve() if name == "reference" else None
         origin.live_receiver = live_receiver
         origin.page = (
-            "/direct" if name in ("default", "queue", "controls") else "/index.html"
+            "/direct" if name in ("default", "queue", "controls", "gap") else "/index.html"
         )
         if name in ("load","cloud"):
             origin.page = "/" + name
+        origin.meter = {}
+        origin.gaps = {} if name == "gap" else None
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.reads = threading.Event()
         origin.waiting_page = threading.Event()
@@ -1290,6 +1302,12 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
             bridge = relay_bridge(stack, bridge)
         kodi_player(stack, kodi, bridge)
     elif chrome:
+        page = f"http://127.0.0.1:{bridge}/"
+        if origin and origin.gaps is not None:
+            import gap
+
+            origin.meter = gap.pages(bridge)
+            page = origin.root + "/meter"
         profile = stack.enter_context(tempfile.TemporaryDirectory())
         stack.enter_context(
             process(
@@ -1298,7 +1316,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                 "--mute-audio",
                 "--autoplay-policy=no-user-gesture-required",
                 f"--user-data-dir={profile}",
-                f"http://127.0.0.1:{bridge}/",
+                page,
             )
         )
     else:

@@ -311,6 +311,18 @@ reviewed provider in `vibecast-platform` explicitly. Replay edited JSON through
 `send` or add a multi-message scenario to `fixture.py`. Computed registrations,
 authentication, settings semantics and stream selection need manual review.
 
+### Measure browser audio transitions
+
+Run `uv run --locked sender.py test gap --chrome "$CHROME"` from this directory.
+Add `--dynamic` to run a downloaded receiver. Requires ffmpeg. The test
+generates three two-second 48 kHz stereo tones, alternating the active
+channel so a Web Audio worklet can measure silence between tracks. The
+first transition keeps PCM, the second switches to FLAC. The worklet
+observes the media element before hardware output and leaves the output
+silent. No microphone or system capture is used. A successful run means
+both transitions were measured. Check the printed frame counts for gaps
+or missing samples.
+
 ### Measure queue preloading on an idle device
 
 Run from `tools/sender` with an explicit IPv4 address and Cast port, or use

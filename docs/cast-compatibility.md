@@ -277,10 +277,13 @@ fixture verifies early segment access and a single manifest fetch across the
 transition. Protected streams and players without this capability still use
 ordinary player loads. HLS handoff needs independent verification.
 
-- **Proof** — Measure the output across two continuous audio fixtures and
-  separate codec changes. A cached segment or quick queue advance alone
-  cannot establish gapless playback. Report measured gaps per player and
-  retain ordinary transitions where seamless handoff is unavailable.
+The [audio transition probe](../tools/sender/README.md#measure-browser-audio-transitions)
+measured 768 silent frames (16 ms) between PCM WAVs and 1,024 frames
+(21.33 ms) between WAV and FLAC in an initial headless Chrome run at
+48 kHz. Both the direct and downloaded test receivers produced these
+values. These are sample observations, not timing guarantees. Progressive
+files still load separately. Kodi output timing and seamless transitions
+remain open.
 
 ### Ad breaks
 
