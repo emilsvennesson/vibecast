@@ -76,6 +76,7 @@ pub struct MediaSession {
     pub prepared: Option<PreloadKey>,
     pub buffered_until: Option<f64>,
     skipped_until: Option<f64>,
+    breaks: ads::BreakPlayback,
     queue_observer: Option<QueueObserver>,
     /// Allow a receiver-managed queue to supply stable item IDs.
     pub receiver_queue: bool,
@@ -105,6 +106,7 @@ impl MediaSession {
             prepared: None,
             buffered_until: None,
             skipped_until: None,
+            breaks: Default::default(),
             queue_observer: None,
             receiver_queue: false,
             limit_queue_status: true,
@@ -134,6 +136,7 @@ impl MediaSession {
     pub fn set_idle(&mut self, idle_reason: Option<IdleReason>) {
         self.player_state = PlayerState::Idle;
         self.current_time = 0.0;
+        self.breaks = Default::default();
         self.skipped_until = None;
         self.idle_reason = idle_reason;
     }
@@ -684,8 +687,7 @@ impl MediaSession {
             R::Play(_) => return Some(Command::Play(id)),
             R::Pause(_) => return Some(Command::Pause(id)),
             R::SkipAd(_) => {
-                if let Some(end) = self.active_ad().and_then(|clip| clip.skip_to) {
-                    self.skipped_until = Some(end);
+                if let Some(end) = self.skip_target() {
                     return Some(Command::Seek(id, end, None));
                 }
                 None
@@ -789,14 +791,7 @@ impl MediaSession {
                 self.cancel_pending(channel).await;
                 Some(Command::Stop(id))
             }
-            Some(Action::Seek(time)) => {
-                self.skipped_until = None;
-                let raw = self.stream_time(time);
-                let target = self
-                    .live_seekable_range
-                    .map_or(raw, |range| raw.clamp(range.start, range.end));
-                Some(Command::Seek(id, target, resume))
-            }
+            Some(Action::Seek(time)) => Some(Command::Seek(id, self.seek_target(time), resume)),
             Some(Action::Tracks) => Some(Command::Tracks(id)),
             Some(Action::Status) => {
                 let _ = channel.broadcast(MEDIA, &self.status_response(id)).await;

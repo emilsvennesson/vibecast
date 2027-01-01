@@ -299,6 +299,16 @@ impl Receiver {
                 media.fail_pending(&s.channel).await;
             }
             let position = update["position"].as_f64().unwrap_or(media.current_time);
+            if state == PlayerState::Playing {
+                if let Some(target) = media.break_transition(position) {
+                    let mut next = event.clone();
+                    next["data"] = json!({"type":"SEEK","requestId":0,"currentTime":target});
+                    return s
+                        .event_tx
+                        .try_send(next.to_string())
+                        .map_err(|_| ReceiverError::Overflow);
+                }
+            }
             if state == PlayerState::Idle && reason == Some(IdleReason::Finished) {
                 if let Some(load) = media.advance() {
                     let mut next = event.clone();

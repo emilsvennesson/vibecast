@@ -333,11 +333,18 @@ events. The two-sender load fixture inserts a break from JS, seeks into it,
 checks the clip clock and removes it. Repeated status queries must not replay
 the events.
 
+On a seek across multiple embedded breaks, the host selects the unwatched
+break nearest the destination. After its final clip finishes or is skipped,
+the host seeks to the original destination. Re-entering a watched break
+during normal playback seeks past it. The controls fixture covers the skip
+and replay paths with real players. The Cast media tests also exercise
+natural completion, a backward seek and replacement of a pending seek.
+
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Resolve and play client-side clips and VAST/VMAP requests. Implement
   creative information, tracking, interception and failure handling.
-- Enforce watched-break replay and seek policy, including JS overrides.
+- Implement receiver overrides for break selection and watched-break replay.
 
 - **Proof** — Run pre-, mid- and post-roll with a failed clip, a seek over
   an unwatched break, a replay and skip attempts before and after the

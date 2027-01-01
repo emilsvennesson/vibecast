@@ -612,6 +612,38 @@ def exercise_controls(cast, origin, player):
     relative = media_request(cast, "SEEK", relativeTime=-16)["status"][0]
     assert abs(relative["currentTime"] - 5) < 0.5
     assert "breakStatus" not in relative
+    # A seek over two unwatched breaks must enter the one nearest the
+    # destination. Skipping it resumes the original seek.
+    media_request(
+        cast, "LOAD", autoplay=True,
+        media={
+            "contentUrl": origin.root + origin.media,
+            "contentType": origin.mime,
+            "metadata": {"title": "Seek breaks"},
+            "breaks": [
+                {"id": "early", "isEmbedded": True, "position": 10, "breakClipIds": ["a"]},
+                {"id": "late", "isEmbedded": True, "position": 20, "breakClipIds": ["b"]},
+            ],
+            "breakClips": [
+                {"id": "a", "duration": 4, "whenSkippable": 0},
+                {"id": "b", "duration": 6, "whenSkippable": 0},
+            ],
+        },
+    )
+    wait_for("seek test playing", lambda: mc.status.title == "Seek breaks" and mc.status.player_state == "PLAYING", 30)
+    destination = media_request(cast, "SEEK", currentTime=35)["status"][0]
+    assert destination["currentTime"] == 20
+    assert destination["breakStatus"]["breakClipId"] == "b"
+    wait_for("closest unwatched break", lambda: in_clip("b"))
+    assert status()["media"]["breaks"][1]["isWatched"]
+    returned = media_request(cast, "SKIP_AD")["status"][0]
+    assert returned["currentTime"] == 35 and "breakStatus" not in returned
+    if player:
+        wait_for("post-ad seek settled", lambda: 35.5 < mc.status.current_time < 39)
+    replay = media_request(cast, "SEEK", currentTime=16)["status"][0]
+    assert replay["currentTime"] == 16 and "breakStatus" not in replay
+    if player:
+        wait_for("replay passes watched ad", lambda: 20.5 < mc.status.current_time < 23, 8)
     if not player:
         media_request(cast, "SET_VOLUME", volume={"level": 0.4, "muted": True})
         media_request(cast, "SET_VOLUME", volume={"muted": False})

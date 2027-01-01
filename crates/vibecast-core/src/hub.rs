@@ -1268,7 +1268,7 @@ impl DeviceHub {
             AppPlaybackCommand::Play => self.play(&session_id, 0).await,
             AppPlaybackCommand::Pause => self.pause(&session_id, 0).await,
             AppPlaybackCommand::Seek(position) => {
-                let raw = session.coordinator.stream_time(position);
+                let raw = session.coordinator.seek_target(position);
                 self.seek(&session_id, 0, raw, None).await;
             }
             AppPlaybackCommand::Stop => self.stop_playback(&session_id, 0).await,
@@ -1693,6 +1693,12 @@ impl DeviceHub {
         let coordinator = &mut session.coordinator;
         if player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Error) {
             coordinator.fail_pending(&session.channel).await;
+        }
+        if player_state == PlayerState::Playing {
+            if let Some(target) = coordinator.break_transition(current_time) {
+                self.seek(session_id, 0, target, None).await;
+                return;
+            }
         }
         let clipped = player_state == PlayerState::Playing
             && coordinator

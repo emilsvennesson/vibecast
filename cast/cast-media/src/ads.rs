@@ -150,3 +150,162 @@ impl MediaSession {
         None
     }
 }
+
+struct SeekBreak {
+    start: f64,
+    end: f64,
+    target: f64,
+    entered: bool,
+}
+
+#[derive(Default)]
+pub(super) struct BreakPlayback {
+    seek: Option<SeekBreak>,
+    playing: Option<usize>,
+}
+
+impl MediaSession {
+    /// Resolve a content seek. Play the nearest crossed unwatched break,
+    /// keeping the requested destination until the last clip ends.
+    pub fn seek_target(&mut self, time: f64) -> f64 {
+        self.skipped_until = None;
+        self.breaks.seek = None;
+        let raw = self.stream_time(time);
+        let target = self
+            .live_seekable_range
+            .map_or(raw, |range| raw.clamp(range.start, range.end));
+        let Some(media) = &self.current_media else {
+            return target;
+        };
+        let mut offset = 0.;
+        let mut distance = f64::INFINITY;
+        for br in timeline(&media.ads) {
+            let start = br.position + offset;
+            let end = start + br.duration;
+            if !br.expanded {
+                offset += br.duration;
+            }
+            if media.ads.breaks[br.index]["isWatched"] == true {
+                continue;
+            }
+            let crossed = (self.current_time < start && target >= end)
+                || (self.current_time >= end && target < start);
+            if crossed && (target - start).abs() < distance {
+                distance = (target - start).abs();
+                self.breaks.seek = Some(SeekBreak {
+                    start,
+                    end,
+                    target,
+                    entered: false,
+                });
+            }
+        }
+        self.breaks.seek.as_ref().map_or(target, |s| s.start)
+    }
+
+    pub(super) fn skip_target(&mut self) -> Option<f64> {
+        let end = self.active_ad()?.skip_to?;
+        self.skipped_until = Some(end);
+        if self.breaks.seek.as_ref().is_some_and(|s| end >= s.end) {
+            return self.breaks.seek.take().map(|s| s.target);
+        }
+        Some(end)
+    }
+
+    /// Check a playing decoder sample before publishing it. A returned
+    /// timestamp is an automatic player seek, not another sender request.
+    pub fn break_transition(&mut self, position: f64) -> Option<f64> {
+        if let Some(seek) = &mut self.breaks.seek {
+            if position >= seek.start && position < seek.end {
+                seek.entered = true;
+            } else if seek.entered && position >= seek.end {
+                self.breaks.playing = None;
+                return self.breaks.seek.take().map(|s| s.target);
+            } else {
+                // Reports from before a deferred seek can arrive after the reply.
+                return None;
+            }
+        }
+        let ads = &self.current_media.as_ref()?.ads;
+        let mut offset = 0.;
+        for br in timeline(ads) {
+            let start = br.position + offset;
+            if !br.expanded {
+                offset += br.duration;
+            }
+            if position < start {
+                break;
+            }
+            let end = start + br.duration;
+            if position < end {
+                if self.breaks.playing != Some(br.index)
+                    && ads.breaks[br.index]["isWatched"] == true
+                {
+                    if self.skipped_until == Some(end) {
+                        return None;
+                    }
+                    self.skipped_until = Some(end);
+                    return Some(end);
+                }
+                self.breaks.playing = Some(br.index);
+                return None;
+            }
+        }
+        self.breaks.playing = None;
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Volume;
+
+    fn session() -> MediaSession {
+        let request = serde_json::from_value(json!({"requestId":1,"media":{
+            "contentId":"show","breaks":[
+                {"id":"early","isEmbedded":true,"position":10,"breakClipIds":["a"]},
+                {"id":"late","isEmbedded":true,"position":20,"breakClipIds":["a","b"]}],
+            "breakClips":[{"id":"a","duration":4,"whenSkippable":1},{"id":"b","duration":6}]
+        }}))
+        .unwrap();
+        let mut session = MediaSession::new(Volume::default());
+        session.begin_item(&request);
+        session.report(PlayerState::Playing, 2., Some(60.), None, 0);
+        session
+    }
+
+    fn sample(session: &mut MediaSession, raw: f64) {
+        assert_eq!(session.break_transition(raw), None);
+        session.report(PlayerState::Playing, raw, None, None, 0);
+    }
+
+    #[test]
+    fn seek_across_two_breaks_resumes_after_the_last_clip() {
+        let mut s = session();
+        assert_eq!(s.seek_target(35.), 24.);
+        sample(&mut s, 25.);
+        assert_eq!(s.skip_target(), Some(28.));
+        sample(&mut s, 29.);
+        assert_eq!(s.skip_target(), None);
+        assert_eq!(s.break_transition(34.1), Some(49.));
+        sample(&mut s, 49.);
+        assert_eq!(s.seek_target(4.), 10.);
+        sample(&mut s, 11.);
+        assert_eq!(s.break_transition(14.), Some(4.));
+        sample(&mut s, 4.);
+        assert_eq!(s.seek_target(35.), 49.);
+        assert_eq!(s.break_transition(10.2), Some(14.));
+        assert_eq!(s.break_transition(10.3), None);
+    }
+
+    #[test]
+    fn new_seek_replaces_pending_destination() {
+        let mut s = session();
+        assert_eq!(s.seek_target(35.), 24.);
+        sample(&mut s, 25.);
+        assert_eq!(s.seek_target(17.), 21.);
+        sample(&mut s, 21.);
+        assert_eq!(s.break_transition(34.), None);
+    }
+}
