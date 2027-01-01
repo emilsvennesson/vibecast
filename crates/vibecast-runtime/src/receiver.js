@@ -38,13 +38,36 @@
   const emit = async type => {
     for (const listener of listeners.get(type) || []) await listener({...state, type});
   };
-  let config = {}, defaults = {};
-  const configured = data => ({
-    data, licenseUrl: config.licenseUrl, protectionSystem: config.protectionSystem,
-  });
+  let config = {}, defaults = {}, playbackInfoHandler, urlResolver;
+  // Copy nested Shaka settings per load, retaining functions and native objects.
+  function copySettings(value) {
+    if (Array.isArray(value)) return value.map(copySettings);
+    if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype)
+      return value;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, copySettings(v)]));
+  }
+  async function prepareLoad(data, intercept) {
+    config = {...defaults};
+    if (config.shakaConfig) config.shakaConfig = copySettings(config.shakaConfig);
+    if (intercept) data = await intercept(data);
+    if (!data?.media) return {data};
+    if (playbackInfoHandler) {
+      const updated = await playbackInfoHandler(data, config);
+      if (!updated) return {data:null};
+      config = updated;
+    }
+    const url = urlResolver && await urlResolver(data);
+    if (urlResolver && (typeof url !== "string" || !url)) throw Error("invalid media URL");
+    media = data.media;
+    // Keep the resolved URL out of getMediaInformation and Cast status.
+    if (url) data = {...data, media:{...media, contentUrl:url}};
+    return {data, licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
+  }
   const player = {
     setPlaybackConfig(options) { config = options ?? {}; },
     getPlaybackConfig: () => config,
+    setMediaPlaybackInfoHandler(handler) { playbackInfoHandler = handler; },
+    setMediaUrlResolver(resolver) { urlResolver = resolver; },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type).add(fn);
@@ -58,8 +81,11 @@
     getDurationSec: () => state.duration ?? 0,
     getPlayerState: () => state.playerState ?? "IDLE",
     load: async data => {
-      media = data.media;
-      enqueue({type: "load", data: configured(data)});
+      const prepared = await prepareLoad(data);
+      if (!prepared.data?.media) throw Error("load cancelled");
+      if (!prepared.data.media.contentId)
+        prepared.data.media.contentId = "receiver-load-" + nextLoad++;
+      enqueue({type: "load", data: prepared});
     },
     play: () => enqueue({type: "play"}),
     pause: () => enqueue({type: "pause"}),
@@ -364,11 +390,7 @@
     } else if (event.type === "xhr") {
       __xhrEvent(input);
     } else if (event.type === "LOAD") {
-      config = {...defaults};
-      const intercept = interceptors.get("LOAD");
-      result = intercept ? await intercept(event.data) : event.data;
-      if (result?.media) media = result.media;
-      result = configured(result);
+      result = await prepareLoad(event.data, interceptors.get("LOAD"));
     } else if (event.type === "message") {
       await messages.get(event.namespace)(event);
     } else if (event.type === "SENDER_CONNECTED" || event.type === "SENDER_DISCONNECTED") {

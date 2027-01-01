@@ -1187,6 +1187,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn per_load_configuration_and_private_url_resolution() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          p.setMessageInterceptor("LOAD", r=>({...r, intercepted:true}));
+          p.setMediaPlaybackInfoHandler(async (r, config)=>{
+            if (!r.intercepted || config.shakaConfig.drm.used) throw Error();
+            config.shakaConfig.drm.used=true;
+            switch (r.media.contentId) {
+              case "cancel": return null;
+              case "private": return {...config, licenseUrl:"https://license.example/route",
+                protectionSystem:cast.framework.ContentProtection.WIDEVINE};
+              default: return config;
+            }
+          });
+          p.setMediaUrlResolver(r=>r.media.contentId==="bad" ? "file:///test" :
+            "https://cdn.example/" + r.media.contentId + ".mp4");
+          c.start({playbackConfig:{shakaConfig:{drm:{used:false}}}});
+        "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        for id in ["cancel", "bad"] {
+            assert!(session.resolve_media(&context(), &load(id)).await.is_err());
+        }
+        let private = session
+            .resolve_media(&context(), &load("private"))
+            .await
+            .unwrap();
+        assert_eq!(private.content_id.as_deref(), Some("private"));
+        assert_eq!(
+            private.streams[0].source.as_url(),
+            Some("https://cdn.example/private.mp4")
+        );
+        assert!(private.streams[0].drm.is_some());
+        let clear = session
+            .resolve_media(&context(), &load("clear"))
+            .await
+            .unwrap();
+        assert!(clear.streams[0].drm.is_none());
+    }
+
+    #[tokio::test]
     async fn playback_config_hands_off_https_licenses_for_only_the_current_load() {
         let (server, resolver) = fixture(
             r#"

@@ -627,6 +627,7 @@ def exercise_load(cast, origin, cast_port):
             status = media_request(peer, "GET_STATUS")
             assert status["status"][0]["media"]["contentId"] == item
             assert "fixture-secret" not in json.dumps(status)
+            assert origin.root + origin.media not in json.dumps(status)
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
     print("PASS load fields, queue context, omitted time and second sender")

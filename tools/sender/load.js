@@ -15,7 +15,13 @@ player.setMessageInterceptor("LOAD", request => {
         media.contentId !== "second") throw Error();
   } else if ("currentTime" in request || media.contentId !== "first") throw Error();
   media.metadata.title = "Received " + media.contentId;
-  media.contentUrl = request.customData.url;
+  request.resolved = true;
   return request;
 });
-context.start();
+player.setMediaPlaybackInfoHandler(async (request, config) => {
+  if (!request.resolved || config.shakaConfig.fixture.used) return null;
+  config.shakaConfig.fixture.used = true;
+  return config;
+});
+player.setMediaUrlResolver(request => request.customData.url);
+context.start({playbackConfig:{shakaConfig:{fixture:{used:false}}}});

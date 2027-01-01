@@ -37,7 +37,9 @@ pub(crate) fn media_info(media: &PlaybackMedia) -> MediaInfo {
         metadata,
         duration: media.duration,
         custom_data: media.custom_data.clone().filter(is_non_empty_object),
+        // An explicit public ID can resolve to a private, signed player URL.
         content_url: primary
+            .filter(|_| media.content_id.is_none())
             .and_then(|stream| stream.source.as_url())
             .map(str::to_string),
         media_category: Some(
