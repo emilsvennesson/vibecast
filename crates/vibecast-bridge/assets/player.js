@@ -1335,6 +1335,11 @@
           drmSystem: drm && typeof drm.system === "string" ? drm.system : null,
         });
 
+        // Buffered HLS can grow faster than real time. Using the first snapshot
+        // as a fixed live window skips playable segments on refresh. Shaka still
+        // evicts removed segments using the playlist's media sequence.
+        const bufferedHls = media.streamType === "BUFFERED" && /mpegurl/i.test(streamType);
+        player.configure({ manifest: { availabilityWindowOverride: bufferedHls ? Infinity : NaN } });
         if (!configureDrm(player, drm)) {
           lastErrorMessage = "Unsupported DRM key system for stream " + (i + 1);
           pushLog("err", lastErrorMessage);
