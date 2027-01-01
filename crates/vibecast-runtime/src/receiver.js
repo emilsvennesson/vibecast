@@ -74,7 +74,43 @@
     if (actions.length >= 32) throw Error("action limit");
     actions.push(action);
   };
-  const emit = type => listeners.fire(type, {...state, type});
+  const events = globalThis.__playerEvents;
+  delete globalThis.__playerEvents;
+  async function emit(event) {
+    Object.assign(event, state);
+    await listeners.fire(event.type, event);
+    await listeners.fire("ALL", event);
+  }
+  let loading = false;
+  async function reportEvents(previous) {
+    const {playerState:status, currentTime:time, idleReason} = state;
+    const before = previous.playerState;
+    const element = type => emit(new events.MediaElementEvent(type,time));
+    if (before !== status) {
+      if (before === "BUFFERING") await emit(new events.BufferingEvent(false));
+      if (status === "BUFFERING") await emit(new events.BufferingEvent(true));
+      if (loading && (status === "PLAYING" || status === "PAUSED")) {
+        loading = false;
+        await emit(new events.LoadEvent("PLAYER_LOAD_COMPLETE",media));
+      }
+      if (status === "PLAYING") {
+        if (before === "PAUSED") await element("PLAY");
+        await element("PLAYING");
+      }
+      if (status === "PAUSED") await emit(new events.MediaPauseEvent(time,false));
+      if (status === "IDLE" && media) {
+        const reason = {FINISHED:"END_OF_STREAM", ERROR:"ERROR", INTERRUPTED:"INTERRUPTED"};
+        if (idleReason === "FINISHED") await element("ENDED");
+        await emit(new events.MediaFinishedEvent(time,reason[idleReason] ?? "STOPPED"));
+        loading = false;
+        media = publicId = null;
+      }
+    }
+    if (state.duration != null && previous.duration !== state.duration)
+      await element("DURATION_CHANGE");
+    if (time !== previous.currentTime) await element("TIME_UPDATE");
+    await emit(new events.Event("MEDIA_STATUS"));
+  }
   let config = {}, defaults = {}, playbackInfoHandler, urlResolver, publicId;
   // Copy nested Shaka settings per load, retaining functions and native objects.
   function copySettings(value) {
@@ -96,6 +132,8 @@
     const url = urlResolver && await urlResolver(data);
     if (urlResolver && (typeof url !== "string" || !url)) throw Error("invalid media URL");
     media = data.media;
+    loading = true;
+    await emit(new events.LoadEvent("PLAYER_LOADING",media));
     // Keep the resolved URL out of getMediaInformation and Cast status.
     if (url) data = {...data, media:{...media, contentUrl:url}};
     return {data, licenseUrl:config.licenseUrl, protectionSystem:config.protectionSystem};
@@ -112,6 +150,7 @@
     setMediaInformation(info, broadcast = true) {
       if (!info || typeof info !== "object") throw TypeError("expected media information");
       media = info;
+      void emit(new events.MediaInformationChangedEvent(info));
       if (publicId) enqueue({type:"information", broadcast,
         data:{...info, contentId:publicId, contentUrl:undefined}});
     },
@@ -411,7 +450,7 @@
       ContentProtection: {WIDEVINE: "com.widevine.alpha", PLAYREADY: "com.microsoft.playready",
                           CLEARKEY: "org.w3.clearkey"},
       CastReceiverOptions: Empty, PlaybackConfig: Empty, QueueBase: Empty,
-      LoggerLevel: names, events: {EventType: names, category: names},
+      LoggerLevel: names, events,
       system: {
         Event:SystemEvent, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
@@ -478,13 +517,10 @@
       await manager[callback]?.(event);
       await system.fire(event.type, change);
     } else if (event.type === "state") {
-      const previous = state.playerState;
+      const previous = state;
       state = event.data;
-      reportMedia(previous);
-      if (state.playerState === "IDLE") media = publicId = null;
-      if (previous !== state.playerState) await emit(state.playerState);
-      await emit("TIME_UPDATE");
-      await emit("MEDIA_STATUS");
+      reportMedia(previous.playerState);
+      await reportEvents(previous);
     }
   };
 })();

@@ -793,6 +793,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playback_events_report_buffer_edges_pause_and_natural_end() {
+        use vibecast_sdk::{IdleReason, PlayerState::*};
+        let (_server,resolver)=fixture(r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          const seen=[];
+          p.addEventListener(f.events.EventType.ALL, e=>{
+            if (e.type==="PLAYER_LOAD_COMPLETE") seen.push(e.media.contentId);
+          });
+          p.addEventListener(f.events.category.CORE, e=>{
+            if (!(e instanceof f.events.Event)) throw Error();
+            if(e.type==="BUFFERING") seen.push(e.isBuffering);
+            if(e.type==="PAUSE") seen.push(e.currentMediaTime);
+            if(e.type==="MEDIA_FINISHED") seen.push(e.endedReason);
+          });
+          p.setMessageInterceptor("LOAD",r=>{
+            if(r.media.contentId==="verify" && seen.join()!=="true,false,initial,4,END_OF_STREAM") throw Error();
+            r.media.contentUrl="https://media.example/test";
+            return r;
+          });
+          c.start();
+        "#).await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        app.session
+            .resolve_media(&ctx, &load("initial"))
+            .await
+            .unwrap();
+        for (player_state, current_time) in [
+            (Buffering, 0.),
+            (Buffering, 0.),
+            (Playing, 1.),
+            (Paused, 4.),
+            (Playing, 4.),
+            (Idle, 8.),
+            (Idle, 8.),
+        ] {
+            app.session
+                .on_playback_update(
+                    &ctx,
+                    PlaybackState {
+                        player_state,
+                        current_time,
+                        duration: Some(8.),
+                        idle_reason: (player_state == Idle).then_some(IdleReason::Finished),
+                    },
+                )
+                .await;
+        }
+        app.session
+            .resolve_media(&ctx, &load("verify"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn receiver_readiness_and_namespaces_follow_the_application_lifecycle() {
         let (_server, resolver) = fixture(r#"
           const f=cast.framework, c=f.CastReceiverContext.getInstance(), s=f.system;
