@@ -1,0 +1,174 @@
+//! Split a multiplexed AVC/AAC SourceBuffer into the same elementary track
+//! storage used for separate buffers. All byte offsets refer to the input moof.
+use super::{trim::encode_fragment, BytesMut, Init, State, Track, LIMIT};
+use mp4_atom::{Codec, Decode, Encode, Header, Moof, Moov};
+
+impl State {
+    pub(super) fn append_mux(&mut self, data: &[u8]) -> Option<()> {
+        if self.mux.is_none() && !self.tracks.is_empty() {
+            return None;
+        }
+        let mut pending = self.mux.take().unwrap_or_default();
+        self.used -= pending.len();
+        pending.extend_from_slice(data);
+        let result = self.split_boxes(&mut pending);
+        if result.is_none() {
+            pending = BytesMut::new();
+        }
+        self.used += pending.len();
+        self.mux = Some(pending);
+        result
+    }
+
+    fn split_boxes(&mut self, pending: &mut BytesMut) -> Option<()> {
+        let mut pos = 0;
+        let mut movie = None;
+        loop {
+            let input = &pending[pos..];
+            if input.len() < 8 || (input[..4] == 1u32.to_be_bytes() && input.len() < 16) {
+                return Some(());
+            }
+            let mut cursor = input;
+            let h = Header::decode(&mut cursor).ok()?;
+            let size = h.size?;
+            if size > LIMIT {
+                return None;
+            }
+            if cursor.len() < size {
+                return Some(());
+            }
+            let header = input.len() - cursor.len();
+            let end = pos + header + size;
+            match &<[u8; 4]>::from(h.kind) {
+                b"ftyp" if pos == 0 && self.tracks.is_empty() => (),
+                b"moov" if self.tracks.is_empty() && pending.get(4..8) == Some(b"ftyp") => {
+                    let moov = Moov::decode(&mut &pending[pos..end]).ok()?;
+                    if moov.trak.len() != 2 {
+                        return None;
+                    }
+                    let mut tracks = std::collections::BTreeMap::new();
+                    let mut total = pending.len() - end;
+                    for trak in &moov.trak {
+                        let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
+                            [Codec::Mp4a(_)] => "audio",
+                            [Codec::Avc1(_)] => "video",
+                            _ => return None,
+                        };
+                        let mut single = moov.clone();
+                        single.trak = vec![trak.clone()];
+                        single
+                            .mvex
+                            .as_mut()?
+                            .trex
+                            .retain(|t| t.track_id == trak.tkhd.track_id);
+                        let mut bytes = pending[..pos].to_vec();
+                        single.encode(&mut bytes).ok()?;
+                        total += bytes.len();
+                        let mut init = Init::parse(kind, single)?;
+                        init.bytes = bytes.into();
+                        tracks.insert(
+                            kind.to_string(),
+                            Track {
+                                init: Some(init),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    if tracks.len() != 2 || total > LIMIT {
+                        return None;
+                    }
+                    self.used = total - (pending.len() - end);
+                    self.tracks = tracks;
+                    let _ = pending.split_to(end);
+                    pos = 0;
+                    continue;
+                }
+                b"moof" if movie.is_none() => movie = Some(pos),
+                b"mdat" => {
+                    let start = movie.take()?;
+                    let moof = Moof::decode(&mut &pending[start..pos]).ok()?;
+                    let payload = pos + header - start;
+                    self.split_fragment(moof, payload, &cursor[..size], pending.len() - end)?;
+                    let _ = pending.split_to(end);
+                    pos = 0;
+                    continue;
+                }
+                b"styp" | b"sidx" | b"emsg" | b"prft" | b"free" => (),
+                _ => return None,
+            }
+            pos = end;
+        }
+    }
+
+    fn split_fragment(
+        &mut self,
+        moof: Moof,
+        payload: usize,
+        body: &[u8],
+        pending: usize,
+    ) -> Option<()> {
+        if !(1..=2).contains(&moof.traf.len()) {
+            return None;
+        }
+        let mut ready = Vec::new();
+        let mut extents = Vec::new();
+        let mut total = self.used;
+        for mut traf in moof.traf {
+            let h = &traf.tfhd;
+            let (kind, init) = self.tracks.iter().find_map(|(kind, t)| {
+                let init = t.init.as_ref()?;
+                (init.defaults.track_id == h.track_id).then_some((kind.clone(), init))
+            })?;
+            if ready.iter().any(|(k, _, _, _)| k == &kind) || !traf.saio.is_empty() {
+                return None;
+            }
+            let mut data = Vec::new();
+            let mut offset = None;
+            for run in &mut traf.trun {
+                if run.samples.len() > 65536 {
+                    return None;
+                }
+                let begin = match run.data_offset.take() {
+                    Some(value) => usize::try_from(value).ok()?.checked_sub(payload)?,
+                    None => offset?,
+                };
+                let len = run.samples.iter().try_fold(0usize, |n, s| {
+                    n.checked_add(
+                        s.size
+                            .or(h.default_sample_size)
+                            .unwrap_or(init.defaults.default_sample_size)
+                            as usize,
+                    )
+                })?;
+                let end = begin.checked_add(len)?;
+                if len == 0 || data.len() + len > body.len() {
+                    return None;
+                }
+                data.extend_from_slice(body.get(begin..end)?);
+                extents.push((begin, end));
+                offset = Some(end);
+            }
+            let single = Moof {
+                mfhd: moof.mfhd.clone(),
+                traf: vec![traf],
+            };
+            let f = init.fragment(&single, |_| {})?;
+            let index = self.tracks[&kind].insertion(&f)?;
+            let bytes = encode_fragment(single, &data)?;
+            total += bytes.len();
+            if total + pending > LIMIT {
+                return None;
+            }
+            ready.push((kind, index, f, bytes));
+        }
+        extents.sort_unstable();
+        if extents.windows(2).any(|p| p[0].1 > p[1].0) {
+            return None;
+        }
+        for (kind, index, f, bytes) in ready {
+            self.tracks.get_mut(&kind)?.insert(index, f, bytes);
+        }
+        self.used = total;
+        Some(())
+    }
+}

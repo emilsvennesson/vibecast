@@ -58,8 +58,8 @@ context.addCustomMessageListener(namespace,async event=>{
         await update(v,()=>v.remove(2.5,3));
         if (v.buffered.end(0) !== 2.5 || v.buffered.start(1) !== 4)
           throw Error("video must resume at next keyframe");
-        await update(a,()=>a.remove(2.5,3));
-        if (a.buffered.end(0) !== 118*1024/48000 || a.buffered.start(1) !== 141*1024/48000)
+        if (a) await update(a,()=>a.remove(2.5,3));
+        if (a && (a.buffered.end(0) !== 118*1024/48000 || a.buffered.start(1) !== 141*1024/48000))
           throw Error("audio frame boundary");
       } else await removeMiddle();
       if (ended !== reopened || source.readyState !== "open") throw Error("sourceopen");
@@ -106,8 +106,9 @@ context.addCustomMessageListener(namespace,async event=>{
       URL.revokeObjectURL(url);
       step = "types";
       if (MediaSource.isTypeSupported('video/webm; codecs="vp9"')) throw Error();
-      buffers = ['video/mp4; codecs="avc1.42c01e"','audio/mp4; codecs="mp4a.40.2"']
-        .map(t=>source.addSourceBuffer(t));
+      const types = event.data.tracks.length === 1 ? ['video/mp4; codecs="mp4a.40.2, avc1.42c01e"']
+        : ['video/mp4; codecs="avc1.42c01e"','audio/mp4; codecs="mp4a.40.2"'];
+      buffers = types.map(t=>source.addSourceBuffer(t));
       expectError("IndexSizeError",()=>buffers[0].buffered.start(0));
       expectError("QuotaExceededError",()=>source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"'));
       if (Number.isNaN(source.duration)) expectError("TypeError",()=>buffers[0].remove(0,1));
@@ -127,7 +128,7 @@ context.addCustomMessageListener(namespace,async event=>{
         await append(buffer,bytes.subarray(5));
       }
     }
-    if (!event.data.last && !event.data.duration && event.data.tracks[1].length) {
+    if (!event.data.last && !event.data.duration && event.data.tracks[1]?.length) {
       step = "second media element";
       const other = new MediaSource(), audio = document.createElement("audio");
       const opened = new Promise(resolve=>other.onsourceopen=resolve);

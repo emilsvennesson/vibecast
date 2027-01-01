@@ -1,7 +1,8 @@
-//! Separate fMP4 SourceBuffers, exposed to players as a growing DASH presentation.
+//! Separate and multiplexed fMP4 SourceBuffers, exposed to players as a growing DASH presentation.
 #![forbid(unsafe_code)]
 
 mod dash;
+mod mux;
 mod trim;
 use bytes::{Bytes, BytesMut};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Trex};
@@ -24,11 +25,12 @@ pub struct Presentation(Mutex<State>);
 struct State {
     availability_start: Option<time::OffsetDateTime>,
     tracks: BTreeMap<String, Track>,
+    mux: Option<BytesMut>,
     used: usize,
     ended: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Track {
     pending: BytesMut,
     scanned: usize,
@@ -39,16 +41,19 @@ struct Track {
     target: u64,
 }
 
+#[derive(Clone)]
 struct Init {
     duration: f64,
     bytes: Bytes,
     defaults: Trex,
     scale: u32,
     media_time: u64,
+    delay: u64,
     codec: String,
     dimensions: Option<(u16, u16)>,
 }
 
+#[derive(Clone)]
 struct Fragment {
     start: u64,
     end: u64,
@@ -100,18 +105,26 @@ impl Init {
         };
         // An edit can trim encoder delay from the start (e.g. 1024 AAC samples).
         // Keep the original boxes for decoding, but publish presentation times.
-        let media_time = match track
+        let (media_time, delay) = match track
             .edts
             .as_ref()
             .and_then(|e| e.elst.as_ref())
             .map(|e| e.entries.as_slice())
         {
-            None | Some([]) => 0,
-            Some([edit]) => edit.media_time?,
+            None | Some([]) => (0, 0),
+            Some([edit]) => (edit.media_time?, 0),
+            Some([empty, edit]) if empty.media_time.is_none() => {
+                let ticks = empty.segment_duration.checked_mul(u64::from(scale))?;
+                (
+                    edit.media_time?,
+                    ticks.checked_div(u64::from(moov.mvhd.timescale))?,
+                )
+            }
             _ => return None,
         };
         Some(Self {
             media_time,
+            delay,
             duration,
             bytes: Bytes::new(),
             defaults,
@@ -153,7 +166,9 @@ impl Init {
                 if duration == 0 || len == 0 {
                     return None;
                 }
-                let pts = dts.checked_add_signed(sample.cts.unwrap_or(0))?;
+                let pts = dts
+                    .checked_add_signed(sample.cts.unwrap_or(0))?
+                    .checked_add(self.delay)?;
                 let timestamp = pts.saturating_sub(self.media_time);
                 let flags = sample
                     .flags
@@ -224,29 +239,38 @@ impl Track {
                 }
                 b"mdat" => {
                     let f = self.fragment.take()?;
-                    if size != f.size || self.segments.len() >= MAX_SEGMENTS {
+                    if size != f.size {
                         return None;
                     }
-                    let i = self.segments.partition_point(|(s, _)| s.start < f.start);
-                    if (i > 0 && self.segments[i - 1].0.end > f.start)
-                        || self
-                            .segments
-                            .get(i)
-                            .is_some_and(|(next, _)| f.end > next.start)
-                    {
-                        return None;
-                    }
-                    if self.target == 0 {
-                        self.target =
-                            (f.end - f.start).div_ceil(u64::from(self.init.as_ref()?.scale));
-                    }
-                    self.segments
-                        .insert(i, (f, self.pending.split_to(self.scanned).freeze()));
+                    let index = self.insertion(&f)?;
+                    let bytes = self.pending.split_to(self.scanned).freeze();
+                    self.insert(index, f, bytes);
                     self.scanned = 0;
                 }
                 _ => return None,
             }
         }
+    }
+
+    fn insertion(&self, f: &Fragment) -> Option<usize> {
+        let i = self.segments.partition_point(|(s, _)| s.start < f.start);
+        if self.segments.len() >= MAX_SEGMENTS
+            || (i > 0 && self.segments[i - 1].0.end > f.start)
+            || self
+                .segments
+                .get(i)
+                .is_some_and(|(next, _)| f.end > next.start)
+        {
+            return None;
+        }
+        Some(i)
+    }
+
+    fn insert(&mut self, index: usize, f: Fragment, bytes: Bytes) {
+        if self.target == 0 {
+            self.target = (f.end - f.start).div_ceil(u64::from(self.init.as_ref().unwrap().scale));
+        }
+        self.segments.insert(index, (f, bytes));
     }
 
     fn abort(&mut self) -> usize {
@@ -326,7 +350,7 @@ impl Presentation {
         let Ok(state) = self.0.lock() else {
             return Vec::new();
         };
-        let ranges = if kind.is_empty() {
+        let ranges = if kind.is_empty() || kind == "mux" {
             state.buffered()
         } else {
             state
@@ -346,7 +370,19 @@ impl Presentation {
             return false;
         }
         let State { tracks, used, .. } = &mut *state;
-        if let Some(track) = tracks.get_mut(kind) {
+        if kind == "mux" {
+            // Commit both edits together. Compressed payloads are shared Bytes.
+            let mut edited = tracks.clone();
+            let mut total = *used;
+            if edited
+                .values_mut()
+                .any(|t| t.remove(start, end, &mut total).is_none())
+            {
+                return false;
+            }
+            *tracks = edited;
+            *used = total;
+        } else if let Some(track) = tracks.get_mut(kind) {
             if track.remove(start, end, used).is_none() {
                 return false;
             }
@@ -405,7 +441,13 @@ impl Presentation {
 
     pub fn append(&self, kind: &str, data: &[u8]) -> Option<()> {
         let mut state = self.0.lock().ok()?;
-        if state.ended || !matches!(kind, "audio" | "video") || data.len() > LIMIT - state.used {
+        if state.ended || data.len() > LIMIT - state.used {
+            return None;
+        }
+        if kind == "mux" {
+            return state.append_mux(data);
+        }
+        if state.mux.is_some() || !matches!(kind, "audio" | "video") {
             return None;
         }
         state.used += data.len();
@@ -420,6 +462,7 @@ impl Presentation {
     /// Duration in movie seconds, or infinity if initialization omitted it.
     /// No value is available until the initialization segment is complete.
     pub fn initial_duration(&self, kind: &str) -> Option<f64> {
+        let kind = if kind == "mux" { "video" } else { kind };
         Some(
             self.0
                 .lock()
@@ -435,7 +478,9 @@ impl Presentation {
     /// Discard one buffer, including initialization and any incomplete box.
     pub fn remove_track(&self, kind: &str) {
         if let Ok(mut state) = self.0.lock() {
-            if let Some(track) = state.tracks.remove(kind) {
+            if kind == "mux" && state.mux.is_some() {
+                *state = State::default();
+            } else if let Some(track) = state.tracks.remove(kind) {
                 state.used -= track.pending.len()
                     + track.init.map_or(0, |i| i.bytes.len())
                     + track.segments.iter().map(|(_, b)| b.len()).sum::<usize>();
@@ -445,7 +490,11 @@ impl Presentation {
 
     pub fn abort(&self, kind: &str) {
         if let Ok(mut state) = self.0.lock() {
-            if let Some(track) = state.tracks.get_mut(kind) {
+            if kind == "mux" {
+                if let Some(bytes) = state.mux.as_mut() {
+                    state.used -= std::mem::take(bytes).len();
+                }
+            } else if let Some(track) = state.tracks.get_mut(kind) {
                 state.used -= track.abort();
             }
         }
@@ -466,6 +515,9 @@ impl Presentation {
                 ..Default::default()
             };
         }
+        if let Some(pending) = state.mux.as_mut() {
+            *pending = BytesMut::new();
+        }
         state.used = used;
         state.ended = false;
         state.availability_start = None;
@@ -476,7 +528,8 @@ impl Presentation {
         let Ok(mut state) = self.0.lock() else {
             return false;
         };
-        if state.tracks.is_empty()
+        if state.mux.as_ref().is_some_and(|b| !b.is_empty())
+            || state.tracks.is_empty()
             || state
                 .tracks
                 .values()
@@ -543,6 +596,7 @@ mod tests {
                 },
                 scale: 48000,
                 media_time: 1024,
+                delay: 0,
                 bytes: Bytes::from_static(b"init"),
                 codec: "mp4a.40.2".into(),
                 dimensions: None,
@@ -576,6 +630,75 @@ mod tests {
         moof.encode(&mut data).unwrap();
         data.extend_from_slice(b"\0\0\0\x0emdatabcdef");
         data
+    }
+
+    #[test]
+    fn multiplexed_interleaved_runs_are_atomic_and_keep_track_timing() {
+        let source = Presentation::default();
+        {
+            let mut state = source.0.lock().unwrap();
+            state.mux = Some(BytesMut::new());
+            for (id, kind) in [(1, "video"), (2, "audio")] {
+                let mut t = track();
+                let init = t.init.as_mut().unwrap();
+                init.defaults.track_id = id;
+                init.media_time = 0;
+                init.delay = if id == 1 { 480 } else { 0 };
+                state.tracks.insert(kind.to_string(), t);
+                state.used += 4;
+            }
+        }
+        let interleaved = |audio_offset: i32| {
+            let mut moof = Moof::default();
+            for (id, offsets) in [(1, [0, 4]), (2, [audio_offset, 6])] {
+                moof.traf.push(Traf {
+                    tfhd: Tfhd {
+                        track_id: id,
+                        default_base_is_moof: true,
+                        ..Default::default()
+                    },
+                    tfdt: Some(Tfdt::default()),
+                    trun: offsets
+                        .into_iter()
+                        .map(|offset| Trun {
+                            data_offset: Some(offset),
+                            samples: TrunSamples::Inherited {
+                                count: 1,
+                                first_flags: None,
+                            },
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }
+            let mut bytes = vec![];
+            moof.encode(&mut bytes).unwrap();
+            for t in &mut moof.traf {
+                for run in &mut t.trun {
+                    *run.data_offset.as_mut().unwrap() += bytes.len() as i32 + 8;
+                }
+            }
+            bytes.clear();
+            moof.encode(&mut bytes).unwrap();
+            bytes.extend_from_slice(b"\0\0\0\x10mdatVVaaWWbb");
+            bytes
+        };
+        for offset in [-1, 0, 8] {
+            assert!(source.append("mux", &interleaved(offset)).is_none());
+            assert!(source.ranges("video").is_empty());
+            assert_eq!(source.retained_bytes(), 8);
+        }
+        for chunk in interleaved(2).chunks(7) {
+            source.append("mux", chunk).unwrap();
+        }
+        let audio = source.read("audio-0.m4s").unwrap().0;
+        let video = source.read("video-480.m4s").unwrap().0;
+        assert!(audio.ends_with(b"aabb"));
+        assert!(video.ends_with(b"VVWW"));
+        assert_eq!(source.ranges("mux"), [0.01, 2048. / 48000.]);
+        assert_eq!(source.retained_bytes(), 8 + audio.len() + video.len());
+        source.remove_track("mux");
+        assert_eq!(source.retained_bytes(), 0);
     }
 
     #[test]

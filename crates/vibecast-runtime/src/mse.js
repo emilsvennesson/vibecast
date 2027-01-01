@@ -166,10 +166,19 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       });
     }
   }
+  function bufferKind(type) {
+    if (typeof type !== "string") return;
+    const match = /^(video|audio)\/mp4\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))$/.exec(type.trim().toLowerCase());
+    if (!match || !canDisplayType(type.trim())) return;
+    const codecs = (match[2] ?? match[3]).split(",").map(c=>c.trim());
+    const audio = codecs.includes("mp4a.40.2");
+    const video = codecs.some(c=>/^avc1(\.[\da-f]{6})?$/.test(c));
+    if (codecs.length !== Number(audio) + Number(video)) return;
+    if (match[1] === "video" && video) return audio ? "mux" : "video";
+    if (match[1] === "audio" && audio && !video) return "audio";
+  }
   class MediaSource extends EventTarget {
-    static isTypeSupported(type) {
-      return typeof type === "string" && /^(video\/mp4\s*;\s*codecs\s*=\s*"?avc1(\.[\da-f]{6})?"?|audio\/mp4\s*;\s*codecs\s*=\s*"?mp4a\.40\.2"?)$/i.test(type.trim()) && canDisplayType(type);
-    }
+    static isTypeSupported(type) { return !!bufferKind(type); }
     readyState = "closed";
     get [Symbol.toStringTag]() { return "MediaSource"; }
     sourceBuffers = new SourceBufferList();
@@ -185,9 +194,9 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
     addSourceBuffer(type) {
       if (!arguments.length || type === "") throw TypeError();
-      if (!MediaSource.isTypeSupported(type)) throw new DOMException("Unsupported media configuration","NotSupportedError");
-      const kind = type.split("/")[0].toLowerCase();
-      if (this.sent || [...this.sourceBuffers].some(b => b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
+      const kind = bufferKind(type);
+      if (!kind) throw new DOMException("Unsupported media configuration","NotSupportedError");
+      if (this.sent || [...this.sourceBuffers].some(b => kind === "mux" || b.kind === "mux" || b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
       if (this.readyState !== "open") throw invalidState();
       const buffer = new SourceBuffer(this,kind);
       changeList(this.sourceBuffers,this.sourceBuffers.length,0,buffer);

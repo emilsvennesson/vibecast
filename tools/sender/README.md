@@ -31,6 +31,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test live` | Simulate a live edge, explicit zero start, expired pause, DVR bounds, live completion, a non-seekable window and preloaded queue jumps. Add `--dynamic` for receiver clock conversions and live events. With `--chrome "$chrome"` or `--kodi /Applications/Kodi.app`, ffmpeg generates local HLS streams. The sender pauses until its current segment expires and checks that playback resumes in the new window. It also exercises an EVENT playlist directly and through a two-resolution master. The sender pauses through ENDLIST, replays the tail and waits for FINISHED. |
 | `test mse-seek` | After three evictions, rewind to four seconds. The app responds to `seeking` by fetching the missing fragments. Verify the new decoder input, event order and stable Cast session on the simulated player, Shaka or desktop Kodi. |
 | `test mse-window` | Generate 40 seconds at 24 Mb/s with FFmpeg to force three evictions. The simulated player checks that the Cast duration remains 40 seconds without a live range, retired URLs return 404 and retained segments remain byte-identical. With `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app`, check the player clock, a backward seek in the final window, elapsed time and natural completion. |
+| `test mse-mux` | Append AVC and AAC in one fragmented MP4 SourceBuffer. Verify DASH tracks, decoded frame counts, coded frame removal and seeking with the simulated player, or play through the append boundary on Shaka and Kodi. |
 | `test mse` | Generate separate H.264 and AAC fragments with FFmpeg. A downloaded receiver appends six seconds per track, starts playback, then appends six more seconds and ends the stream. The app removes and restores a middle video fragment before playback on real players. The simulated player checks the gap during playback, stable fragment URLs, decoded frame counts with ffprobe, reopening after end of stream and a Cast seek into the gap. Use `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app` to verify playback past the append boundary and natural completion. Run separately from `--all` because it requires FFmpeg. |
 | `test blob` | A downloaded receiver fetches a WAV, reads a range from its Blob URL and revokes it on load. The sender seeks and checks that a second load fails. The simulated player checks HEAD, ranges and cleanup after STOP. Use `--chrome "$chrome"` or `--kodi /Applications/Kodi.app` for real playback. |
 | `test tracks` | A downloaded receiver selects audio and adds WebVTT at playback time. A second sender hides it. Use `--cors --chrome "$chrome"` or `--kodi /Applications/Kodi.app` for dual-audio DASH. |
@@ -49,7 +50,7 @@ first and run each scenario separately.
 
 ```sh
 cargo build --locked -p vibecast-platform --example sender_fixture
-for scenario in mse mse-window mse-seek; do
+for scenario in mse mse-mux mse-window mse-seek; do
   uv run --locked sender.py test "$scenario" --chrome "$CHROME"
   uv run --locked sender.py test "$scenario" --kodi /Applications/Kodi.app
 done

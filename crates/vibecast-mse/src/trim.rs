@@ -156,6 +156,10 @@ fn piece(
     if fragment.size != data.len() {
         return None;
     }
+    Some((fragment, encode_fragment(moof, data)?))
+}
+
+pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
     // The first trun addresses mdat relative to moof. Subsequent runs follow
     // the previous run's data. Measure with the fixed-width offset present.
     moof.traf[0].trun[0].data_offset = Some(0);
@@ -169,5 +173,5 @@ fn piece(
     }
     .encode(&mut bytes)
     .ok()?;
-    Some((fragment, bytes.into()))
+    Some(bytes.into())
 }

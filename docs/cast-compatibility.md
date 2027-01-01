@@ -506,7 +506,11 @@ against the receiver runtime. Run `python3 tools/wpt/mse.py` from the
 repository root to see failures and incomplete pages.
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
-accepts separate clear AVC and AAC-LC fMP4 tracks. Each attached media
+accepts clear AVC and AAC-LC fMP4 in separate buffers or one multiplexed
+video buffer. The [demultiplexer](../crates/vibecast-mse/src/mux.rs)
+uses track IDs and run offsets to split a shared media payload into
+independent DASH tracks. It requires a single mdat per moof, with explicit
+moof-relative offsets for the first run in each track. Each attached media
 element owns its presentation. Up to 32 sources can be attached per receiver
 with one active playback target. Detach unused sources by clearing the
 element's src. Revoking the object URL alone leaves its attachment intact.
@@ -520,7 +524,7 @@ within a buffer remain unsupported.
 
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
-timing, defaults and single-entry edit lists. A partial box stays pending
+timing, defaults and a media edit with an optional leading empty edit. A partial box stays pending
 across appends. The receiver serves initialization
 files and complete fragments at opaque bridge URLs without transcoding.
 
@@ -624,7 +628,7 @@ Android TV.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, timestamp offsets, append windows,
   playing through unfilled gaps, representation changes, WebM and error recovery.
-  One track per buffer is supported. Measure latency,
+  One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide
   a browser key session or a compatible player decryption system. Preserve

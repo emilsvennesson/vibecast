@@ -13,21 +13,39 @@ from fixture import expect_error, media_request
 from sender import IDS, launch, send, wait_for
 
 
-def generate(stack, origin, rolling):
+def generate(stack, origin, rolling, muxed):
+    origin.muxed = muxed
     origin.rolling = rolling
     origin.player_seek = None
     # Constant bitrate exercises real decoder input and crosses 64 MiB after 22 s.
     rate = ["-b:v", "24M", "-maxrate", "24M", "-bufsize", "24M",
             "-x264-params", "nal-hrd=cbr"] if rolling else []
     root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    output = (["-movflags", "+frag_keyframe+default_base_moof+delay_moov+skip_trailer",
+               str(root / "mux.mp4")] if muxed else
+              ["-f", "dash", "-seg_duration", "2", str(root / "media.mpd")])
     subprocess.run([
         "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=523:sample_rate=48000",
         "-t", "40" if rolling else "12", "-c:v", "libx264", "-profile:v", "baseline",
         "-level", "4.1" if rolling else "3.0", *rate,
-        "-g", "48", "-sc_threshold", "0", "-c:a", "aac", "-f", "dash", "-seg_duration", "2",
-        str(root / "media.mpd"),
+        "-g", "48", "-sc_threshold", "0", "-c:a", "aac", *output,
     ], check=True)
+    if muxed:
+        # Split the local FFmpeg output only at top-level movie fragments.
+        data = (root / "mux.mp4").read_bytes()
+        offsets = [0]
+        pos = 0
+        while pos < len(data):
+            size = int.from_bytes(data[pos:pos+4], "big")
+            assert 8 <= size <= len(data) - pos
+            if data[pos+4:pos+8] == b"moof":
+                offsets.append(pos)
+            pos += size
+        assert len(offsets) == 7
+        origin.fragments = {f"mux-{i}.m4s": data[a:b] for i, (a, b) in
+                            enumerate(zip(offsets, offsets[1:] + [len(data)]))}
+        return
     origin.fragments = {p.name: p.read_bytes() for p in root.glob("*.m4s")}
 
 
@@ -81,9 +99,12 @@ def exercise(cast, origin, player, recover):
     tracks = [[f"init-stream{i}.m4s", *sorted(n for n in origin.fragments
                if n.startswith(f"chunk-stream{i}-"))] for i in [0, 1]]
 
+    if origin.muxed:
+        tracks = [list(origin.fragments)]
+
     def feed(start, stop, last=False):
         request = {"duration": 40 if origin.rolling else None, "last": last, "tracks": [t[start:stop] for t in tracks]}
-        request["roundtrip"] = bool(player and not origin.rolling and start == 0)
+        request["roundtrip"] = bool(player and not origin.rolling and not origin.muxed and start == 0)
         channel = send(cast, "urn:x-cast:test.fragments", request)
         try:
             wait_for("receiver append", lambda: bool(channel.received), 12)
@@ -184,7 +205,7 @@ def exercise(cast, origin, player, recover):
             print("PASS rolling MSE, stable URLs, evicted segments and retained playback")
             return
     else:
-        if not player:
+        if not player and not origin.muxed:
             original = inspect_mpd(origin, 6, False)
             channel = send(cast, "urn:x-cast:test.fragments", {"remove": True})
             try:
@@ -242,7 +263,8 @@ def exercise(cast, origin, player, recover):
         finally:
             cast.unregister_handler(channel)
         mc.stop()
-    print("PASS separate fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
+    print("PASS", "multiplexed" if origin.muxed else "separate",
+          "fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
 
 
 def count_frames(origin, mpd):
