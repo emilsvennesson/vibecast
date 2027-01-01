@@ -66,6 +66,15 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     )?;
     let owner = host.clone();
     ctx.globals().set(
+        "__removeTrack",
+        Function::new(ctx.clone(), move |id: String, kind: String| {
+            if let Some(source) = owner.presentations.borrow().get(&id) {
+                source.remove_track(&kind);
+            }
+        })?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
         "__removeMedia",
         Function::new(
             ctx.clone(),
@@ -114,7 +123,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                     return None;
                 }
                 source.append(&kind, &STANDARD.decode(data).ok()?)?;
-                Some(true)
+                Some(source.initialized(&kind))
             },
         )?,
     )?;

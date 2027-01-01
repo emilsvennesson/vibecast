@@ -407,6 +407,24 @@ impl Presentation {
         Some(())
     }
 
+    /// Whether a complete initialization segment has been accepted.
+    pub fn initialized(&self, kind: &str) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|state| state.tracks.get(kind).is_some_and(|t| t.init.is_some()))
+    }
+
+    /// Discard one buffer, including initialization and any incomplete box.
+    pub fn remove_track(&self, kind: &str) {
+        if let Ok(mut state) = self.0.lock() {
+            if let Some(track) = state.tracks.remove(kind) {
+                state.used -= track.pending.len()
+                    + track.init.map_or(0, |i| i.bytes.len())
+                    + track.segments.iter().map(|(_, b)| b.len()).sum::<usize>();
+            }
+        }
+    }
+
     pub fn abort(&self, kind: &str) {
         if let Ok(mut state) = self.0.lock() {
             if let Some(track) = state.tracks.get_mut(kind) {
@@ -634,6 +652,26 @@ mod tests {
         assert!(source.remove("audio", 0., f64::INFINITY));
         assert!(source.ranges("").is_empty());
         assert_eq!(source.0.lock().unwrap().used, 5 * fragment(0).len());
+    }
+
+    #[test]
+    fn removing_one_track_releases_initialization_fragments_and_pending_bytes() {
+        let source = Presentation::default();
+        {
+            let mut state = source.0.lock().unwrap();
+            state.tracks.insert("audio".into(), track());
+            state.used = 4;
+        }
+        source.append("audio", &fragment(0)).unwrap();
+        source.append("audio", &[1, 2, 3]).unwrap();
+        source.append("video", &[4, 5]).unwrap();
+        assert!(source.initialized("audio"));
+        source.remove_track("audio");
+        assert!(!source.initialized("audio"));
+        assert!(source.read("audio.mp4").is_none());
+        assert_eq!(source.retained_bytes(), 2);
+        source.remove_track("video");
+        assert_eq!(source.retained_bytes(), 0);
     }
 
     #[test]

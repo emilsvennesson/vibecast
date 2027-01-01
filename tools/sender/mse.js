@@ -138,6 +138,22 @@ context.addCustomMessageListener(namespace,async event=>{
         await append(secondary,await (await fetch("/"+name)).arrayBuffer());
       if (source.readyState !== "open" || secondary.buffered.end(0) >= buffers[1].buffered.end(0))
         throw Error("shared source state");
+      if (other.activeSourceBuffers[0] !== secondary) throw Error("missing active buffer");
+      expectError("NotFoundError",()=>source.removeSourceBuffer(secondary));
+      const events = [];
+      secondary.onabort = ()=>events.push("abort");
+      secondary.onupdateend = ()=>events.push("end");
+      other.activeSourceBuffers.onremovesourcebuffer = ()=>events.push("active");
+      other.sourceBuffers.onremovesourcebuffer = ()=>events.push("removed");
+      secondary.appendBuffer(new Uint8Array([0,1]));
+      other.removeSourceBuffer(secondary);
+      expectError("InvalidStateError",()=>secondary.abort());
+      expectError("InvalidStateError",()=>secondary.buffered);
+      const replacement = other.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+      await Promise.resolve();
+      if (events.join() !== "abort,end,active,removed" || other.activeSourceBuffers.length ||
+          other.sourceBuffers[0] !== replacement || replacement.buffered.length)
+        throw Error("removeSourceBuffer lifecycle");
       URL.revokeObjectURL(audio.src);
       audio.removeAttribute("src");
       if (other.readyState !== "closed" || source.readyState !== "open")

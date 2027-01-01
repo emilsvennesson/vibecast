@@ -2,8 +2,8 @@
 globalThis.__installMediaSource = (canDisplayType, position, load, durationChanged) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
-  const removeMedia = __removeMedia, mediaRanges = __mediaRanges;
-  for (const key of ["__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
+  const removeTrack = __removeTrack, removeMedia = __removeMedia, mediaRanges = __mediaRanges;
+  for (const key of ["__removeTrack","__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
   const fire = (target,type) => target.dispatchEvent({type,target});
   const invalidState = () => new DOMException("Invalid media state","InvalidStateError");
   const ranges = (data=[]) => ({
@@ -11,6 +11,16 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     start(i) { if (data[2*i] === undefined) throw new DOMException("Range index out of bounds","IndexSizeError"); return data[2*i]; },
     end(i) { if (data[2*i+1] === undefined) throw new DOMException("Range index out of bounds","IndexSizeError"); return data[2*i+1]; },
   });
+  const queue = (target,type) => Promise.resolve().then(()=>fire(target,type));
+  class SourceBufferList extends EventTarget {
+    length = 0;
+    get [Symbol.toStringTag]() { return "SourceBufferList"; }
+    [Symbol.iterator]() { return Array.prototype.values.call(this); }
+  }
+  function changeList(list,index,count,...buffers) {
+    Array.prototype.splice.call(list,index,count,...buffers);
+    queue(list,buffers.length ? "addsourcebuffer" : "removesourcebuffer");
+  }
   const last = r => r.end(r.length-1);
   const attached = new WeakMap();
   let pending = 0;
@@ -38,8 +48,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
   }
   function updateRanges(source) {
-    const tracks = source.sourceBuffers;
-    for (const b of tracks) b.buffered = ranges(mediaRanges(source.id,b.kind));
+    const tracks = [...source.sourceBuffers];
+    for (const b of tracks) b[snapshot] = ranges(mediaRanges(source.id,b.kind));
     source.element.buffered = tracks.every(b => b.buffered.length)
       ? ranges(mediaRanges(source.id,"")) : ranges();
     if (source.element.buffered.length || !Number.isNaN(source.duration)) {
@@ -47,13 +57,18 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       setDuration(source,Math.max(duration,...tracks.map(t => t.buffered.length ? last(t.buffered) : 0)));
     }
   }
-  const cancel = Symbol();
+  const cancel = Symbol(), snapshot = Symbol();
   class SourceBuffer extends EventTarget {
     #removing = false;
     #pending = 0;
     #generation = 0;
     updating = false;
-    buffered = ranges();
+    [snapshot] = ranges();
+    get [Symbol.toStringTag]() { return "SourceBuffer"; }
+    get buffered() {
+      if (![...this.source.sourceBuffers].includes(this)) throw invalidState();
+      return this[snapshot];
+    }
     mode = "segments";
     timestampOffset = 0;
     appendWindowStart = 0;
@@ -64,7 +79,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.kind = kind;
     }
     abort() {
-      if (this.source.readyState !== "open" || this.#removing) throw invalidState();
+      if (this.source.readyState !== "open" || this.#removing || ![...this.source.sourceBuffers].includes(this)) throw invalidState();
       this[cancel]();
     }
     [cancel]() {
@@ -75,12 +90,12 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#pending = 0;
       if (this.updating) {
         this.updating = false;
-        fire(this,"abort");
-        fire(this,"updateend");
+        queue(this,"abort");
+        queue(this,"updateend");
       }
     }
     #check() {
-      if (this.updating || !this.source.sourceBuffers.includes(this)) throw invalidState();
+      if (this.updating || ![...this.source.sourceBuffers].includes(this)) throw invalidState();
     }
     remove(start,end) {
       this.#check();
@@ -110,7 +125,16 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       const encoded = bytes.toBase64();
       this.#pending = bytes.byteLength;
       pending += bytes.byteLength;
-      this.#update(()=>append(source.id,this.kind,encoded));
+      this.#update(()=>{
+        const initialized = append(source.id,this.kind,encoded);
+        const active = source.activeSourceBuffers;
+        if (initialized && ![...active].includes(this)) {
+          const order = [...source.sourceBuffers];
+          const index = [...active].filter(b=>order.indexOf(b)<order.indexOf(this)).length;
+          changeList(active,index,0,this);
+        }
+        return initialized != null;
+      });
     }
     #update(action) {
       const source = this.source, generation = this.#generation;
@@ -142,14 +166,15 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       return typeof type === "string" && /^(video\/mp4\s*;\s*codecs\s*=\s*"?avc1(\.[\da-f]{6})?"?|audio\/mp4\s*;\s*codecs\s*=\s*"?mp4a\.40\.2"?)$/i.test(type.trim()) && canDisplayType(type);
     }
     readyState = "closed";
-    sourceBuffers = [];
-    activeSourceBuffers = this.sourceBuffers;
+    get [Symbol.toStringTag]() { return "MediaSource"; }
+    sourceBuffers = new SourceBufferList();
+    activeSourceBuffers = new SourceBufferList();
     get duration() {
       return this.readyState === "closed" ? NaN : this.element.duration;
     }
     set duration(value) {
       if (typeof value !== "number" || !(value >= 0)) throw TypeError();
-      if (this.readyState !== "open" || this.sourceBuffers.some(b => b.updating ||
+      if (this.readyState !== "open" || [...this.sourceBuffers].some(b => b.updating ||
           (b.buffered.length && last(b.buffered) > value))) throw invalidState();
       setDuration(this,value);
     }
@@ -157,17 +182,28 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       if (!arguments.length || type === "") throw TypeError();
       if (!MediaSource.isTypeSupported(type)) throw new DOMException("Unsupported media configuration","NotSupportedError");
       const kind = type.split("/")[0].toLowerCase();
-      if (this.sent || this.sourceBuffers.some(b => b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
+      if (this.sent || [...this.sourceBuffers].some(b => b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
       if (this.readyState !== "open") throw invalidState();
       const buffer = new SourceBuffer(this,kind);
-      this.sourceBuffers.push(buffer);
+      changeList(this.sourceBuffers,this.sourceBuffers.length,0,buffer);
       return buffer;
     }
+    removeSourceBuffer(buffer) {
+      if (!(buffer instanceof SourceBuffer)) throw TypeError();
+      const index = [...this.sourceBuffers].indexOf(buffer);
+      if (index < 0) throw new DOMException("Buffer is not attached","NotFoundError");
+      buffer[cancel]();
+      removeTrack(this.id,buffer.kind);
+      const active = [...this.activeSourceBuffers].indexOf(buffer);
+      if (active >= 0) changeList(this.activeSourceBuffers,active,1);
+      changeList(this.sourceBuffers,index,1);
+      updateRanges(this);
+    }
     endOfStream(error) {
-      if (error || this.readyState !== "open" || this.sourceBuffers.some(b=>b.updating) ||
+      if (error || this.readyState !== "open" || [...this.sourceBuffers].some(b=>b.updating) ||
           !end(this.id,false)) throw invalidState();
       this.readyState = "ended";
-      setDuration(this,Math.max(...this.sourceBuffers.map(b => last(b.buffered))));
+      setDuration(this,Math.max(...[...this.sourceBuffers].map(b => last(b.buffered))));
       fire(this,"sourceended");
     }
   }
@@ -180,7 +216,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       attached.delete(el);
       old.readyState = "closed";
       for (const buffer of old.sourceBuffers) buffer[cancel]();
-      old.sourceBuffers.length = 0;
+      changeList(old.activeSourceBuffers,0,old.activeSourceBuffers.length);
+      changeList(old.sourceBuffers,0,old.sourceBuffers.length);
       end(old.id,true);
       old.element = null;
       el.duration = NaN;
@@ -217,7 +254,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     remove.call(this,key);
     if (key === "src") attach(this);
   };
-  Object.assign(globalThis,{MediaSource,SourceBuffer});
+  Object.assign(globalThis,{MediaSource,SourceBuffer,SourceBufferList});
   function seek(el, time, refill) {
     const active = attached.get(el);
     if (!active) return;
@@ -231,7 +268,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       el.readyState = 1;
       for (const buffer of active.sourceBuffers) {
         if (buffer.updating) buffer[cancel]();
-        buffer.buffered = ranges();
+        buffer[snapshot] = ranges();
       }
       el.buffered = ranges();
       if (!reset(active.id)) throw invalidState();
