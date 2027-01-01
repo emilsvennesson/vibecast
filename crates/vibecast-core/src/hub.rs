@@ -444,6 +444,30 @@ struct Session {
 }
 
 impl Session {
+    async fn update_window(
+        &mut self,
+        player: &dyn Player,
+        id: &str,
+        range: Option<cast_messages::LiveSeekableRange>,
+        notify_player: bool,
+    ) {
+        let c = &mut self.coordinator;
+        let previous_start = c.live_seekable_range.map_or(0.0, |r| r.start);
+        c.live_seekable_range = range;
+        if let Some(window) = c
+            .live_seekable_range
+            .filter(|r| notify_player && r.is_moving_window && r.start > previous_start)
+        {
+            player
+                .send(PlayerCommand::Window {
+                    session_id: id.into(),
+                    load_id: c.generation,
+                    window_start: window.start,
+                })
+                .await;
+        }
+    }
+
     fn discard_preload(&mut self) {
         self.coordinator.prepared = None;
         if self.preload.take().is_some() {
@@ -939,6 +963,18 @@ impl DeviceHub {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
+        // Appends can change the range between reports, particularly while paused.
+        if matches!(data["type"].as_str(), Some("SEEK" | "GET_STATUS" | "PLAY")) {
+            if let Some(range) = session
+                .routes
+                .as_ref()
+                .and_then(|r| r.proxy.resource_range())
+            {
+                session
+                    .update_window(self.player.as_ref(), id, Some(range), true)
+                    .await;
+            }
+        }
         let envelope =
             matches!(data["type"].as_str(), Some("LOAD" | "QUEUE_LOAD")).then(|| data.clone());
         let Some(cmd) = session
@@ -1793,21 +1829,26 @@ impl DeviceHub {
                     self.resolve_break(&session_id, 0).await;
                     return;
                 }
-                let coordinator = &mut session.coordinator;
-                coordinator.buffered_until =
+                session.coordinator.buffered_until =
                     buffered_until.filter(|t| t.is_finite() && *t >= current_time);
-                coordinator.live_seekable_range = live_seekable_range
-                    .filter(|range| {
-                        range.start >= 0.0 && range.start <= range.end && range.end.is_finite()
-                    })
-                    .or_else(|| {
-                        if coordinator.current_media.as_ref()?.stream_type
+                let reported = live_seekable_range.filter(|range| {
+                    range.start >= 0.0 && range.start <= range.end && range.end.is_finite()
+                });
+                let range = reported.or_else(|| {
+                    let proxy = &session.routes.as_ref()?.proxy;
+                    proxy.resource_range().or_else(|| {
+                        if session.coordinator.current_media.as_ref()?.stream_type
                             != vibecast_sdk::StreamType::Live
                         {
                             return None;
                         }
-                        session.routes.as_ref()?.proxy.hls_range()
-                    });
+                        proxy.hls_range()
+                    })
+                });
+                session
+                    .update_window(self.player.as_ref(), &session_id, range, reported.is_none())
+                    .await;
+                let coordinator = &mut session.coordinator;
                 let duration = duration.filter(|_| coordinator.live_seekable_range.is_none());
                 if let Some([min, max]) = playback_rate_range {
                     coordinator.playback_rate_range =

@@ -205,6 +205,12 @@ pub enum PlayerCommand {
         /// Owning session id.
         session_id: String,
     },
+    /// Updated origin for a player that reports time relative to its playlist.
+    Window {
+        session_id: String,
+        load_id: i64,
+        window_start: f64,
+    },
     /// Seek to a position (seconds).
     Seek {
         /// Owning session id.
@@ -243,6 +249,7 @@ impl PlayerCommand {
             | PlayerCommand::Tracks { session_id, .. }
             | PlayerCommand::Play { session_id }
             | PlayerCommand::Pause { session_id }
+            | PlayerCommand::Window { session_id, .. }
             | PlayerCommand::Seek { session_id, .. }
             | PlayerCommand::Stop { session_id }
             | PlayerCommand::Volume { session_id, .. } => session_id,

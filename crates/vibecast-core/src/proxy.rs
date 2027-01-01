@@ -242,6 +242,15 @@ impl Timeline {
 }
 
 impl SessionProxy {
+    pub(crate) fn resource_range(&self) -> Option<LiveSeekableRange> {
+        self.manifest_routes
+            .values()
+            .find_map(|route| match &route.source {
+                ManifestSource::Files { files, .. } => files.0.seekable_range(),
+                _ => None,
+            })
+    }
+
     pub(crate) fn hls_range(&self) -> Option<LiveSeekableRange> {
         match &*self.timeline.lock().unwrap_or_else(PoisonError::into_inner) {
             Timeline::Known(window) => Some(window.range),

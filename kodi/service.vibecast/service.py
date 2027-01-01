@@ -634,6 +634,13 @@ class VibecastService:
         if command_type == "load":
             self._handle_load(payload)
             return
+        if command_type == "window":
+            with self._state_lock:
+                media = self._active_media
+                if (media is not None and payload.get("sessionId") == self._active_session_id
+                        and payload.get("loadId") == media.get("loadId")):
+                    media["windowStart"] = _coerce_float(payload.get("windowStart"), default=0.0)
+            return
         if command_type == "metadata":
             self._handle_metadata(payload)
             return
@@ -1378,6 +1385,13 @@ class VibecastService:
 
         current_time = self._safe_player_time()
         if current_time is not None:
+            # InputStream may keep the previous clock for already buffered
+            # segments. Switch origins only when the new one preserves continuity.
+            latest = (self._active_media or {}).get("windowStart", 0.0)
+            if latest > self._window_start:
+                expected_origin = self._last_known_time - current_time
+                if abs(expected_origin - latest) < abs(expected_origin - self._window_start):
+                    self._window_start = latest
             self._last_known_time = current_time + self._window_start
 
         duration = self._safe_player_duration()

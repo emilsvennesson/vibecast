@@ -65,6 +65,10 @@ pub enum StreamSource {
 pub trait MediaResources: Send + Sync {
     /// Relative name of the initial manifest.
     fn entry(&self) -> &'static str;
+    /// Available presentation time when the provider owns a sliding window.
+    fn seekable_range(&self) -> Option<cast_messages::LiveSeekableRange> {
+        None
+    }
     /// Snapshot a file by exact relative name and return its MIME type.
     fn read(&self, name: &str) -> Option<(bytes::Bytes, &'static str)>;
 }

@@ -365,6 +365,23 @@ impl MediaResources for Presentation {
     fn entry(&self) -> &'static str {
         "index.m3u8"
     }
+    fn seekable_range(&self) -> Option<vibecast_sdk::LiveSeekableRange> {
+        let state = self.0.lock().ok()?;
+        let mut start = 0.0_f64;
+        let mut end = f64::INFINITY;
+        for track in state.tracks.values() {
+            let [first, last] = track.range()?;
+            start = start.max(first);
+            end = end.min(last);
+        }
+        (end.is_finite() && start < end).then_some(vibecast_sdk::LiveSeekableRange {
+            start,
+            end,
+            is_moving_window: true,
+            is_live_done: state.ended,
+        })
+    }
+
     fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
         let state = self.0.lock().ok()?;
         if name == self.entry() {
@@ -565,6 +582,10 @@ mod tests {
         let final_list = playlist();
         assert_eq!(final_list.media_sequence, 6);
         assert_eq!(final_list.segments.num_elements(), 3);
+        assert!(source.end());
+        let range = source.seekable_range().unwrap();
+        assert_eq!((range.start, range.end), (12., 18.));
+        assert!(range.is_live_done && range.is_moving_window);
         assert_eq!(final_list.segments[2].uri(), "audio-8.m4s");
     }
 
