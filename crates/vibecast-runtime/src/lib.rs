@@ -420,6 +420,18 @@ impl AppSession for Session {
             .ok_or_else(network::invalid)
     }
 
+    async fn next_queue_items(
+        &self,
+        ctx: &AppContext,
+        item_id: i64,
+    ) -> Result<Vec<vibecast_sdk::QueueItem>, MediaResolveError> {
+        let result = self
+            .dispatch(ctx, json!({"type":"nextItems","itemId":item_id}))
+            .await?;
+        serde_json::from_value(result["items"].clone())
+            .map_err(|_| MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA"))
+    }
+
     async fn on_queue_items(
         &self,
         ctx: &AppContext,

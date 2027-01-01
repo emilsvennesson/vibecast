@@ -16,6 +16,10 @@ async function page(ids) {
 }
 class Collection extends f.QueueBase {
   async initialize(request) {
+    if (request.queueData?.id === "boundary") {
+      const items = await page([501]);
+      return new f.messages.QueueData("boundary", "Continue", "", "REPEAT_OFF", items, 0, 57);
+    }
     if (request.queueData?.id === "long") {
       const items = await page(Array.from({length: 28}, (_, i) => 200 + i));
       for (const item of items) item.customData = {padding:"x".repeat(3000)};
@@ -28,6 +32,11 @@ class Collection extends f.QueueBase {
     return queue;
   }
   async nextItems(id) {
+    if (id === 501) {
+      const items = await page([502]);
+      items[0].autoplay = false;
+      return items;
+    }
     if (id === 90) {
       const response = await fetch(location.origin + "/page");
       return page(await response.json());

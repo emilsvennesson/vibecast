@@ -150,6 +150,7 @@ globalThis.__queue = (() => {
       insertBefore:previous ? first : undefined};
   }
   return {QueueBase, QueueData, QueueItem, QueueManager, manager, initialize, snapshot, status, request,
+    nextItems: id => provider?.nextItems?.(id),
     bind(send) { enqueue = send; },
     change(event) { if (provider) pending.push(event); },
     enabled: () => !!provider, start(value) { provider = value; }};

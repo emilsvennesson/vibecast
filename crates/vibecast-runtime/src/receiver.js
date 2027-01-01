@@ -694,6 +694,8 @@
       if (result.data?.media) publicId = event.contentId;
     } else if (event.type === "queueItems") {
       queue.snapshot(event);
+    } else if (event.type === "nextItems") {
+      result = {items:await queue.nextItems(event.itemId) ?? []};
     } else if (event.type === "network") {
       result = await network(event, bytes);
     } else if (event.type === "media") {

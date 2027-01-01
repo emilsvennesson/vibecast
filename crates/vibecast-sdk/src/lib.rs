@@ -236,6 +236,15 @@ pub trait AppSession: Send + Sync {
         self.resolve_media(ctx, request).await
     }
 
+    /// Fetch more items after natural completion of the last known queue item.
+    async fn next_queue_items(
+        &self,
+        _ctx: &AppContext,
+        _item_id: i64,
+    ) -> Result<Vec<cast_messages::QueueItem>, MediaResolveError> {
+        Ok(Vec::new())
+    }
+
     /// Full ordered playlist for the receiver, independent of sender status limits.
     async fn on_queue_items(
         &self,

@@ -263,6 +263,8 @@ def respond(ws, root):
             continue
         elif action == "seek":
             position = cmd["position"]
+            if position >= 60:
+                state = "IDLE"
         elif action in ("play", "pause", "stop"):
             state = {"play": "PLAYING", "pause": "PAUSED", "stop": "IDLE"}[action]
         else:
@@ -275,6 +277,7 @@ def respond(ws, root):
                     "loadId": media["loadId"],
                     "playerState": state,
                     "currentTime": position,
+                    **({"idleReason": "FINISHED"} if state == "IDLE" and position >= 60 else {}),
                     "duration": 60,
                 }
             )
@@ -783,7 +786,7 @@ def exercise_load(cast, origin, cast_port):
     print("PASS load fields, queue context, two senders, seek and status interception")
 
 
-def exercise_cloud(cast, cast_port, origin):
+def exercise_cloud(cast, cast_port, origin, player):
     launch(cast, IDS["default"])
     media_request(cast, "LOAD", queueData={"id": "collection"})
 
@@ -871,14 +874,33 @@ def exercise_cloud(cast, cast_port, origin):
         assert after["customData"]["index"] == 15
         media_request(peer, "QUEUE_NEXT")
         wait_for("large queue advance", lambda: cast.media_controller.status.title == "Episode 217")
-    cast.media_controller.stop()
-    wait_for("stop", lambda: cast.media_controller.status.player_state == "IDLE")
+
+        media_request(cast, "LOAD", queueData={"id": "boundary"})
+        mc = cast.media_controller
+        wait_for("last known item", lambda: mc.status.title == "Episode 501"
+                 and mc.status.player_state == "PLAYING", 30)
+        session_id = mc.status.media_session_id
+        if not player:
+            mc.seek(60)
+        wait_for("next cloud page", lambda: mc.status.title == "Episode 502"
+                 and mc.status.player_state == "PAUSED", 25 if player else 4)
+        boundary = media_request(peer, "GET_STATUS")["status"][0]
+        assert boundary["mediaSessionId"] == session_id
+        assert boundary["currentItemId"] == 502
+        assert boundary["customData"]["order"] == [501, 502]
+        if not player:
+            mc.seek(60)
+            wait_for("exhausted cloud queue", lambda: mc.status.player_state == "IDLE"
+                     and mc.status.idle_reason == "FINISHED")
+        else:
+            mc.stop()
+            wait_for("stop", lambda: mc.status.player_state == "IDLE")
     print("PASS receiver queue, asynchronous pages, stable IDs and two senders")
 
 
 def exercise(cast, name, origin, player, cast_port, dynamic):
     if name == "cloud":
-        return exercise_cloud(cast, cast_port, origin)
+        return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
     if name == "controls":

@@ -117,7 +117,21 @@ impl HubPlaybackController {
 }
 
 pub struct Input(HubEvent);
+struct QueueBoundary {
+    session_id: String,
+    generation: i64,
+    epoch: u64,
+    tail: (i64, i64),
+    current_time: f64,
+    duration: Option<f64>,
+    clipped: bool,
+}
+
 enum HubEvent {
+    QueuePage(
+        QueueBoundary,
+        Result<Vec<cast_messages::QueueItem>, MediaResolveError>,
+    ),
     Intercepted {
         queue_epoch: Option<u64>,
         session_id: String,
@@ -169,6 +183,7 @@ struct MediaResolved {
 /// slow app (HTTP auth, token exchange, ...) never blocks the hub mailbox. Jobs
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
+    NextPage(QueueBoundary),
     MediaRequest(Sender, String, Value, Option<u64>),
     MediaResponse(Option<Sender>, Value),
     QueueItems(i64, Vec<cast_messages::QueueItem>),
@@ -239,6 +254,10 @@ async fn run_app_session(
                         let _ = channel.reply(&sender, ns::MEDIA, &error).await;
                     }
                 }
+            }
+            AppJob::NextPage(boundary) => {
+                let items = app.next_queue_items(&ctx, boundary.tail.0).await;
+                let _ = hub.send(HubEvent::QueuePage(boundary, items)).await;
             }
             AppJob::QueueItems(id, items) => app.on_queue_items(&ctx, id, &items).await,
             AppJob::MediaResponse(target, data) => {
@@ -431,6 +450,7 @@ impl Handler for DeviceHub {
                 }
                 self.handle_media(&session_id, sender, data).await;
             }
+            HubEvent::QueuePage(boundary, result) => self.on_queue_page(boundary, result).await,
             HubEvent::Report(report) => self.on_report(report).await,
             HubEvent::MediaResolved(resolved) => self.on_media_resolved(resolved).await,
             HubEvent::AppPlayback(event) => self.on_app_playback(event).await,
@@ -1333,6 +1353,7 @@ impl DeviceHub {
                     current_time,
                     duration,
                     idle_reason,
+                    true,
                 )
                 .await;
             }
@@ -1365,10 +1386,72 @@ impl DeviceHub {
                     current_time,
                     duration,
                     Some(IdleReason::Error),
+                    false,
                 )
                 .await;
             }
         }
+    }
+
+    async fn on_queue_page(
+        &mut self,
+        boundary: QueueBoundary,
+        result: Result<Vec<cast_messages::QueueItem>, MediaResolveError>,
+    ) {
+        let id = &boundary.session_id;
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let coordinator = &session.coordinator;
+        if coordinator.generation != boundary.generation {
+            return;
+        }
+        let mut reason = IdleReason::Finished;
+        if session.queue_epoch == boundary.epoch && coordinator.queue_tail() == Some(boundary.tail)
+        {
+            match result {
+                Ok(items) if !items.is_empty() => {
+                    let data = serde_json::json!({"type":"QUEUE_INSERT","requestId":0,
+                        "mediaSessionId":coordinator.media_session_id,"sequenceNumber":boundary.tail.1,
+                        "currentItemIndex":0,"items":items});
+                    self.handle_media(
+                        id,
+                        Sender {
+                            connection: 0,
+                            id: String::new(),
+                        },
+                        data,
+                    )
+                    .await;
+                    if self
+                        .sessions
+                        .get(id)
+                        .is_none_or(|s| s.coordinator.generation != boundary.generation)
+                    {
+                        return;
+                    }
+                    reason = IdleReason::Error;
+                }
+                Ok(_) => {}
+                Err(_) => reason = IdleReason::Error,
+            }
+        }
+        if boundary.clipped {
+            self.player
+                .send(PlayerCommand::Stop {
+                    session_id: id.clone(),
+                })
+                .await;
+        }
+        self.apply_state(
+            id,
+            PlayerState::Idle,
+            boundary.current_time,
+            boundary.duration,
+            Some(reason),
+            false,
+        )
+        .await;
     }
 
     async fn apply_state(
@@ -1378,6 +1461,7 @@ impl DeviceHub {
         current_time: f64,
         duration: Option<f64>,
         idle_reason: Option<IdleReason>,
+        allow_page: bool,
     ) {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return;
@@ -1405,6 +1489,32 @@ impl DeviceHub {
                 self.broadcast(session_id, ns::MEDIA, &status).await;
                 self.media_load(0, session_id, "", load, None).await;
                 return;
+            }
+            if let Some(tail) = coordinator.queue_tail().filter(|_| allow_page) {
+                let boundary = QueueBoundary {
+                    session_id: session_id.into(),
+                    generation: coordinator.generation,
+                    epoch: session.queue_epoch,
+                    tail,
+                    current_time,
+                    duration,
+                    clipped,
+                };
+                if session.jobs.try_send(AppJob::NextPage(boundary)).is_ok() {
+                    // Ignore duplicate end reports while the ordered worker fetches the page.
+                    session.playing = false;
+                    if clipped {
+                        self.player
+                            .send(PlayerCommand::Pause {
+                                session_id: session_id.into(),
+                            })
+                            .await;
+                    }
+                    let status =
+                        coordinator.report(PlayerState::Buffering, current_time, duration, None, 0);
+                    self.broadcast(session_id, ns::MEDIA, &status).await;
+                    return;
+                }
             }
         }
         let response = if player_state == PlayerState::Idle || clipped {

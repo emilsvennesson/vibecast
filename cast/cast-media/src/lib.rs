@@ -404,6 +404,17 @@ impl MediaSession {
         self.current_media = Some(loading_media_info(load));
     }
 
+    /// Anchor and revision for an asynchronous continuation at the end of a queue.
+    pub fn queue_tail(&self) -> Option<(i64, i64)> {
+        let q = &self.queue;
+        (self.receiver_queue
+            && !self.loading
+            && q.explicit
+            && q.repeat == RepeatMode::RepeatOff
+            && q.items.last()?.item_id == q.current)
+            .then_some((q.current, q.sequence))
+    }
+
     /// Called by the host on natural completion, before reporting terminal IDLE.
     pub fn advance(&mut self) -> Option<Box<LoadRequest>> {
         if self.loading {
