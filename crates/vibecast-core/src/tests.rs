@@ -35,6 +35,14 @@ struct FakePlayer {
 
 #[async_trait]
 impl Player for FakePlayer {
+    fn supports_preload(&self) -> bool {
+        true
+    }
+
+    fn try_preload(&self, command: PlayerCommand) {
+        self.commands.lock().unwrap().push(command);
+    }
+
     async fn send(&self, command: PlayerCommand) {
         self.commands.lock().unwrap().push(command);
     }
@@ -132,6 +140,15 @@ struct FakeSession;
 
 #[async_trait]
 impl AppSession for FakeSession {
+    async fn prepare_preload(
+        &self,
+        ctx: &AppContext,
+        _id: u64,
+        request: &LoadRequest,
+    ) -> Option<PlaybackMedia> {
+        self.resolve_media(ctx, request).await.ok()
+    }
+
     async fn resolve_media(
         &self,
         ctx: &AppContext,
@@ -1090,4 +1107,64 @@ async fn player_rejecting_initial_load_returns_correlated_failure() {
     assert_eq!(failure["type"], "LOAD_FAILED");
     assert_eq!(failure["requestId"], 13);
     assert_eq!(next_json(client).await["status"][0]["idleReason"], "ERROR");
+}
+
+#[tokio::test]
+async fn cancelling_preload_releases_only_the_speculative_route() {
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let transport = launch(client).await;
+    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
+    next_json(client).await;
+    send(client, ns::MEDIA, &transport, r#"{"type":"QUEUE_LOAD","requestId":7,"items":[{"media":{"contentId":"first"}},{"media":{"contentId":"second"},"preloadTime":10}]}"#).await;
+    for _ in 0..3 {
+        next_json(client).await;
+    }
+    harness.proxy.events.lock().unwrap().clear();
+    harness
+        .hub
+        .send(PlayerReport::State {
+            session_id: transport.clone(),
+            load_id: Some(1),
+            player_state: PlayerState::Playing,
+            current_time: 112.0,
+            duration: Some(120.0),
+            idle_reason: None,
+            live_seekable_range: None,
+            buffered_until: None,
+            playback_rate_range: None,
+        })
+        .await
+        .unwrap();
+    next_json(client).await;
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(3), next_json(client))
+        .await
+        .unwrap();
+    assert_eq!(ready["status"][0]["preloadedItemId"], 2);
+    let commands = harness.player.commands();
+    let Some(PlayerCommand::Preload {
+        media: Some(media),
+        preload_id,
+        ..
+    }) = commands.last()
+    else {
+        panic!("missing player preparation")
+    };
+    let route = format!("{transport}-preload-{preload_id}");
+    assert!(media.streams[0].url.contains(&route));
+    send(
+        client,
+        ns::MEDIA,
+        &transport,
+        r#"{"type":"SEEK","requestId":8,"currentTime":5,"mediaSessionId":2}"#,
+    )
+    .await;
+    let status = next_json(client).await;
+    assert!(status["status"][0].get("preloadedItemId").is_none());
+    assert!(harness.player.commands().iter().any(
+        |cmd| matches!(cmd,PlayerCommand::Preload{media:None,preload_id:id,..} if id==preload_id)
+    ));
+    let events = harness.proxy.events.lock().unwrap();
+    assert!(events.contains(&format!("-manifest:{route}")));
+    assert!(!events.contains(&format!("-manifest:{transport}")));
 }

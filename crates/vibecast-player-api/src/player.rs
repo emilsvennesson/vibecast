@@ -10,6 +10,14 @@ use crate::protocol::PlayerCommand;
 /// can implement this trait without touching the coordinator.
 #[async_trait]
 pub trait Player: Send + Sync {
+    /// Whether this player accepts adaptive stream preparation.
+    fn supports_preload(&self) -> bool {
+        false
+    }
+
+    /// Speculative commands must never delay ordinary playback.
+    fn try_preload(&self, _command: PlayerCommand) {}
+
     /// Deliver a command to the player(s).
     async fn send(&self, command: PlayerCommand);
 }

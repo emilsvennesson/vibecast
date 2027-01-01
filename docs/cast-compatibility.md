@@ -269,8 +269,14 @@ buffer. The scheduler uses a 20-second window if full buffering is unknown
 or has not occurred, including on Kodi. Positive hints use media time and
 respect the clip end. A negative hint disables preparation.
 
-- Player-side manifest and segment prefetch, decoder preparation and seamless
-  handoff still require separate implementation and measurement.
+The browser advertises preload support. For clear adaptive streams, it uses
+[Shaka's preload manager](https://github.com/shaka-project/shaka-player/blob/v4.16.3/docs/tutorials/preload.md)
+on the current player. The upcoming stream has separate proxy routes, which
+survive promotion and expire on cancellation or teardown. The Chrome DASH
+fixture verifies early segment access and a single manifest fetch across the
+transition. Protected streams and players without this capability still use
+ordinary player loads. HLS handoff needs independent verification.
+
 - **Proof** — Measure the output across two continuous audio fixtures and
   separate codec changes. A cached segment or quick queue advance alone
   cannot establish gapless playback. Report measured gaps per player and

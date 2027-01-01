@@ -152,6 +152,17 @@ struct AppPlaybackEvent {
     command: AppPlaybackCommand,
 }
 
+fn inherit_track_info(media: &mut PlaybackMedia, original: &MediaInfo) {
+    if media.tracks.is_empty() {
+        media.tracks.clone_from(&original.tracks);
+    }
+    if media.text_track_style.is_none() {
+        media
+            .text_track_style
+            .clone_from(&original.text_track_style);
+    }
+}
+
 fn receiver_error(failure: &MediaResolveError, request_id: i64) -> Option<Value> {
     let mut reply = serde_json::to_value(failure.response.as_deref()?).ok()?;
     reply["requestId"] = Value::from(request_id);
@@ -177,6 +188,7 @@ struct MediaResolved {
     request_id: i64,
     connection_id: u64,
     sender_id: String,
+    player_preload: Option<Box<PlayerPreload>>,
     result: Result<PlaybackMedia, MediaResolveError>,
 }
 
@@ -259,11 +271,12 @@ async fn run_app_session(
                 }
             }
             AppJob::Prepare(id, load) => {
-                if let Some(media) = app
+                if let Some(mut media) = app
                     .prepare_preload(&ctx, id, &load)
                     .await
                     .filter(|m| !m.streams.is_empty())
                 {
+                    inherit_track_info(&mut media, &load.media);
                     let _ = hub
                         .send(HubEvent::Prepared(channel.id.clone(), id, Box::new(media)))
                         .await;
@@ -310,7 +323,33 @@ async fn run_app_session(
     }
 }
 
+// Keep the next manifest and its segments alive across handoff without
+// touching the active load's routes. Aborting a resolver also drops its routes.
+struct PlayerPreload {
+    session_id: String,
+    id: u64,
+    route: String,
+    proxy: Arc<dyn ProxyRegistrar>,
+    player: Arc<dyn Player>,
+    payload: Option<vibecast_player_api::PlaybackMediaPayload>,
+}
+
+impl Drop for PlayerPreload {
+    fn drop(&mut self) {
+        if self.payload.is_some() {
+            self.player.try_preload(PlayerCommand::Preload {
+                session_id: self.session_id.clone(),
+                preload_id: self.id,
+                media: None,
+            });
+        }
+        self.proxy.unregister_manifest(&self.route);
+        self.proxy.unregister_license(&self.route);
+    }
+}
+
 struct Preload {
+    player: Option<Box<PlayerPreload>>,
     key: PreloadKey,
     media: Option<Box<PlaybackMedia>>,
 }
@@ -324,6 +363,7 @@ struct Session {
     resolving: Option<tokio::task::JoinHandle<()>>,
     preload_id: u64,
     preload: Option<Preload>,
+    active_route: Option<Box<PlayerPreload>>,
     app_key: String,
     app: Arc<dyn AppSession>,
     ctx: AppContext,
@@ -358,7 +398,11 @@ impl Session {
                     .try_send(AppJob::Prepare(self.preload_id, Box::new(load)))
                     .is_ok()
                 {
-                    self.preload = Some(Preload { key, media: None });
+                    self.preload = Some(Preload {
+                        key,
+                        media: None,
+                        player: None,
+                    });
                 }
             }
         }
@@ -507,18 +551,25 @@ impl Handler for DeviceHub {
             }
             HubEvent::QueuePage(boundary, result) => self.on_queue_page(boundary, result).await,
             HubEvent::Prepared(session_id, id, media) => {
-                let Some(session) = self.sessions.get_mut(&session_id) else {
+                let Some(session) = self.sessions.get(&session_id) else {
                     return;
                 };
-                let Some(p) = session.preload.as_mut() else {
+                let Some(key) = session.preload.as_ref().map(|p| p.key) else {
                     return;
                 };
-                if id == session.preload_id && session.coordinator.preload_target() == Some(p.key) {
-                    p.media = Some(media);
-                    session.coordinator.prepared = Some(p.key);
-                    let status = session.coordinator.status_response(0);
-                    self.broadcast(&session_id, ns::MEDIA, &status).await;
+                if id != session.preload_id || session.coordinator.preload_target() != Some(key) {
+                    return;
                 }
+                let player = self.prepare_player(&session_id, id, &media);
+                let session = self.sessions.get_mut(&session_id).unwrap();
+                session.preload = Some(Preload {
+                    key,
+                    media: Some(media),
+                    player,
+                });
+                session.coordinator.prepared = Some(key);
+                let status = session.coordinator.status_response(0);
+                self.broadcast(&session_id, ns::MEDIA, &status).await;
             }
             HubEvent::Report(report) => self.on_report(report).await,
             HubEvent::MediaResolved(resolved) => self.on_media_resolved(resolved).await,
@@ -665,6 +716,7 @@ impl Handler for DeviceHub {
             resolving: None,
             preload_id: 0,
             preload: None,
+            active_route: None,
             app_key: app_key.to_string(),
             app,
             ctx,
@@ -996,9 +1048,10 @@ impl DeviceHub {
             .filter(|p| envelope.is_none() && session.coordinator.can_promote(p.key))
             .and_then(|p| p.media.take());
         let preload_id = session.preload_id;
+        let mut player_preload = None;
         if prepared.is_some() {
             session.coordinator.prepared = None;
-            session.preload = None;
+            player_preload = session.preload.take().and_then(|p| p.player);
         } else {
             session.discard_preload();
         }
@@ -1009,11 +1062,15 @@ impl DeviceHub {
                     Ok(*media)
                 }
                 (Some(data), _) => app.resolve_sender_load(&ctx, &load, data).await,
-                (None, _) => app.resolve_media(&ctx, &load).await,
+                (None, _) => {
+                    player_preload = None;
+                    app.resolve_media(&ctx, &load).await
+                }
             };
             let _ = self_tx
                 .send(HubEvent::MediaResolved(MediaResolved {
                     generation,
+                    player_preload,
                     session_id,
                     request_id,
                     connection_id: conn_id,
@@ -1026,6 +1083,7 @@ impl DeviceHub {
 
     async fn on_media_resolved(&mut self, resolved: MediaResolved) {
         let MediaResolved {
+            player_preload,
             generation,
             session_id,
             request_id,
@@ -1058,7 +1116,7 @@ impl DeviceHub {
             return;
         }
 
-        self.start_resolved_media(&session_id, request_id, media)
+        self.start_resolved_media(&session_id, request_id, media, player_preload)
             .await;
     }
 
@@ -1080,7 +1138,7 @@ impl DeviceHub {
                 session.queue_epoch += 1;
                 session.cancel_load().await;
                 session.coordinator.begin_app_load();
-                self.start_resolved_media(&session_id, 0, media).await;
+                self.start_resolved_media(&session_id, 0, media, None).await;
             }
             AppPlaybackCommand::Metadata(..) | AppPlaybackCommand::Information(..) => {
                 let coordinator = &mut session.coordinator;
@@ -1204,21 +1262,23 @@ impl DeviceHub {
         session_id: &str,
         request_id: i64,
         mut media: PlaybackMedia,
+        mut prepared: Option<Box<PlayerPreload>>,
     ) {
         media.session_id = session_id.to_string();
         let coordinator = &self.sessions[session_id].coordinator;
         let load_id = coordinator.generation;
         if let Some(original) = &coordinator.current_media {
-            if media.tracks.is_empty() {
-                media.tracks.clone_from(&original.tracks);
-            }
-            if media.text_track_style.is_none() {
-                media
-                    .text_track_style
-                    .clone_from(&original.text_track_style);
-            }
+            inherit_track_info(&mut media, original);
         }
-        let (media, mut payload) = self.attach_proxies(session_id, load_id, media);
+        self.unregister_proxies(session_id);
+        let (media, mut payload) =
+            if let Some(payload) = prepared.as_mut().and_then(|p| p.payload.take()) {
+                self.sessions.get_mut(session_id).unwrap().active_route = prepared;
+                (media, payload)
+            } else {
+                self.attach_proxies(session_id, session_id, load_id, media)
+            };
+        payload.start_time = media.start_time;
         payload.load_id = Some(load_id);
 
         tracing::info!(
@@ -1282,13 +1342,49 @@ impl DeviceHub {
         self.notify_app(session_id).await;
     }
 
+    fn prepare_player(
+        &self,
+        session_id: &str,
+        id: u64,
+        media: &PlaybackMedia,
+    ) -> Option<Box<PlayerPreload>> {
+        let first = media.streams.first()?;
+        if !self.player.supports_preload()
+            || first.drm.is_some()
+            || crate::proxy::manifest_kind_for(first).is_none()
+        {
+            return None;
+        }
+        let route = format!("{session_id}-preload-{id}");
+        let generation = self.sessions[session_id].coordinator.generation + 1;
+        let (_, mut payload) = self.attach_proxies(session_id, &route, generation, media.clone());
+        // Direct segment retries would waste the prefetch on CORS-restricted origins.
+        let first = payload.streams.first_mut()?;
+        if let Some(url) = first.relay_url.take() {
+            first.url = url;
+        }
+        self.player.try_preload(PlayerCommand::Preload {
+            session_id: session_id.into(),
+            preload_id: id,
+            media: Some(Box::new(payload.clone())),
+        });
+        Some(Box::new(PlayerPreload {
+            session_id: session_id.into(),
+            id,
+            route,
+            player: self.player.clone(),
+            proxy: self.proxy.clone(),
+            payload: Some(payload),
+        }))
+    }
+
     fn attach_proxies(
         &self,
         session_id: &str,
+        route: &str,
         media_session_id: i64,
         mut media: PlaybackMedia,
     ) -> (PlaybackMedia, vibecast_player_api::PlaybackMediaPayload) {
-        self.unregister_proxies(session_id);
         let (manifest_routes, license_routes) = collect_routes(&media);
         let has_manifest = !manifest_routes.is_empty();
         let has_license = !license_routes.is_empty();
@@ -1307,9 +1403,8 @@ impl DeviceHub {
         proxy.network = media.network;
         let proxy = Arc::new(proxy);
         let manifest_base =
-            has_manifest.then(|| self.proxy.register_manifest(session_id, proxy.clone()));
-        let license_base =
-            has_license.then(|| self.proxy.register_license(session_id, proxy.clone()));
+            has_manifest.then(|| self.proxy.register_manifest(route, proxy.clone()));
+        let license_base = has_license.then(|| self.proxy.register_license(route, proxy.clone()));
         rewrite_streams(
             &mut media,
             manifest_base.as_deref(),
@@ -1678,7 +1773,10 @@ impl DeviceHub {
         let _ = jobs.send(AppJob::PlaybackUpdate { ctx, state }).await;
     }
 
-    fn unregister_proxies(&self, session_id: &str) {
+    fn unregister_proxies(&mut self, session_id: &str) {
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.active_route = None;
+        }
         self.proxy.unregister_manifest(session_id);
         self.proxy.unregister_license(session_id);
     }

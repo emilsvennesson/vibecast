@@ -79,11 +79,21 @@ pub enum PlayerEvent {
 
 /// A per-player command sink: serializes commands to one socket's out channel.
 struct PlayerSink {
+    preload: bool,
     out: mpsc::Sender<String>,
 }
 
 #[async_trait]
 impl Player for PlayerSink {
+    fn supports_preload(&self) -> bool {
+        self.preload
+    }
+    fn try_preload(&self, command: PlayerCommand) {
+        if let Ok(text) = serde_json::to_string(&ServerMessage::Playback(command)) {
+            let _ = self.out.try_send(text);
+        }
+    }
+
     async fn send(&self, command: PlayerCommand) {
         match serde_json::to_string(&ServerMessage::Playback(command)) {
             Ok(text) => {
@@ -543,7 +553,10 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
 
     let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
     let (reports_tx, reports_rx) = mpsc::channel::<PlayerReport>(64);
-    let player: Arc<dyn Player> = Arc::new(PlayerSink { out: out_tx });
+    let player: Arc<dyn Player> = Arc::new(PlayerSink {
+        out: out_tx,
+        preload: registration.capabilities.preload,
+    });
     let previous_epoch = state
         .current_epochs
         .lock()

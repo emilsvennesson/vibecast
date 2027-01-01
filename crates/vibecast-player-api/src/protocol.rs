@@ -145,6 +145,13 @@ fn empty_object() -> Value {
     rename_all_fields = "camelCase"
 )]
 pub enum PlayerCommand {
+    /// Speculative adaptive stream. Omitting media cancels this preparation.
+    Preload {
+        session_id: String,
+        preload_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        media: Option<Box<PlaybackMediaPayload>>,
+    },
     /// Load and prepare media.
     Load {
         /// Owning session id.
@@ -212,7 +219,8 @@ impl PlayerCommand {
     #[must_use]
     pub fn session_id(&self) -> &str {
         match self {
-            PlayerCommand::Load { session_id, .. }
+            PlayerCommand::Preload { session_id, .. }
+            | PlayerCommand::Load { session_id, .. }
             | PlayerCommand::Metadata { session_id, .. }
             | PlayerCommand::Rate { session_id, .. }
             | PlayerCommand::Tracks { session_id, .. }
@@ -311,6 +319,7 @@ pub struct PlayerRegistration {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PlayerCapabilitiesPayload {
+    pub preload: bool,
     pub playback_rate_range: Option<[u16; 2]>,
     pub track_control: bool,
     pub platform: Option<String>,

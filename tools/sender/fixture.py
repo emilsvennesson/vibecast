@@ -150,7 +150,15 @@ class Origin(BaseHTTPRequestHandler):
                 else:
                     self.server.relay.set()
             filename = self.path[1:]
-            if filename.startswith("hook-"):
+            if filename == "next.mpd":
+                self.server.next_manifests += 1
+                body = (self.server.dash / "media.mpd").read_bytes()
+                body = body.replace(b'="chunk-', b'="next-chunk-').replace(b'="init-', b'="next-init-')
+            elif filename.startswith("next-"):
+                if filename.startswith("next-chunk-"):
+                    self.server.next_segment.set()
+                body = (self.server.dash / filename.removeprefix("next-")).read_bytes()
+            elif filename.startswith("hook-"):
                 if self.headers.get("X-Segment") != "transform":
                     self.send_error(403)
                     return
@@ -549,6 +557,18 @@ def exercise_queue(cast, origin, player, cast_port):
 
     def ids():
         return media_request(cast, "QUEUE_GET_ITEM_IDS", "QUEUE_ITEM_IDS")["itemIds"]
+
+    if origin.dash and player == "Shaka":
+        upcoming = item("Prepared DASH", preloadTime=30)
+        upcoming["media"]["contentUrl"] = origin.root + "/next.mpd"
+        media_request(cast, "QUEUE_LOAD", items=[item("Initial DASH", playbackDuration=30), upcoming])
+        playing("Initial DASH")
+        wait_for("next DASH media before handoff", origin.next_segment.is_set, 12)
+        assert mc.status.title == "Initial DASH" and mc.status.player_state == "PLAYING"
+        mc.queue_next()
+        playing("Prepared DASH")
+        wait_for("playback after handoff", lambda: mc.status.current_time > 1)
+        assert origin.next_manifests == 1, origin.next_manifests
 
     media_request(
         cast,
@@ -1163,6 +1183,8 @@ def run(
         origin.manifest_hook = threading.Event()
         origin.segment_hook = threading.Event()
         origin.captions = threading.Event()
+        origin.next_manifests = 0
+        origin.next_segment = threading.Event()
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"

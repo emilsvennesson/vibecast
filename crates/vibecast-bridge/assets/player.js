@@ -226,6 +226,7 @@
         name: "Browser",
         capabilities: {
           platform: "browser",
+          preload: true,
           playbackRateRange: [50, 200],
           trackControl: true,
           drm: [{ system: "com.widevine.alpha" }, { system: "org.w3.clearkey" }],
@@ -980,7 +981,30 @@
   // Player lifecycle
   // ---------------------------------------------------------------------------
 
+  // A speculative manager belongs to this Shaka instance and one proxy URL.
+  let pendingPreload;
+  function cancelPreload() {
+    const pending = pendingPreload;
+    pendingPreload = null;
+    if (pending) void pending.manager.then(manager => manager?.destroy()).catch(() => {});
+  }
+
+  function prepareNext(command) {
+    if (command.sessionId !== app.activeSessionId) return;
+    if (!command.media) {
+      if (pendingPreload?.id === command.preloadId) cancelPreload();
+      return;
+    }
+    cancelPreload();
+    const stream = command.media.streams[0];
+    if (!app.player?.preload || !stream || stream.drm || app.player.drmInfo()) return;
+    const start = command.media.startTime;
+    const manager = app.player.preload(stream.url, start, stream.contentType).catch(() => null);
+    pendingPreload = {id: command.preloadId, url: stream.url, start, manager};
+  }
+
   async function stopPlayback(sessionId, idleReason) {
+    cancelPreload();
     const loadId = app.activeLoad?.media.loadId;
     app.activeLoad = null;
     app.retrySegment = null;
@@ -1083,6 +1107,8 @@
       await stopPlayback(previousSessionId, "INTERRUPTED");
     }
 
+    if (pendingPreload && (pendingPreload.url !== firstUrl ||
+        pendingPreload.start !== media.startTime)) cancelPreload();
     app.activeSessionId = command.sessionId;
     app.activeLoad = command;
     app.retrySegment = null;
@@ -1146,7 +1172,20 @@
           return true;
         };
         try {
-          await player.load(streamUrl, startTime, streamType || undefined);
+          const pending = pendingPreload;
+          const manager = pending?.url === streamUrl ? await pending.manager : null;
+          if (app.activeLoad !== command) return;
+          if (pending === pendingPreload) pendingPreload = null;
+          if (manager) {
+            try {
+              await player.load(manager, startTime);
+            } catch {
+              if (app.activeLoad !== command) return;
+              await player.load(streamUrl, startTime, streamType || undefined);
+            }
+          } else {
+            await player.load(streamUrl, startTime, streamType || undefined);
+          }
           if (app.activeLoad !== command) return;
           pushLog("info", "Stream " + (i + 1) + " loaded OK");
           refreshTrackControls();
@@ -1219,6 +1258,9 @@
         } catch (error) {
           pushLog("err", error instanceof Error ? error.message : String(error));
         }
+        break;
+      case "preload":
+        prepareNext(command);
         break;
       case "load":
         pushLog("ws-recv", "<< load", {
@@ -1334,6 +1376,7 @@
     });
 
     socket.addEventListener("close", () => {
+      cancelPreload();
       if (app.ws === socket) app.ws = null;
       setConnected(false);
       pushLog("info", "WebSocket disconnected, reconnecting in 1.5s...");

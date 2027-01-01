@@ -546,7 +546,7 @@ fn header_map(map: &HashMap<String, String>) -> HeaderMap {
 ///
 /// `collect_routes` and `rewrite_streams` must agree on this so the registered
 /// routes and the rewritten URLs line up.
-fn manifest_kind_for(stream: &PlaybackStream) -> Option<ManifestKind> {
+pub(crate) fn manifest_kind_for(stream: &PlaybackStream) -> Option<ManifestKind> {
     match &stream.source {
         StreamSource::Url(url) => {
             let kind = infer_manifest_kind(Some(&stream.content_type), url);
