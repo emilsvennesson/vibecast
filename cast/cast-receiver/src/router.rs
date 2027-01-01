@@ -92,6 +92,13 @@ pub enum Event {
     Stopped,
 }
 
+/// Complete an asynchronous preparation on the router task only if the
+/// requesting sender is still connected and the launch is still current.
+pub type Activation<H> = Box<dyn FnOnce(&mut H) + Send>;
+pub type Preparation<H> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<Activation<H>, SessionError>> + Send>,
+>;
+
 /// Calls are ordered per receiver. Delegate slow work to a task and return its
 /// result through next_input, which must be safe to cancel while waiting.
 #[async_trait]
@@ -100,6 +107,13 @@ pub trait Handler: Send + Sync + 'static {
     fn supports(&self, app_id: &str) -> bool;
     fn available(&self, app_id: &str) -> bool {
         self.supports(app_id)
+    }
+    /// Optional work to complete before replacing the current application.
+    fn prepare(&self, _app_id: &str) -> Option<Preparation<Self>>
+    where
+        Self: Sized,
+    {
+        None
     }
     async fn launch(
         &mut self,
@@ -120,7 +134,15 @@ struct Session {
     peers: watch::Sender<Peers>,
 }
 
+struct Pending<H> {
+    connection: u64,
+    source: String,
+    request: LaunchRequest,
+    task: tokio_util::task::AbortOnDropHandle<Result<Activation<H>, SessionError>>,
+}
+
 struct Router<H> {
+    pending: Option<Pending<H>>,
     identity: DeviceIdentity,
     volume: Volume,
     host: H,
@@ -138,6 +160,7 @@ pub async fn run<H: Handler>(
     mut stop: oneshot::Receiver<()>,
 ) {
     let mut router = Router {
+        pending: None,
         identity,
         volume,
         host,
@@ -148,6 +171,15 @@ pub async fn run<H: Handler>(
     loop {
         tokio::select! {
             _ = &mut stop => break,
+            prepared = async { (&mut router.pending.as_mut().unwrap().task).await }, if router.pending.is_some() => {
+                let pending = router.pending.take().unwrap();
+                if let Ok(Ok(activate))=prepared {
+                    activate(&mut router.host);
+                    router.activate(pending.connection,&pending.source,pending.request).await;
+                } else {
+                    router.reject(&pending).await;
+                }
+            }
             input = router.host.next_input() => router.host.input(input).await,
             event = events.recv() => match event {
                 None => break,
@@ -168,6 +200,9 @@ pub async fn run<H: Handler>(
 
 impl<H: Handler> Router<H> {
     async fn disconnect(&mut self, id: u64) {
+        if self.pending.as_ref().is_some_and(|p| p.connection == id) {
+            self.pending = None;
+        }
         self.connections.remove(&id);
         self.subscriptions.retain(|(conn, _), _| *conn != id);
         for (sid, session) in &self.sessions {
@@ -285,6 +320,9 @@ impl<H: Handler> Router<H> {
             }
             ReceiverRequest::Launch(r) => self.handle_launch(conn_id, source, r).await,
             ReceiverRequest::Stop(r) => {
+                if let Some(p) = self.pending.take() {
+                    self.reject(&p).await;
+                }
                 self.stop_session(&r.session_id).await;
                 let response = self.receiver_status(r.request_id);
                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
@@ -311,6 +349,9 @@ impl<H: Handler> Router<H> {
                 .await;
             return;
         }
+        if let Some(p) = self.pending.take() {
+            self.reject(&p).await;
+        }
         // Like a Chromecast, re-launching the running app joins it instead of
         // restarting it, so a reconnecting sender resumes the same session.
         if self
@@ -324,6 +365,25 @@ impl<H: Handler> Router<H> {
             return;
         }
 
+        if let Some(work) = self.host.prepare(&request.app_id) {
+            self.pending = Some(Pending {
+                connection: conn_id,
+                source: source.into(),
+                request,
+                task: tokio_util::task::AbortOnDropHandle::new(tokio::spawn(work)),
+            });
+            return;
+        }
+        self.activate(conn_id, source, request).await;
+    }
+
+    async fn reject(&self, p: &Pending<H>) {
+        let response = LaunchErrorResponse::new(p.request.request_id, "Application launch failed");
+        self.send_to(p.connection, RECEIVER_0, &p.source, ns::RECEIVER, &response)
+            .await;
+    }
+
+    async fn activate(&mut self, conn_id: u64, source: &str, request: LaunchRequest) {
         // LAUNCH replaces the current app: stop existing sessions first.
         for session_id in self.sessions.keys().cloned().collect::<Vec<_>>() {
             self.stop_session(&session_id).await;
