@@ -259,7 +259,11 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual(clock(6), 14)
         update(2, 16)
         self.assertEqual(clock(14), 22)
+        # Two playlist refreshes can arrive before the first clock change.
+        update(2, 24)
         self.assertEqual(clock(7), 23)
+        self.assertEqual(clock(8), 24)
+        self.assertEqual(clock(1), 25)
         player._player.seekTime.assert_not_called()
 
     def test_window_relative_seek_reports_presentation_time(self):
