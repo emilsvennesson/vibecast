@@ -135,7 +135,7 @@ class StreamProtocolTests(unittest.TestCase):
         service._send_payload = Mock()
         service._execute_json_rpc = Mock(side_effect=[
             {"tempo": 1.0},
-            {"audiostreams": [{"index": 3, "language": "sv"}],
+            {"audiostreams": [{"index": 3, "language": "sv"}, {"index": 4, "language": "en"}],
              "currentaudiostream": {"index": 3}, "subtitles": None},
             {"tempo": 1.25},
         ])
@@ -147,10 +147,12 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual(media["activeTrackIds"], [2])
         service._handle_command({"type": "tracks", "sessionId": "other", "activeTrackIds": [1]})
         service._player.setSubtitles.assert_not_called()
-        service._handle_command({"type": "tracks", "sessionId": "session", "activeTrackIds": [1, 2]})
-        service._player.setAudioStream.assert_called_once_with(3)
+        service._handle_command({"type": "tracks", "sessionId": "session", "activeTrackIds": [1]})
+        self.assertEqual(service._send_payload.call_args.args[0]["activeTrackIds"], [1, 2])
+        service._handle_command({"type": "tracks", "sessionId": "session", "activeTrackIds": [1, 3]})
+        service._player.setAudioStream.assert_called_once_with(4)
         service._player.setSubtitles.assert_called_once_with("https://example.test/a.vtt")
-        service._player.showSubtitles.assert_called_once_with(True)
+        service._player.showSubtitles.assert_called_with(True)
         self.assertEqual(service._send_payload.call_args.args[0]["loadId"], 2)
         service._handle_command({"type": "rate", "sessionId": "session", "playbackRate": 1.25})
         service._execute_json_rpc.assert_called_with("Player.SetTempo", {"playerid": 1, "tempo": 1.25})

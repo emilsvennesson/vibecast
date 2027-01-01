@@ -1483,6 +1483,8 @@ class VibecastService:
                     (props.get(current) or {}).get("index") == stream["index"]
                 ):
                     selected.append(track["trackId"])
+                    if kind == "AUDIO":
+                        media["activeAudioId"] = track["trackId"]
         media["tracks"] = tracks
         media.setdefault("activeTrackIds", selected)
 
@@ -1494,7 +1496,7 @@ class VibecastService:
             })
         if command == "rate" or not media.get("tracks"):
             return
-        selected = media["activeTrackIds"]
+        selected = list(media["activeTrackIds"])
         subtitles = False
         for track in media["tracks"]:
             ident = track["trackId"]
@@ -1502,16 +1504,24 @@ class VibecastService:
                 continue
             index = self._stream_indices.get(ident)
             if track["type"] == "AUDIO" and index is not None:
-                self._player.setAudioStream(index)
+                if media.get("activeAudioId") != ident:
+                    self._player.setAudioStream(index)
+                    media["activeAudioId"] = ident
             elif track["type"] == "TEXT":
                 url = track.get("trackContentId", "")
                 if index is not None:
                     self._player.setSubtitleStream(index)
+                    media.pop("externalSubtitle", None)
                 elif urlparse(url).scheme in ("http", "https"):
-                    self._player.setSubtitles(self._rewrite_if_loopback(url))
+                    if media.get("externalSubtitle") != ident:
+                        self._player.setSubtitles(self._rewrite_if_loopback(url))
+                        media["externalSubtitle"] = ident
                 else:
                     continue
                 subtitles = True
+        # A text-only selection leaves the current audio stream playing.
+        if "activeAudioId" in media and media["activeAudioId"] not in selected:
+            selected.append(media["activeAudioId"])
         if self._player.isPlayingVideo():
             self._player.showSubtitles(subtitles)
         self._send_payload({"type": "tracks", "sessionId": self._active_session_id,
