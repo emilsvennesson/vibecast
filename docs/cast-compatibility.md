@@ -380,8 +380,13 @@ priority. It resolves VAST when entering a client-stitched break. Both take
 inline XML or HTTP(S) ad tags. Supported schedules include start, end,
 clock offsets and percentages with known duration. The resolver handles
 linear creatives, sequenced inline ads and a chain of up to five wrappers.
-It ranks media by resolution within the player's reported bounds, then by
-bitrate. The sender sees generated IDs, titles, durations and skip thresholds.
+It filters declared media codecs and dimensions against the player profile,
+then ranks candidates by resolution and bitrate. A failed open can try up
+to seven alternatives with fresh load IDs before advancing to the next ad.
+If a candidate has a fallback, an end report at zero before half the
+declared duration has elapsed is treated as a failed open. This heuristic
+depends on accurate duration metadata. The sender sees generated IDs,
+titles, durations and skip thresholds.
 The generated media URL stays private. The two-sender `test vast` fixture
 has passed on Chrome and Kodi with both receiver paths.
 
@@ -391,15 +396,14 @@ registration per playback. Player progress drives these events. Tracking is
 best effort and runs outside the hub. Downloaded receivers can inspect
 creative IDs with `getCreativeInfoByClipId` and rewrite or suppress requests
 with an asynchronous `setVastTrackingInterceptor`. The fixture checks local
-HTTP requests for a skipped pre-roll and, on real players, a naturally
-completed mid-roll. It also checks that tracking URLs stay out of status.
+HTTP requests for a skipped pre-roll and a naturally completed mid-roll. It also checks that tracking URLs stay out of status.
 
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed error events, VAST error reporting, tracking macros,
   offset-based progress events and pause/resume tracking.
 - Handle mixed wrapper pods, fallback creatives, recurring VMAP breaks,
-  percentages with initially unknown duration and codec-aware selection.
+  percentages with initially unknown duration and codec level constraints.
 
 ### Tracks and live media
 

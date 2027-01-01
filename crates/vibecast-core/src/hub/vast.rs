@@ -4,7 +4,7 @@ use cast_messages::AdSchedule;
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{json, Value};
 use std::time::Duration;
-use vibecast_sdk::{PlaybackMedia, PlayerCapabilities};
+use vibecast_sdk::{PlaybackMedia, PlaybackStream, PlayerCapabilities};
 
 const MAX_XML: usize = 1024 * 1024;
 const MAX_ADS: usize = 64;
@@ -153,6 +153,7 @@ pub(super) struct Ad {
     pub clip: Value,
     pub creative: Value,
     pub tracking: Tracking,
+    pub alternatives: Vec<PlaybackStream>,
 }
 
 #[derive(Clone, Default)]
@@ -250,6 +251,33 @@ pub(super) async fn send(urls: Vec<String>) {
         .await;
 }
 
+fn supported_codecs(file: Node<'_, '_>, caps: &PlayerCapabilities) -> bool {
+    let Some(list) = file.attribute("codec").or_else(|| file.attribute("codecs")) else {
+        return true;
+    };
+    list.split(',').all(|codec| {
+        let lower = codec.trim().to_ascii_lowercase();
+        let name = match lower.split('.').next().unwrap_or_default() {
+            "avc1" | "avc3" | "h264" => "h264",
+            "hvc1" | "hev1" | "h265" => "hevc",
+            "vp09" => "vp9",
+            "av01" => "av1",
+            "mp4a" if lower.starts_with("mp4a.a5") => "ac3",
+            "mp4a" if lower.starts_with("mp4a.a6") => "eac3",
+            "mp4a" => "aac",
+            "ac-3" => "ac3",
+            "ec-3" => "eac3",
+            "" => return true,
+            other => other,
+        };
+        caps.audio_codecs.iter().any(|c| c == name)
+            || (file
+                .attribute("type")
+                .is_some_and(|t| !t.starts_with("audio/"))
+                && caps.supports_video_codec(name))
+    })
+}
+
 fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> Option<Ad> {
     let creatives = child(ad, "Creatives")?;
     let linear = creatives
@@ -258,7 +286,7 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> O
         .next()?;
     let duration = offset(text(linear, "Duration")?, None).filter(|v| *v > 0.)?;
     let max = &caps.max_resolution;
-    let file = child(linear, "MediaFiles")?
+    let mut files: Vec<_> = child(linear, "MediaFiles")?
         .children()
         .filter(|n| {
             n.tag_name().name() == "MediaFile"
@@ -274,16 +302,24 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> O
                                 | "application/vnd.apple.mpegurl"
                         )
                 })
+                && supported_codecs(*n, caps)
                 && number(*n, "width") <= max.width
                 && number(*n, "height") <= max.height
         })
-        .max_by_key(|n| {
-            (
-                number(*n, "height"),
-                number(*n, "width"),
-                number(*n, "bitrate"),
-            )
-        })?;
+        .collect();
+    files.sort_by_cached_key(|n| {
+        std::cmp::Reverse((
+            number(*n, "height"),
+            number(*n, "width"),
+            number(*n, "bitrate"),
+        ))
+    });
+    let (file, rest) = files.split_first()?;
+    let alternatives = rest
+        .iter()
+        .take(7)
+        .filter_map(|n| Some(PlaybackStream::url(n.text()?.trim(), n.attribute("type")?)))
+        .collect();
     let mut clip = json!({"contentId":file.text()?.trim(),"contentType":file.attribute("type")?,"duration":duration});
     if let Some(title) = text(ad, "AdTitle") {
         clip["title"] = title.into();
@@ -325,6 +361,7 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> O
     tracking.duration = duration;
     tracking.collect(ad, Some(linear));
     Some(Ad {
+        alternatives,
         clip,
         creative: info,
         tracking,
@@ -383,8 +420,8 @@ mod tests {
         <Duration>00:00:10.500</Duration>
         <VideoClicks><ClickThrough>https://example.org/click</ClickThrough></VideoClicks>
         <MediaFiles>
-        <MediaFile type="video/mp4" height="2160">https://example.org/uhd</MediaFile>
-        <MediaFile type="video/mp4" height="1080" bitrate="8000">https://example.org/hd</MediaFile>
+        <MediaFile type="video/mp4" height="2160" codec="av01.0.12M.08">https://example.org/uhd</MediaFile>
+        <MediaFile type="video/mp4" height="1080" bitrate="8000" codec="avc1.640028,mp4a.40.2">https://example.org/hd</MediaFile>
         <MediaFile type="video/mp4" height="1080" bitrate="4000">https://example.org/low</MediaFile>
         <MediaFile type="video/mp4" height="1080" bitrate="9000">file:///invalid</MediaFile>
         </MediaFiles></Linear></Creative></Creatives></InLine></Ad></VAST>"#;
@@ -405,6 +442,10 @@ mod tests {
         let mut caps = PlayerCapabilities::default();
         let clips = resolve(request.clone(), &caps).await;
         assert_eq!(clips.len(), 1);
+        assert_eq!(
+            clips[0].alternatives,
+            vec![PlaybackStream::url("https://example.org/low", "video/mp4")]
+        );
         assert_eq!(clips[0].clip["contentId"], "https://example.org/hd");
         assert_eq!(
             clips[0].clip["clickThroughUrl"],
@@ -412,6 +453,11 @@ mod tests {
         );
         assert_eq!(clips[0].clip["whenSkippable"], 2.625);
         caps.max_resolution = vibecast_sdk::Resolution::new(3840, 2160);
+        assert_eq!(
+            resolve(request.clone(), &caps).await[0].clip["contentId"],
+            "https://example.org/hd"
+        );
+        caps.video_codecs.push("av1".into());
         assert_eq!(
             resolve(request.clone(), &caps).await[0].clip["contentId"],
             "https://example.org/uhd"

@@ -80,7 +80,8 @@ class Origin(BaseHTTPRequestHandler):
               <v:AdBreak timeOffset="00:00:08" breakId="middle" breakType="linear">
                 <v:AdSource><v:VASTAdData><VAST><Ad><InLine><Creatives><Creative><Linear>
                   <Duration>00:00:02</Duration><MediaFiles>
-                    <MediaFile type="audio/wav">{root}/short-ad.wav</MediaFile>
+                    <MediaFile type="audio/wav" bitrate="320">{root}/ad-error.wav</MediaFile>
+                    <MediaFile type="audio/wav" bitrate="160">{root}/short-ad.wav</MediaFile>
                   </MediaFiles>
                   <TrackingEvents>
                     <Tracking event="firstQuartile">{root}/track/25</Tracking>
@@ -308,12 +309,26 @@ def respond(ws, root):
         action = cmd["type"]
         if action == "load":
             url = cmd["media"]["streams"][0]["url"]
-            if url not in (root + "/audio.wav", root + "/second.wav"):
+            if url == root + "/ad-error.wav":
+                # A failed open can produce a zero-time start and premature EOF.
+                report = {"type": "state", "sessionId": cmd["sessionId"],
+                          "loadId": cmd["media"]["loadId"], "currentTime": 0}
+                ws.send(json.dumps(dict(report, playerState="PLAYING")))
+                for _ in range(2):
+                    ws.send(json.dumps(dict(report, playerState="IDLE", idleReason="FINISHED")))
+                continue
+            if url not in (root + "/audio.wav", root + "/second.wav", root + "/short-ad.wav"):
                 raise ValueError("unexpected audio route")
             with urlopen(url, timeout=5) as response:
                 if response.read()[:4] != b"RIFF":
                     raise ValueError("not audio")
             media = cmd["media"]
+            if url == root + "/short-ad.wav":
+                report = {"type": "state", "sessionId": cmd["sessionId"],
+                          "loadId": media["loadId"], "duration": 2}
+                ws.send(json.dumps(dict(report, playerState="PLAYING", currentTime=1)))
+                ws.send(json.dumps(dict(report, playerState="IDLE", currentTime=2, idleReason="FINISHED")))
+                continue
             for track in media.get("tracks", []):
                 if track["type"] == "TEXT":
                     with urlopen(track["trackContentId"], timeout=5) as response:
@@ -521,13 +536,15 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
         wait_for("programme after VAST", lambda: playing(None))
         assert status(peer)["mediaSessionId"] == entry["mediaSessionId"]
         expected = ["inline", "start", "skip"] + ([] if dynamic else ["wrapper"])
+        media_request(cast, "SEEK", currentTime=15)
         if player:
-            media_request(cast, "SEEK", currentTime=15)
             wait_for("inline VAST", lambda: playing("GENERATED:1"))
             assert status(peer)["breakStatus"]["breakId"] == "middle"
-            wait_for("programme after mid-roll", lambda: playing(None) and
-                     15.3 < status(peer)["currentTime"] < 20)
-            expected.extend(["25", "50", "75", "end"])
+            assert origin.failed_ad.is_set()
+        wait_for("programme after mid-roll", lambda: playing(None) and
+                 (15.3 if player else 15) <= status(peer)["currentTime"] < 20)
+        assert origin.short_ad.is_set()
+        expected.extend(["25", "50", "75", "end"])
         urls = sorted("/track/" + key + ("?ok" if dynamic else "") for key in expected)
         wait_for("VAST tracking", lambda: len(origin.beacons) >= len(urls))
         assert sorted(origin.beacons) == urls, origin.beacons

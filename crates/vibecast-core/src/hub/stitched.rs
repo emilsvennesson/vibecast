@@ -81,8 +81,9 @@ impl Resolution {
 
 pub(super) struct Stitched {
     private: HashMap<String, Value>,
-    tracking: HashMap<String, vast::Tracking>,
+    generated: HashMap<String, vast::Ad>,
     active_tracking: Option<vast::Tracking>,
+    retry: Option<(std::time::Instant, PlaybackMedia)>,
     selected: Vec<usize>,
     omitted: Vec<String>,
     main: PlaybackMediaPayload,
@@ -117,8 +118,9 @@ impl Session {
         payload.preload_id = None;
         self.stitched = Some(Stitched {
             private,
-            tracking: HashMap::new(),
+            generated: HashMap::new(),
             active_tracking: None,
+            retry: None,
             main: payload.clone(),
             selected: vec![],
             omitted: vec![],
@@ -235,13 +237,12 @@ impl Session {
                     index..=index,
                     generated.iter().map(|ad| ad.clip["id"].clone()),
                 );
-                for ad in generated {
-                    let mut clip = ad.clip;
+                for mut ad in generated {
+                    let mut clip = ad.clip.clone();
                     let name = clip["id"].as_str()?.to_owned();
-                    creatives.insert(name.clone(), ad.creative);
-                    stitched.tracking.insert(name.clone(), ad.tracking);
+                    creatives.insert(name.clone(), ad.creative.take());
+                    stitched.generated.insert(name.clone(), ad);
                     // Queue snapshots and status carry only a public identifier.
-                    stitched.private.insert(name.clone(), clip.clone());
                     clip["contentId"] = name.into();
                     ads.break_clips.push(clip);
                 }
@@ -280,6 +281,9 @@ impl Session {
                     vec![PlaybackStream::url(url, mime)],
                     StreamType::Buffered,
                 );
+                if let Some(ad) = stitched.generated.get(key) {
+                    media.streams.extend(ad.alternatives.iter().cloned());
+                }
                 media.title = clip["title"].as_str().map(str::to_owned);
                 media.duration = clip["duration"].as_f64();
 
@@ -327,8 +331,10 @@ impl DeviceHub {
                     .filter(|id| seen.insert(*id))
                     .filter_map(|id| {
                         stitched
-                            .private
+                            .generated
                             .get(id)
+                            .map(|ad| &ad.clip)
+                            .or_else(|| stitched.private.get(id))
                             .or_else(|| ads.break_clips.iter().find(|clip| clip["id"] == id))
                             .cloned()
                     })
@@ -387,12 +393,13 @@ impl DeviceHub {
         c.generation += 1;
         let generation = c.generation;
         stitched.active_tracking = None;
+        stitched.retry = None;
         let clip = stitched.clips.pop_front();
         let mut payload = if let Some(mut clip) = clip {
             if let Some(prev) = previous.filter(|p| p.break_id == clip.status.break_id) {
                 stitched.elapsed = prev.current_break_time;
             } else {
-                stitched.elapsed = 0.;
+                stitched.elapsed = clip.status.current_break_time;
             }
             clip.media.autoplay = stitched.main.autoplay;
             clip.status.current_break_time = stitched.elapsed;
@@ -410,8 +417,19 @@ impl DeviceHub {
                     .and_then(|br| br["position"].as_f64())
                     .unwrap_or(stitched.main.start_time)
             };
-            stitched.active_tracking = stitched.tracking.get(&clip.status.break_clip_id).cloned();
+            stitched.active_tracking = stitched
+                .generated
+                .get(&clip.status.break_clip_id)
+                .map(|ad| ad.tracking.clone());
             c.client_break = Some(clip.status);
+            // Give each candidate a fresh load ID so late error callbacks
+            // cannot end the replacement or advance to the next ad.
+            if clip.media.streams.len() > 1 {
+                let remaining = clip.media.streams.split_off(1);
+                let mut retry = clip.media.clone();
+                retry.streams = remaining;
+                stitched.retry = Some((std::time::Instant::now(), retry));
+            }
             self.attach_proxies(id, &route, generation, clip.media).1
         } else if stitched.post {
             let end = stitched.main.start_time;
@@ -460,6 +478,23 @@ impl DeviceHub {
         self.notify_app(id).await;
     }
 
+    async fn clip_failed(&mut self, id: &str) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let Some(stitched) = session.stitched.as_mut() else {
+            return;
+        };
+        if let Some((_, media)) = stitched.retry.take() {
+            if let Some(mut status) = session.coordinator.client_break.take() {
+                status.current_break_time = stitched.elapsed;
+                status.current_break_clip_time = 0.;
+                stitched.clips.push_front(Clip { media, status });
+            }
+        }
+        self.next_clip(id, 0).await;
+    }
+
     pub(super) async fn clip_report(&mut self, id: &str, report: PlayerReport) {
         let PlayerReport::State {
             player_state,
@@ -470,10 +505,14 @@ impl DeviceHub {
         } = report
         else {
             if matches!(report, PlayerReport::Error { .. }) {
-                self.next_clip(id, 0).await;
+                self.clip_failed(id).await;
             }
             return;
         };
+        if idle_reason == Some(IdleReason::Error) {
+            self.clip_failed(id).await;
+            return;
+        }
         if matches!(
             idle_reason,
             Some(IdleReason::Cancelled | IdleReason::Interrupted)
@@ -491,6 +530,25 @@ impl DeviceHub {
         let Some(ad) = &mut c.client_break else {
             return;
         };
+        // Some decoders report PLAYING at zero and then EOF for an
+        // unopenable file. Wait for progress before discarding alternatives
+        // or firing impressions. Short clips can legitimately end between
+        // samples, so only retry when EOF arrives before the clip could end.
+        if let Some((opened, candidate)) = &stitched.retry {
+            if current_time == 0. {
+                if player_state == PlayerState::Playing {
+                    return;
+                }
+                if idle_reason == Some(IdleReason::Finished)
+                    && candidate
+                        .duration
+                        .is_some_and(|d| opened.elapsed().as_secs_f64() < d / 2.)
+                {
+                    self.clip_failed(id).await;
+                    return;
+                }
+            }
+        }
         // Some players report their last periodic sample at EOF.
         let elapsed = if idle_reason == Some(IdleReason::Finished) {
             duration.unwrap_or(current_time).max(current_time)
@@ -499,6 +557,7 @@ impl DeviceHub {
         };
         let finished = idle_reason == Some(IdleReason::Finished);
         if player_state == PlayerState::Playing || finished {
+            stitched.retry = None;
             if let Some(t) = &mut stitched.active_tracking {
                 let urls = t.progress(elapsed, finished);
                 if !urls.is_empty() {
