@@ -99,7 +99,7 @@ def exercise(cast, origin, request):
         for path in ("/left.wav", "/right.wav", "/left.flac")
     ]
     request(cast, "QUEUE_LOAD", items=items)
-    if hasattr(origin, "recording"):
+    if hasattr(origin, "read_signal"):
         wait_for(
             "Kodi playback",
             lambda: cast.media_controller.status.player_state == "PLAYING",
@@ -114,7 +114,7 @@ def exercise(cast, origin, request):
             35,
         )
         time.sleep(2)
-        origin.gaps = measure(origin.recording.read_bytes(), origin.seconds * 48000)
+        origin.gaps = measure(origin.read_signal(), origin.seconds * 48000)
     else:
         wait_for(
             "decoded left, right and left channels", lambda: len(origin.gaps) == 3, 32
@@ -165,11 +165,15 @@ def kodi(stack, origin, bridge, installed):
         ignore=shutil.ignore_patterns("__pycache__", "tests"),
     )
     shutil.copy(tools / "kodi-gap.sh", root)
-    output = root / "output"
-    output.mkdir()
-    origin.recording = output / "audio.raw"
-    origin.meter = clips(origin.seconds)
     name = "vibecast-gap-" + uuid.uuid4().hex
+    if origin.measure_switch:
+        import track_probe
+        track_probe.kodi(addons, origin)
+    else:
+        origin.meter = clips(origin.seconds)
+    origin.read_signal = lambda: subprocess.check_output(
+        ["docker", "exec", name, "cat", "/output/audio.raw"], timeout=10
+    )
     subprocess.run(
         [
             "docker",
@@ -181,9 +185,8 @@ def kodi(stack, origin, bridge, installed):
             name,
             "-v",
             f"{root}:/fixture:ro",
-            "-v",
-            f"{output}:/output",
-            "vibecast-kodi-gap",
+            "--tmpfs", "/output:size=32m",
+            "vibecast-kodi22",
             "sh",
             "/fixture/kodi-gap.sh",
             str(bridge),

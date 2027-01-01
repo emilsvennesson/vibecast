@@ -790,11 +790,10 @@ impl Presentation {
                     let time = time.parse::<u64>().ok()?;
                     let index = track.segments.partition_point(|(f, _)| f.end <= time);
                     let start = start.parse().ok()?;
-                    let limit = end.parse().ok()?;
-                    if start >= limit {
+                    let end = end.parse().ok()?;
+                    if time < start || time >= end {
                         return None;
                     }
-                    let end = if time < start { start } else { limit };
                     let (f, bytes) = track.segments.get(index)?;
                     if f.start == time && f.end <= end {
                         return Some((bytes.clone(), mime));
@@ -1061,6 +1060,25 @@ mod tests {
         assert_eq!(source.read("video-3073.m4s").unwrap().0, fragment(3073));
         assert!(source.read("video-6144.m4s").is_none());
         assert!(source.read("video-7168.m4s").unwrap().0.ends_with(b"cdef"));
+    }
+
+    #[test]
+    fn audio_frame_crossing_a_period_is_only_served_in_the_first_period() {
+        let source = Presentation::default();
+        let mut audio = track();
+        audio.init.as_mut().unwrap().media_time = 0;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), audio);
+        source.append("audio", &fragment(0)).unwrap();
+        let (before, _) = source.read("audio-0-0-1500.m4s").unwrap();
+        assert!(before.ends_with(b"mdatabcd"));
+        assert!(source.read("audio-1024-1500-3072.m4s").is_none());
+        let (after, _) = source.read("audio-2048-1500-3072.m4s").unwrap();
+        assert!(after.ends_with(b"mdatef"));
     }
 
     #[test]

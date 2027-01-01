@@ -99,7 +99,7 @@ def main():
     test = sub.add_parser("test")
     test.add_argument(
         "scenario",
-        choices=[*IDS, "custom", "reference", "queue", "controls", "vast", "live", "stitched", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-mux", "mse-window", "mse-seek", "gap", "gapless"],
+        choices=[*IDS, "custom", "reference", "queue", "controls", "vast", "live", "stitched", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-audio", "mse-mux", "mse-window", "mse-seek", "gap", "gapless"],
         nargs="?",
     )
     test.add_argument(
@@ -188,11 +188,13 @@ def main():
         if args.host or args.device or args.port or bool(args.scenario) == args.all:
             parser.error("test uses loopback only. Specify one scenario or --all")
         if args.kodi_gap:
-            if args.scenario not in ("gap", "gapless"):
-                parser.error("--kodi-gap requires gap")
+            if args.scenario not in ("gap", "gapless", "mse-audio"):
+                parser.error("--kodi-gap requires gap, gapless or mse-audio")
             args.kodi = args.kodi_gap
         if args.scenario in ("gap", "gapless") and (not (args.chrome or args.kodi_gap) or args.cors or args.android):
             parser.error("gap requires --chrome or --kodi-gap without --cors")
+        if args.scenario == "mse-audio" and (not args.kodi_gap or args.cors or args.android):
+            parser.error("mse-audio requires a Docker fixture via --kodi-gap")
         if args.cors and not (args.chrome or args.kodi):
             parser.error("--cors requires --chrome or --kodi")
         if args.force_relay and not args.kodi:
@@ -216,7 +218,7 @@ def main():
             run(
                 name,
                 args.chrome,
-                args.dynamic or name in ("custom", "reference", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-mux", "mse-window", "mse-seek"),
+                args.dynamic or name in ("custom", "reference", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-audio", "mse-mux", "mse-window", "mse-seek"),
                 args.cors,
                 args.reference,
                 args.android,

@@ -73,7 +73,7 @@ class ObservedService(VibecastService):
             return
         stream = self._execute_json_rpc("Player.GetProperties", {
             "playerid": 1, "properties": ["currentvideostream"],
-        }).get("currentvideostream", {})
+        }).get("currentvideostream") or {}
         size = (stream.get("width", 0), stream.get("height", 0))
         if size != self.seen and all(size):
             self.seen = size

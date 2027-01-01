@@ -311,8 +311,10 @@ With [the isolated Kodi fixture](../tools/sender/README.md#measure-kodi-audio-tr
 on Linux Kodi 21.2, both receiver paths passed seven-second WAV to WAV and
 WAV to FLAC transitions with all 336,000 frames and zero intervening
 silent samples at 48 kHz. The two-second fallback preserved the samples
-with 300 ms between items. These tests cover the virtual sink, not HDMI
-or passthrough.
+with 300 ms between items. On Kodi 22 RC2 the seven-second queue passed
+on repeat, though one run counted 335,762 frames in the first clip.
+The cause of the short count remains unresolved. These measurements
+cover only the virtual sink.
 
 ### Ad breaks
 
@@ -543,10 +545,10 @@ description starts a new period at the first retained fragment using it.
 The previous initialization file remains available until its last fragment
 is removed. Each SegmentTimeline uses absolute track timestamps and
 `presentationTimeOffset` maps them to the period. When an AAC frame
-straddles a period boundary, both periods reference it. The next period
-addresses that frame separately so players can fetch the following audio
-independently. The MPD keeps a whole-second availability origin across
-updates so converting between track clocks does not introduce
+straddles a period boundary, only the period containing the frame's start
+publishes it. The next period begins audio at the following sample.
+The MPD keeps a whole-second availability origin across updates
+so converting between track clocks does not introduce
 fractional ticks. At end of stream the MPD becomes static. When the last
 samples overlap, the [DASH period](https://dashif.org/Guidelines-TimingModel/)
 ends at the earliest track end. All sample starts remain inside the period
@@ -577,7 +579,13 @@ group metadata at the cut.
 six seconds. The sender checks both resolutions in Chrome and a disposable
 Kodi instance. FFmpeg verifies the timestamps and dimensions of all 288
 video frames and checks for missing or duplicated AAC packets across the
-two periods. This test does not measure rendered audio continuity.
+two periods. The separate `test mse-audio` probe measures rendered audio
+at that boundary in a disposable Kodi 22 container using a private null sink.
+Kodi 22 RC2 with InputStream Adaptive 22.3.24 showed zero net sample shift
+at 48 kHz in one isolated run. Repeats showed a three-sample shift and
+an inconclusive signal match. A concurrent run with both desktop players
+showed a 2.086 s delay. The cause is unresolved. Packet continuity is
+verified, but rendered continuity remains unconfirmed.
 
 `test mse-mux` sends both tracks in one fragmented MP4. Chrome and desktop
 Kodi play a 12-second input clipped at 11.5 seconds. The simulated player

@@ -159,7 +159,7 @@ impl Track {
         })
     }
 
-    // Find complete samples intersecting a period without copying the
+    // Find samples starting within a period without copying the
     // payload during MPD refresh. Only encode the cut when it is requested.
     pub(super) fn audio_slice(&self, index: usize, start: u64, end: u64) -> Option<AudioSlice<'_>> {
         let (f, bytes) = self.segments.get(index)?;
@@ -173,7 +173,7 @@ impl Track {
         init.fragment(&moof, |sample| {
             if sample.timestamp >= end {
                 stop.get_or_insert(sample);
-            } else if sample.timestamp.saturating_add(u64::from(sample.duration)) > start {
+            } else if sample.timestamp >= start {
                 first.get_or_insert(sample);
             }
         })?;

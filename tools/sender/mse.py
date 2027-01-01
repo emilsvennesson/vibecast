@@ -14,6 +14,10 @@ from sender import IDS, launch, send, wait_for
 
 
 def generate(stack, origin, rolling, muxed, switch):
+    signal = "sine=frequency=523:sample_rate=48000"
+    if origin.measure_switch:
+        import continuity
+        signal = continuity.SIGNAL
     origin.switch = switch
     origin.muxed = muxed
     origin.rolling = rolling
@@ -27,7 +31,7 @@ def generate(stack, origin, rolling, muxed, switch):
               ["-f", "dash", "-seg_duration", "2", str(root / "media.mpd")])
     command = [
         "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
-        "-f", "lavfi", "-i", "sine=frequency=523:sample_rate=48000",
+        "-f", "lavfi", "-i", signal,
         "-t", "40" if rolling else "12", "-c:v", "libx264", "-profile:v", "baseline",
         "-level", "4.1" if rolling else "3.0", *rate,
         "-g", "48", "-sc_threshold", "0", "-c:a", "aac",
@@ -293,6 +297,9 @@ def exercise(cast, origin, player, recover):
             assert decoded["frames"] >= (850 if origin.rolling else 200) and decoded["audio"] > 0, decoded
         wait_for("natural end", lambda: mc.status.player_state == "IDLE"
                  and mc.status.idle_reason == "FINISHED", 15)
+        if origin.measure_switch:
+            import continuity
+            continuity.check(origin)
         if origin.switch and hasattr(origin, "resolutions"):
             assert origin.resolutions == [(320, 180), (640, 360)], origin.resolutions
         if origin.rolling:
@@ -370,7 +377,8 @@ def inspect_switch(origin):
             scale = int(template.attrib["timescale"])
             assert int(template.attrib["presentationTimeOffset"]) == start * scale
             segments = template.findall("{*}SegmentTimeline/{*}S")
-            assert int(segments[0].attrib["t"]) <= start * scale
+            first = int(segments[0].attrib["t"])
+            assert first == (282 * 1024 if kind == "audio" and i else start * scale)
             assert int(segments[-1].attrib["t"]) + int(segments[-1].attrib["d"]) >= (start + 6) * scale
             urls = [template.attrib["initialization"], *(template.attrib["media"].replace("$Time$", s.attrib["t"]) for s in segments)]
             data = bytearray()
@@ -394,9 +402,9 @@ def inspect_switch(origin):
                 assert (frame["width"], frame["height"]) == (320*(i+1), 180*(i+1))
                 assert abs(float(frame["pts_time"]) - start - n/24) < 1e-6
     assert configs[0] != configs[1]
-    # Only the one AAC frame straddling six seconds occurs in both periods.
-    assert audio[0][-1] == audio[1][0] == 281 * 1024, (audio[0][-3:], audio[1][:3])
-    assert audio[0][:-1] + audio[1] == list(range(-1024, 12 * 48000, 1024))
+    # The AAC frame straddling six seconds must be decoded exactly once.
+    assert audio[0][-1] == 281 * 1024
+    assert audio[0] + audio[1] == list(range(-1024, 12 * 48000, 1024))
 
 
 def count_frames(origin, mpd, starts=None):

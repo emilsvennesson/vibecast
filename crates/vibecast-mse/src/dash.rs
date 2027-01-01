@@ -99,12 +99,18 @@ fn write_track(
     start: f64,
     stop: Option<f64>,
 ) -> std::io::Result<()> {
-    // A segment crossing a period boundary belongs to both periods.
-    // presentationTimeOffset keeps both copies on the same media clock.
+    // Keep absolute track timestamps across periods. Assign each AAC
+    // sample to the period containing its start, even if its tail crosses.
     let scale = track.init.as_ref().unwrap().scale;
     let ticks = |seconds: f64| (seconds * f64::from(scale)).round() as u64;
     let offset = ticks(start);
-    let first = track.segments.partition_point(|(f, _)| f.end <= offset);
+    let first = track.segments.partition_point(|(f, _)| {
+        if kind == "audio" {
+            f.last_pts < offset
+        } else {
+            f.end <= offset
+        }
+    });
     let last = stop.map_or(track.segments.len(), |t| {
         track.segments.partition_point(|(f, _)| f.start < ticks(t))
     });
@@ -190,19 +196,7 @@ fn write_timeline(
         let part = track
             .audio_slice(index, offset, limit)
             .ok_or(std::io::ErrorKind::InvalidData)?;
-        // A frame spanning the boundary can be buffered already. Give it
-        // a separate URL so the remaining audio is independently addressable.
-        let mut start = part.first.timestamp;
-        if start < offset {
-            let end = start
-                .saturating_add(u64::from(part.first.duration))
-                .min(part.end);
-            segment(start, end)?;
-            start = end;
-        }
-        if start < part.end {
-            segment(start, part.end)?;
-        }
+        segment(part.first.timestamp, part.end)?;
     }
     Ok(())
 }
