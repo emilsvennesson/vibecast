@@ -530,6 +530,15 @@ seekable interval to cover both the requested range and any buffered data.
 end, or an empty range if nothing is buffered. This affects the receiver
 page's `seekable` property. It does not declare the Cast stream live.
 
+`endOfStream()` updates duration to the highest buffered end. A continuous
+tail from the playhead can trigger `canplaythrough`. The readiness check
+allows up to one second of initial track skew while preserving the actual
+buffered timestamps. Network and decode failures expose `MediaError` on
+the affected element. Before metadata, either failure reports an
+unsupported source and detaches it. After metadata, the source remains
+ended and rejects additional appends. A failed parse also signals
+`error` and `updateend` on the affected buffer.
+
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
 timing, defaults and a media edit with an optional leading empty edit. A partial box stays pending

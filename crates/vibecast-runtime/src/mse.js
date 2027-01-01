@@ -1,5 +1,5 @@
 // Object URL revocation does not detach an already attached source.
-globalThis.__installMediaSource = (canDisplayType, position, load, durationChanged) => {
+globalThis.__installMediaSource = (canDisplayType, position, load, durationChanged, stop) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
@@ -25,13 +25,20 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   const last = r => r.end(r.length-1);
   const attached = new WeakMap();
   let pending = 0;
+  function coversPosition(el,index) {
+    const start = el.buffered.start(index);
+    // MSE presentation start time allows short initial track skew without
+    // changing the reported ranges. Never skip a gap between ranges.
+    return el.currentTime < el.buffered.end(index) &&
+      (start <= el.currentTime || (index === 0 && start <= 1));
+  }
   function start(source) {
     const el = source.element;
-    if (!source.requested || source.sent || !el.buffered.length) return;
+    if (el.error || !source.requested || source.sent || !el.buffered.length) return;
     if (source.refill != null) {
       let i = 0;
       while (i < el.buffered.length && el.buffered.end(i) <= el.currentTime) i++;
-      if (i === el.buffered.length || el.buffered.start(i) > el.currentTime) return;
+      if (i === el.buffered.length || !coversPosition(el,i)) return;
     }
     source.sent = true;
     load(el,source.id,source.duration,source.refill);
@@ -171,6 +178,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
     appendBuffer(data) {
       this.#check();
+      if (this.source.element.error) throw invalidState();
       if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw TypeError();
       const source = this.source;
       const incoming = pending + data.byteLength;
@@ -216,6 +224,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         fire(this,"updatestart");
         if (generation !== this.#generation) return;
         const ok = action();
+        const appendFailed = !ok && !this.#removing;
         this.#removing = false;
         pending -= this.#pending;
         this.#pending = 0;
@@ -223,6 +232,13 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         if (ok) {
           updateRanges(this.source);
           start(this.source);
+        }
+        if (appendFailed) {
+          append(source.id,this.kind,null,0,Infinity);
+          queue(this,"error");
+          queue(this,"updateend");
+          fail(source,"decode");
+          return;
         }
         fire(this,ok ? "update" : "error");
         fire(this,"updateend");
@@ -291,19 +307,48 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       updateRanges(this);
     }
     endOfStream(error) {
-      if (error || this.readyState !== "open" || [...this.sourceBuffers].some(b=>b.updating))
+      if (error !== undefined) {
+        error = `${error}`;
+        if (error !== "decode" && error !== "network") throw TypeError();
+      }
+      if (this.readyState !== "open" || [...this.sourceBuffers].some(b=>b.updating))
         throw invalidState();
+      if (error) return fail(this,error);
       const duration = end(this.id,false);
       if (duration == null) throw invalidState();
       this.readyState = "ended";
       queue(this,"sourceended");
       updateRanges(this,duration);
+      const el = this.element, buffered = el.buffered;
+      // Only a continuous tail from the playhead can play through to the end.
+      if (buffered.length && coversPosition(el,buffered.length-1) && last(buffered) >= duration &&
+          el.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) {
+        const previous = el.readyState;
+        el.readyState = HTMLMediaElement.HAVE_ENOUGH_DATA;
+        if (previous < HTMLMediaElement.HAVE_CURRENT_DATA) queue(el,"loadeddata");
+        if (previous < HTMLMediaElement.HAVE_FUTURE_DATA) queue(el,"canplay");
+        queue(el,"canplaythrough");
+      }
     }
   }
   const proto = HTMLMediaElement.prototype;
   const set = proto.setAttribute, remove = proto.removeAttribute;
-  function attach(el) {
-    const source = lookup(el.src);
+  function fail(source,error) {
+    const el = source.element;
+    if (el.error) return;
+    source.readyState = "ended";
+    queue(source,"sourceended");
+    const unsupported = el.readyState === HTMLMediaElement.HAVE_NOTHING;
+    el.error = new MediaError(unsupported ? MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED :
+      error === "network" ? MediaError.MEDIA_ERR_NETWORK : MediaError.MEDIA_ERR_DECODE);
+    el.paused = true;
+    if (source.sent) stop(el);
+    queue(el,"error");
+    if (unsupported) Promise.resolve().then(() => {
+      if (attached.get(el) === source && el.error) detach(el);
+    });
+  }
+  function detach(el) {
     const old = attached.get(el);
     if (old) {
       attached.delete(el);
@@ -318,6 +363,11 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       el.buffered = el.seekable = ranges();
       Promise.resolve().then(()=>fire(old,"sourceclose"));
     }
+  }
+  function attach(el) {
+    const source = lookup(el.src);
+    detach(el);
+    el.error = null;
     if (!(source instanceof MediaSource)) return;
     if (source.element) {
       Promise.resolve().then(()=>fire(el,"error"));

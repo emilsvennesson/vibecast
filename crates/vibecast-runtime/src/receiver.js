@@ -484,6 +484,11 @@
     if (el === activeElement && media && media.duration !== duration) {
       player.setMediaInformation({...media,duration});
     }
+  }, el => {
+    if (activeElement === el) {
+      activeElement = null;
+      player.stop();
+    }
   });
   delete globalThis.__installMediaSource;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
@@ -503,6 +508,7 @@
     }
   };
   proto.play = async function() {
+    if (this.error) throw new DOMException("Media unavailable","NotSupportedError");
     if (mediaSource.play(this)) return;
     const source = this.querySelector("source");
     const url = this.getAttribute("src") ? this.src : source?.src;

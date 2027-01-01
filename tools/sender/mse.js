@@ -201,9 +201,17 @@ context.addCustomMessageListener(namespace,async event=>{
       if (events.join() !== "abort,end,active,removed" || other.activeSourceBuffers.length ||
           other.sourceBuffers[0] !== replacement || replacement.buffered.length)
         throw Error("removeSourceBuffer lifecycle");
+      step = "secondary network failure";
+      await append(replacement,init);
+      const failed = new Promise(resolve=>audio.onerror=resolve);
+      other.endOfStream("network");
+      await failed;
+      if (audio.error.code !== MediaError.MEDIA_ERR_NETWORK || other.readyState !== "ended" ||
+          video.error || source.readyState !== "open") throw Error("shared error state");
+      expectError("InvalidStateError",()=>replacement.appendBuffer(init));
       URL.revokeObjectURL(audio.src);
       audio.removeAttribute("src");
-      if (other.readyState !== "closed" || source.readyState !== "open")
+      if (audio.error || other.readyState !== "closed" || source.readyState !== "open")
         throw Error("unrelated detach");
     }
     if (event.data.roundtrip) {

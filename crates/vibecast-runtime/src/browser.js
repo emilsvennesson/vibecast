@@ -186,7 +186,18 @@
   });
   globalThis.HTMLIFrameElement = class extends Element {};
   globalThis.Image = class Image extends Element { constructor() { super("img"); } };
+  globalThis.MediaError = class MediaError {
+    constructor(code) {
+      this.code = code;
+      this.message = "";
+    }
+  };
+  for (const [index,name] of ["ABORTED","NETWORK","DECODE","SRC_NOT_SUPPORTED"].entries()) {
+    for (const target of [MediaError,MediaError.prototype])
+      Object.defineProperty(target,"MEDIA_ERR_"+name,{value:index+1,enumerable:true});
+  }
   globalThis.HTMLMediaElement = class HTMLMediaElement extends Element {
+    error = null;
     paused = true;
     seeking = false;
     ended = false;
