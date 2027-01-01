@@ -137,6 +137,9 @@ def main():
     remote.add_argument(
         "--expect-duration", type=float, help="Check clip duration within one second"
     )
+    remote.add_argument(
+        "--expect-title", help="Check the title reported in Cast media status"
+    )
     players = remote.add_mutually_exclusive_group(required=True)
     players.add_argument("--chrome")
     players.add_argument("--kodi")
@@ -148,8 +151,12 @@ def main():
 
         if bool(args.setup) != bool(args.expect):
             parser.error("--setup and --expect must be used together")
-        if (args.controller or args.expect_duration is not None) and not args.content:
-            parser.error("--controller and --expect-duration need a content ID")
+        if (
+            args.controller or args.expect_duration is not None or args.expect_title
+        ) and not args.content:
+            parser.error(
+                "--controller, --expect-duration and --expect-title need a content ID"
+            )
         setup = (args.setup, json.load(sys.stdin), args.expect) if args.setup else None
         live(
             args.app,
@@ -160,6 +167,7 @@ def main():
             setup,
             args.controller,
             args.expect_duration,
+            args.expect_title,
         )
         return
     if args.action == "test":

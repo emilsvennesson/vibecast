@@ -100,15 +100,16 @@ sender's pairing and selection messages. The downloaded TV app resolves the
 video and calls `play()` on its own media element.
 
 ```sh
-uv run --locked sender.py live 233637DE jNQXAC9IVRw --controller youtube --expect-duration 19 --chrome "$chrome"
-uv run --locked sender.py live 233637DE jNQXAC9IVRw --controller youtube --expect-duration 19 --kodi /Applications/Kodi.app
+uv run --locked sender.py live 233637DE jNQXAC9IVRw --controller youtube --expect-duration 19 --expect-title "Me at the zoo" --chrome "$chrome"
+uv run --locked sender.py live 233637DE jNQXAC9IVRw --controller youtube --expect-duration 19 --expect-title "Me at the zoo" --kodi /Applications/Kodi.app
 ```
 
 In controller mode the harness verifies that the launched app and transport
 stay active. The receiver can use a different content ID from the sender.
 `--expect-duration` waits up to 60 seconds for playback within one second of
 the specified duration before testing controls. This also lets a shorter
-initial item finish. Duration alone cannot uniquely identify a video.
+initial item finish. Use `--expect-title` to check the exact title in Cast media status,
+including metadata sent after playback starts.
 
 To test an app's custom setup sequence, supply one JSON message on stdin and
 name the expected reply type. The harness keeps the sender connected for any

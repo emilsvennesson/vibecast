@@ -220,7 +220,17 @@ def respond(ws, root):
         )
 
 
-def live(app, content, chrome, kodi, android, setup, controller=None, duration=None):
+def live(
+    app,
+    content,
+    chrome,
+    kodi,
+    android,
+    setup,
+    controller=None,
+    duration=None,
+    expected_title=None,
+):
     with ExitStack() as stack:
         cast, cast_port = start(stack, None, chrome, kodi, android, True, False)
         launch(cast, app)
@@ -252,12 +262,14 @@ def live(app, content, chrome, kodi, android, setup, controller=None, duration=N
         # clip before operating any controls on it.
         wait_for(
             "matching playback" if duration is not None else "PLAYING",
-            lambda: mc.status.player_state == "PLAYING"
-            and (
-                duration is None
-                or (
-                    mc.status.duration is not None
-                    and abs(mc.status.duration - duration) <= 1
+            lambda: (
+                mc.status.player_state == "PLAYING"
+                and (
+                    duration is None
+                    or (
+                        mc.status.duration is not None
+                        and abs(mc.status.duration - duration) <= 1
+                    )
                 )
             ),
             60,
@@ -267,6 +279,9 @@ def live(app, content, chrome, kodi, android, setup, controller=None, duration=N
             raise RuntimeError("sender changed receiver session")
         if not controller and mc.status.content_id != content:
             raise RuntimeError("unexpected content ID")
+        if expected_title is not None:
+            wait_for("media title", lambda: mc.status.title == expected_title)
+            print("media title matched", flush=True)
         print("player clock advancing", flush=True)
         controls(cast, app, cast_port, True, False)
         mc.stop()
