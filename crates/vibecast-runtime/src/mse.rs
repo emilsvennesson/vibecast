@@ -1,8 +1,11 @@
 //! Separate fMP4 SourceBuffers, exposed to players as a growing HLS presentation.
 use bytes::{Bytes, BytesMut};
+use m3u8_rs::{
+    AlternativeMedia, AlternativeMediaType, Map, MasterPlaylist, MediaPlaylist, MediaPlaylistType,
+    MediaSegment, VariantStream,
+};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Trex};
 use std::collections::BTreeMap;
-use std::fmt::Write;
 use std::sync::Mutex;
 use vibecast_sdk::MediaResources;
 
@@ -222,17 +225,30 @@ impl Track {
         let scale = f64::from(self.init.as_ref()?.scale);
         let duration = |f: &Fragment| (f.end - f.start) as f64 / scale;
         let target = duration(&self.segments.first()?.0).ceil();
-        let mut list = format!(
-            "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n\
-             #EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MAP:URI=\"{kind}.mp4\"\n"
-        );
-        for (i, (f, _)) in self.segments.iter().enumerate() {
-            writeln!(list, "#EXTINF:{:.6},\n{kind}-{i}.m4s", duration(f)).ok()?;
-        }
-        if ended {
-            list.push_str("#EXT-X-ENDLIST\n");
-        }
-        Some(list.into())
+        let playlist = MediaPlaylist {
+            version: Some(7),
+            target_duration: target as u64,
+            playlist_type: Some(MediaPlaylistType::Event),
+            end_list: ended,
+            segments: self
+                .segments
+                .iter()
+                .enumerate()
+                .map(|(i, (f, _))| MediaSegment {
+                    uri: format!("{kind}-{i}.m4s"),
+                    duration: duration(f) as f32,
+                    map: (i == 0).then(|| Map {
+                        uri: format!("{kind}.mp4"),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        playlist.write_to(&mut out).ok()?;
+        Some(out.into())
     }
 }
 
@@ -283,10 +299,21 @@ impl MediaResources for Presentation {
     fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
         let state = self.0.lock().ok()?;
         if name == self.entry() {
-            let mut list = String::from("#EXTM3U\n#EXT-X-VERSION:7\n");
+            let mut playlist = MasterPlaylist {
+                version: Some(7),
+                ..Default::default()
+            };
             let av = state.tracks.len() == 2;
             if av {
-                list.push_str("#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Main\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n");
+                playlist.alternatives.push(AlternativeMedia {
+                    media_type: AlternativeMediaType::Audio,
+                    uri: Some("audio.m3u8".into()),
+                    group_id: "audio".into(),
+                    name: "Main".into(),
+                    default: true,
+                    autoselect: true,
+                    ..Default::default()
+                });
             }
             let mut codecs = Vec::new();
             let mut rate = 0.0;
@@ -297,15 +324,16 @@ impl MediaResources for Presentation {
                 rate += 8.0 * bytes.len() as f64 * f64::from(init.scale) / (f.end - f.start) as f64;
             }
             let main = state.tracks.keys().next_back()?;
-            let audio = if av { ",AUDIO=\"audio\"" } else { "" };
-            writeln!(
-                list,
-                "#EXT-X-STREAM-INF:BANDWIDTH={:.0},CODECS=\"{}\"{audio}\n{main}.m3u8",
-                rate.ceil(),
-                codecs.join(",")
-            )
-            .ok()?;
-            return Some((list.into(), HLS));
+            playlist.variants.push(VariantStream {
+                bandwidth: rate.ceil() as u64,
+                uri: format!("{main}.m3u8"),
+                codecs: Some(codecs.join(",")),
+                audio: av.then(|| "audio".into()),
+                ..Default::default()
+            });
+            let mut out = Vec::new();
+            playlist.write_to(&mut out).ok()?;
+            return Some((out.into(), HLS));
         }
         let (stem, ext) = name.split_once('.')?;
         let (kind, idx) = stem.split_once('-').unwrap_or((stem, ""));
