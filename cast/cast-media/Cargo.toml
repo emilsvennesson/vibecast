@@ -10,3 +10,5 @@ publish.workspace = true
 [dependencies]
 cast-receiver = { path = "../cast-receiver" }
 serde_json.workspace = true
+serde_path_to_error.workspace = true
+tracing.workspace = true

@@ -534,6 +534,8 @@ version = "0.1.0"
 dependencies = [
  "cast-receiver",
  "serde_json",
+ "serde_path_to_error",
+ "tracing",
 ]
 
 [[package]]

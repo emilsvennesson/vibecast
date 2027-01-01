@@ -497,6 +497,13 @@ impl<H: Handler> Router<H> {
                 data,
             }
         } else {
+            if message.namespace == ns::MEDIA && data["type"] == "LOAD" {
+                tracing::warn!(
+                    connected = session.peers.borrow().contains_key(&sender),
+                    media_supported = session.app.namespaces.contains(&message.namespace),
+                    "discarding unroutable media LOAD"
+                );
+            }
             return;
         };
         self.host.event(&id, event).await;

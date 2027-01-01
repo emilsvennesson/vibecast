@@ -4,6 +4,52 @@ use cast_receiver::{messages::*, namespace::MEDIA, Channel, Sender};
 use serde_json::Value;
 const LOADING_PLAYER_STATE: &str = "LOADING";
 
+// The tagged MediaRequest enum loses nested error paths. Diagnose only failed
+// LOADs against the concrete type. Never log wire values or serde error text.
+fn invalid_load_field(data: &Value) -> (String, &'static str) {
+    use serde_path_to_error::Segment;
+    let Err(error) = serde_path_to_error::deserialize::<_, LoadRequest>(data) else {
+        return ("request".into(), "unknown");
+    };
+    let mut field = String::new();
+    let mut value = data;
+    for segment in error.path() {
+        match segment {
+            Segment::Map { key } => {
+                if !field.is_empty() {
+                    field.push('.');
+                }
+                field.push_str(key);
+                value = &value[key];
+            }
+            Segment::Seq { index } => value = &value[*index],
+            // Enum variants can come from sender values. Never include them.
+            _ => break,
+        }
+    }
+    let kind = match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => {
+            return match field.as_str() {
+                "" if value.get("requestId").is_none() => ("requestId".into(), "missing"),
+                "" if value.get("media").is_none() => ("media".into(), "missing"),
+                "media" if value.get("contentId").is_none() => {
+                    ("media.contentId".into(), "missing")
+                }
+                "media.metadata.images" if value.get("url").is_none() => {
+                    ("media.metadata.images.url".into(), "missing")
+                }
+                _ => (field, "object"),
+            }
+        }
+    };
+    (field, kind)
+}
+
 /// Serialized playback state for one app session.
 pub struct MediaSession {
     pub media_session_id: i64,
@@ -158,6 +204,15 @@ impl MediaSession {
         let request = match serde_json::from_value::<MediaRequest>(data.clone()) {
             Ok(r) => r,
             Err(_) => {
+                if data["type"] == "LOAD" {
+                    let (field, kind) = invalid_load_field(&data);
+                    tracing::warn!(
+                        request_id = extract_request_id(&data),
+                        field,
+                        kind,
+                        "invalid media LOAD"
+                    );
+                }
                 let response = MediaInvalidRequestResponse::new(
                     extract_request_id(&data),
                     "Invalid media request",
@@ -168,6 +223,7 @@ impl MediaSession {
         };
         match request {
             MediaRequest::Load(load) => {
+                tracing::debug!(request_id = load.request_id, "accepted media LOAD");
                 self.media_session_id += 1;
                 self.set_idle(None);
                 let info = loading_media_info(&load);
@@ -231,5 +287,40 @@ impl MediaSession {
             media.duration = Some(duration);
         }
         self.status_response(request_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn load_diagnostics_identify_fields_without_sender_values() {
+        for (media, field, kind) in [
+            (
+                json!({"contentUrl":"https://example.test/private"}),
+                "media.contentId",
+                "missing",
+            ),
+            (
+                json!({"contentId":"item","streamType":"private"}),
+                "media.streamType",
+                "string",
+            ),
+            (
+                json!({"contentId":"item","metadata":{"images":[{"url":"private","width":"private"}]}}),
+                "media.metadata.images.width",
+                "string",
+            ),
+            (
+                json!({"contentId":"item","metadata":{"images":[{}]}}),
+                "media.metadata.images.url",
+                "missing",
+            ),
+        ] {
+            let request = json!({"requestId":1,"type":"LOAD","media":media});
+            assert_eq!(invalid_load_field(&request), (field.into(), kind));
+        }
     }
 }
