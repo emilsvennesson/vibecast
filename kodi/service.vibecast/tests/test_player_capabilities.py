@@ -105,6 +105,24 @@ class StreamProtocolTests(unittest.TestCase):
         self.assertEqual(report["currentTime"], 0)
         self.assertEqual(report["duration"], 60)
 
+    def test_failed_audio_open_does_not_complete_a_replacement(self):
+        player = VibecastService.__new__(VibecastService)
+        player._state_lock = threading.RLock()
+        player._active_session_id = "queue"
+        player._active_media = {"loadId": 2}
+        player._av_started = False
+        player._queued_token = None
+        player._player = Mock()
+        player._player.isPlaying.return_value = False
+        player._report_state = Mock()
+        player._clear_active_session = Mock()
+        player.on_playback_paused()
+        player.on_playback_resumed()
+        player._report_state.assert_not_called()
+        player.on_av_started()
+        player.on_playback_ended()
+        player._report_state.assert_called_once_with("queue", "IDLE", idle_reason="ERROR", force=True)
+
     def test_late_stop_does_not_clear_new_load_in_same_session(self):
         service = VibecastService.__new__(VibecastService)
         service._state_lock = threading.RLock()
@@ -201,6 +219,7 @@ class StreamProtocolTests(unittest.TestCase):
         player._active_session_id = "session"
         player._active_media = None
         player._is_paused = True
+        player._av_started = True
         player._player = Mock()
         player._report_state = Mock()
         player._report_current_state = Mock()

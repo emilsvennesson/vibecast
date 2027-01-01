@@ -1630,6 +1630,9 @@ class VibecastService:
                             "activeTrackIds": selected})
 
     def on_av_started(self) -> None:
+        # PAPlayer can issue AVStarted followed by Ended on a failed open.
+        if not self._player.isPlaying():
+            return
         self._replacing_music = False
         if (self._queued_token is not None and self._owns_playlist()
                 and self._music_queue.getposition() == len(self._music_paths) - 1):
@@ -1671,6 +1674,8 @@ class VibecastService:
 
     def on_playback_paused(self) -> None:
         with self._state_lock:
+            if not self._av_started:
+                return
             session_id = self._active_session_id
             self._state_hint = PLAYER_STATE_PAUSED
             self._is_paused = True
@@ -1679,6 +1684,8 @@ class VibecastService:
 
     def on_playback_resumed(self) -> None:
         with self._state_lock:
+            if not self._av_started:
+                return
             session_id = self._active_session_id
             self._state_hint = PLAYER_STATE_PLAYING
             self._is_paused = False
@@ -1725,13 +1732,14 @@ class VibecastService:
     def on_playback_ended(self) -> None:
         with self._state_lock:
             session_id = self._active_session_id
+            started = self._av_started
         if session_id is None:
             return
 
         self._report_state(
             session_id,
             PLAYER_STATE_IDLE,
-            idle_reason=IDLE_REASON_FINISHED,
+            idle_reason=IDLE_REASON_FINISHED if started else IDLE_REASON_ERROR,
             force=True,
         )
         self._clear_active_session(session_id)
