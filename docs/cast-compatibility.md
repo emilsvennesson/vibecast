@@ -1,0 +1,403 @@
+# Cast receiver compatibility audit
+
+A phone can load a URL, edit a queue and switch tracks while the downloaded
+receiver still has no JavaScript API for those operations. For wider app
+support, the first priorities are to preserve the sender's request, run the
+receiver's callbacks and carry its network decisions through to the player.
+
+This audit covers vibecast at `75fb9e3`. It distinguishes the Cast Application
+Framework (CAF) visible to downloaded code, the native Cast media protocol
+and the selected player's actual playback. It provides a baseline for implementation.
+Compatibility still needs to be verified on devices.
+
+## In scope
+
+- Generic audio and video playback through a self-contained receiver, including
+  Android TV. No per-service conditions. Keep local network access available.
+- Receiver scripts, sender interoperability, device reporting, network access,
+  queues, ads, tracks, live media, preloading and handoff between items.
+- Media Source Extensions (MSE) and the best stream the service authorizes and
+  the player can sustain, including 4K. Verify both the offer and the output.
+- Record UI, platform and cloud differences so a missing dependency stays
+  visible. Custom app interfaces remain outside the audio and video goal.
+
+## What the public API inventory shows
+
+The [symbol inventory](cast-web-receiver.csv) has one row for each of the
+1,460 unique entries in Google's [Web Receiver index](https://developers.google.com/cast/docs/reference/web_receiver/index-all).
+Filter by area, kind or review result. A missing method can block an entire app.
+Many missing constants can be irrelevant to the same app. These counts cannot
+predict a percentage of working apps.
+
+| Public surface | Current behavior | Main consequence |
+| --- | --- | --- |
+| 132 methods including UI | 100 absent, 7 stubs, 25 callable with partial or unverified semantics | A script can fail during initialization even if its stream would play |
+| 48 of those methods on PlayerManager | 32 absent, 2 stubs, 14 callable | Missing media resolution, configurable commands, live time and status operations |
+| 25 on CastReceiverContext | 13 absent, 1 stub, 11 callable | Incomplete device queries, sender management and lifecycle |
+| 23 receiver options and 19 playback settings | Only playbackConfig, licenseUrl and protectionSystem reach the relevant runtime paths | Scripts can successfully assign hooks that never run |
+| 81 player and 10 system event types | 6 partial event paths, 85 without corresponding dispatch | Apps can wait indefinitely for readiness, completion or failure |
+| 39 media message types | 20 native requests and 4 native outputs represented, only LOAD intercepted, 15 without standard dispatch | Native controls can bypass app policy |
+| 20 command flags | 11 have related Rust constants, the JS Command object is empty | JS bitmask operations can silently produce zero |
+| 13 device capability keys | 6 visible in the probe, 7 absent | A receiver may choose a lower rendition before making a media request |
+
+### How to interpret the evidence
+
+I indexed the [Cast guides](https://developers.google.com/cast/docs/overview),
+[SDK references](https://developers.google.com/cast/docs/reference) and
+[release notes](https://developers.google.com/cast/docs/release-notes).
+The automated pass collected 621 page files with 604 distinct bodies including
+sender and Android TV material. The comparison covers every indexed Web Receiver
+symbol. Other platforms were reviewed for requirements on the receiver.
+It does not cover every sender method individually, undocumented Google services,
+or private app protocols.
+
+I evaluated [receiver.js](../crates/vibecast-runtime/src/receiver.js) in an
+isolated Node VM with a minimal document, media element and sample 2160p
+profile. I checked namespace properties, prototypes and objects returned by
+the context, player and UI accessors. I compared the result with the Rust
+request, status and player paths. The actual runtime uses QuickJS. This
+probe checks visibility. The behavior tests below are still needed.
+
+- A key echo means a proxy returns the property name even for invented keys.
+  Enumeration, numeric values and feature detection can all differ from CAF.
+- A stub is a placeholder or empty return. A callable method still needs
+  argument, return, timing, event and error tests.
+- A data field is classified by its apparent mapping. Plain objects may carry
+  extra data without dedicated support. A native counterpart may lose it later.
+- Three index entries had no usable detail page. They are marked index only
+  in the CSV. These cover the media time on TimeDriftedEvent and the type
+  fields on AllowGroupChangeEvent and GroupCapabilitiesChangeEvent.
+
+## First priority — get an arbitrary load through the receiver
+
+### Preserve the sender's request and the public media identity
+
+[LoadRequestData](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.LoadRequestData)
+and [MediaInformation](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.MediaInformation)
+are richer than [LoadRequest](../cast/cast-messages/src/media.rs) and
+[MediaInfo](../cast/cast-messages/src/common.rs). The
+[runtime adapter](../crates/vibecast-runtime/src/lib.rs) reconstructs the
+interceptor input. It includes the request ID, media, position, autoplay,
+custom data and optional track IDs and rate. This loses information before
+the receiver gets a chance to resolve the stream.
+
+- Preserve the original field presence and valid extensions through validation
+  and JS dispatch. Include credentials and type, load options, queue data,
+  sequence and session context where present. Launch credentials have a
+  separate lifetime. Keep request and media custom data distinct.
+- Preserve omitted time versus explicit zero, especially on live content.
+  Preserve HLS format hints, ad data, user actions, track details and full
+  metadata. Verify loads by entity or queue identifier without a direct URL.
+- Use [PlayerManager](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.PlayerManager)
+  URL resolution and per-load playback configuration. Keep a stable public
+  content ID and metadata separate from private playback URLs. Synchronize
+  metadata changes with the player, the current queue item and joining senders.
+  Never publish signed playback URLs as titles or expose credentials in status.
+
+**Proof** — Send an opaque ID plus synthetic credentials, nested custom data,
+a queue and optional fields. Have the receiver refuse playback unless it sees
+the expected input. Resolve a temporary URL, change title mid-playback and
+verify the correct title on the player and a second sender. Repeat without
+a position and with zero. Inspect outputs for disclosure of synthetic secrets.
+
+### Give JS control of messages, events and lifecycle
+
+The [context](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverContext),
+[options](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverOptions)
+and [events](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.events)
+are a shared dependency for custom receivers and Google's default page.
+
+- Dispatch supported inbound and outbound interceptors at the correct point.
+  Handle replacement data, asynchronous results, suppression by null, errors,
+  and PRELOAD falling back to LOAD. Apply the default action at most once.
+  A replaced load, stopped app or disconnected player must invalidate pending
+  work before it can affect the next session.
+- Implement real enum values, constructors, default fields, type checks and
+  supported-command mutation and enforcement. Distinguish functions that
+  return a promise from functions that only enqueue a command.
+- Separate context and player subscriptions. Support lists, categories,
+  removal and correct event payloads and ordering. The current paths cover
+  sender connect/disconnect, PLAYING, BUFFERING, TIME_UPDATE and MEDIA_STATUS
+  in part. A raw PAUSED state misses PAUSE. IDLE alone cannot signal why media
+  finished. Add readiness, loading, seek, track, progress, error, completion
+  and shutdown events, plus stats and timed metadata where available.
+- Honor namespace registration and removal, sender properties, targeted
+  replies and broadcast, idle timeout, visibility, standby, app stop,
+  status text, volume and disconnect reasons. The current custom listener
+  map replaces a previous callback for the same namespace. Verify legacy
+  [receiver v2 migration behavior](https://developers.google.com/cast/docs/migrate_v2/receiver)
+  separately from CAF.
+
+**Proof** — A fixture waits for READY, modifies a seek, suppresses another,
+rejects a load and customizes outgoing status. Two senders must agree on
+state and see the appropriate request IDs. Stop during a delayed callback,
+launch another app and verify no late action or duplicate playback occurs.
+
+### Carry callbacks through the shared proxy
+
+The [core proxy](../crates/vibecast-core/src/proxy.rs) and
+[stream relay](../crates/vibecast-core/src/relay.rs) already support native
+media paths. A downloaded script's functions currently stay inside JS.
+Use one per-load association between the runtime and proxy across all players.
+
+| Stage | Required behavior |
+| --- | --- |
+| Before playback | Run setMediaPlaybackInfoHandler with fresh defaults, await the result and honor cancellation. Resolve the media URL without leaking it to senders. |
+| Before a request | Run manifestRequestHandler, segmentRequestHandler, licenseRequestHandler or captionsRequestHandler for the matching resource. Apply URL, headers, binary body, timeout, credentials and available request context. |
+| After a response | Run manifestHandler on text and segmentHandler or licenseHandler on bytes. Supply response headers and available context. Await transformations and propagate failures. |
+| Delivery | Resolve relative URLs against the final upstream location. Apply shared manifest fixes to the transformed manifest. Relay when callbacks, CORS, cookies, headers or rewriting require it. Preserve direct delivery where safe. |
+| Lifetime | Scope callbacks and cookies to the player, app and load. Handle redirects, retries, byte ranges, cancellation, expired URLs, concurrent audio and video, and refreshing live playlists. |
+
+See [PlaybackConfig](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.PlaybackConfig),
+[NetworkRequestInfo](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.NetworkRequestInfo)
+and [NetworkResponseInfo](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.NetworkResponseInfo).
+Google documents asynchronous request hooks for Shaka and excludes the caption
+request hook on Shaka. There is no matching caption response hook in this API.
+Track player-specific behavior explicitly. Also cover retry limits, startup
+bandwidth, buffering, captions, license options and supported Shaka settings.
+Allow local sources by default. Keep browser-origin rules for receiver scripts
+separate from controlled media delivery to the selected player.
+
+**Proof** — Make a local upstream reject missing edits at each stage. Include
+a nested HLS playlist, a DASH timeline, subtitles, a redirected range request,
+a synthetic binary challenge and a response containing zero and 0xff bytes.
+Test direct and automatic relay paths, a cross-origin redirect, two isolated
+players and a cancelled load. Never record authorization values, challenges,
+responses or signed URLs in diagnostics.
+
+## Shared media protocol and sender behavior
+
+Compare [Cast media messages](https://developers.google.com/cast/docs/media/messages)
+with [CAF messages](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages)
+and the [native session](../cast/cast-media/src/lib.rs). A CAF type can
+describe a response or internal event. Adding every name as a raw inbound
+Cast command would produce incorrect behavior.
+
+| Coverage at the audited revision | Message types |
+| --- | --- |
+| Native playback inputs | GET_STATUS, LOAD, PLAY, PAUSE, SEEK, STOP, SET_VOLUME, SET_PLAYBACK_RATE, EDIT_TRACKS_INFO |
+| Native queue inputs | QUEUE_LOAD, QUEUE_INSERT, QUEUE_UPDATE, QUEUE_REMOVE, QUEUE_REORDER, QUEUE_NEXT, QUEUE_PREV, QUEUE_SHUFFLE, QUEUE_GET_ITEM_IDS, QUEUE_GET_ITEMS, QUEUE_GET_ITEM_RANGE |
+| Native outputs in the CAF list | MEDIA_STATUS, QUEUE_CHANGE, QUEUE_ITEM_IDS, QUEUE_ITEMS |
+| Missing playback and credential handling | LOAD_BY_ENTITY, SET_CREDENTIALS, PLAY_AGAIN, PRELOAD, PRECACHE, EDIT_AUDIO_TRACKS, SKIP_AD |
+| Missing interaction and focus handling | CUSTOM_COMMAND, USER_ACTION, DISPLAY_STATUS, FOCUS_STATE |
+| Missing transfer and cloud paths | STORE_SESSION, SESSION_STATE, RESUME_SESSION, CLOUD_STATUS |
+
+A custom namespace handler does not implement CUSTOM_COMMAND. A media entity
+field alone does not implement LOAD_BY_ENTITY. For each missing path establish
+the origin, recipient, callback, status changes and error reply before
+enabling the corresponding feature.
+
+- **Status and errors.** Preserve request correlation, distinguish unsolicited
+  updates, validate session IDs and duplicate requests, and test invalid
+  player state, unsupported commands and cancellation. LOAD_FAILED and
+  INVALID_REQUEST already exist outside the 39 types. Check structured
+  ErrorData, severity and [error codes](https://developers.google.com/cast/docs/web_receiver/error_codes).
+  The public message guide and CAF enums use different spellings for some
+  reasons, including DUPLICATE_REQUESTID and DUPLICATE_REQUEST_ID. Check
+  the actual wire response separately from the JS value.
+- **State and size.** Complete media status custom data, video information,
+  active/loading/preloaded item IDs, extended status and break status.
+  Budget for serialized bytes including the envelope. Dropping items above
+  a count of 20 cannot guarantee the [frame limit](../cast/cast-proto/src/framing.rs)
+  for large metadata. Test paging, omitted fields and subsequent GET_STATUS.
+- **Sender interoperability.** Exercise discovery, launch, join, reconnect,
+  two independent request counters, one sender leaving, last-sender policy,
+  replacement, suspend/resume and application stop. Check media versus
+  device volume. Compare [Android](https://developers.google.com/cast/docs/android_sender/advanced),
+  [iOS](https://developers.google.com/cast/docs/ios_sender/advanced) and
+  [Web](https://developers.google.com/cast/docs/web_sender/advanced) for
+  discovery, active controls, tracks, queues, errors and metadata refresh.
+  A direct TLS sender cannot test the phone's Cast dialog or OS controls.
+
+## Queues, transitions, ads, tracks and live playback
+
+### Receiver-owned queues
+
+The [native queue](../cast/cast-media/src/queue.rs) can edit, page, repeat,
+shuffle and advance a list supplied by senders. A
+[cloud-backed queue](https://developers.google.com/cast/docs/web_receiver/queueing)
+can start with only an identifier. The downloaded receiver obtains items from
+its own service as needed. This requires generic callbacks rather than a
+catalog integration in vibecast.
+
+- Implement the 10 [QueueBase](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.QueueBase)
+  and 9 [QueueManager](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.QueueManager)
+  methods. Bind the startup queue, await initialization, fetch around items,
+  extend either end on demand and notify edits and current-item changes.
+- Preserve container metadata, stable IDs, ordering, initial shuffle and
+  unshuffle. Reconcile concurrent edits, sequence numbers and cancellations.
+  Map QUEUE_NEXT and QUEUE_PREV to QUEUE_UPDATE interceptors with jumps
+  of +1 and -1 as documented in the CAF message reference. Check older
+  queue guide names against sender traffic before adding aliases.
+- **Proof** — Start with no items and a queue ID. Return pages asynchronously,
+  skip across an unloaded boundary, request previous items, shuffle and
+  restore, edit from a second sender and discard stale pages after replacement.
+  Both senders must converge on order, current item and sequence.
+
+### Preloading and gapless playback
+
+The receiver stores preloadTime, rejects negatives and defaults to zero.
+There is no scheduling or prepared-player handoff. The
+[QueueItem reference](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.QueueItem#preloadTime)
+says negatives disable preload and ties zero or omission to the prior
+download finishing. The [core guide](https://developers.google.com/cast/docs/web_receiver/core_features#content_preload)
+describes positive values and a 20-second default. The current rejection
+is an interoperability question pending measurement.
+
+- Compare omitted, zero, -1 and +10 on a reference device. Record the sender's
+  serialized input, callback order, first next-item request and status. Separate
+  SDK defaulting from receiver behavior.
+- Resolve and prepare one upcoming item while the current item plays. Support
+  preload interception, cancellation after edits or seeks, failure without
+  interrupting current playback and accurate preloadedItemId. Keep service
+  precaching distinct from a prepared decoder.
+- **Proof** — Measure the output across two continuous audio fixtures and
+  separate codec changes. A cached segment or quick queue advance alone
+  cannot establish gapless playback. Report measured gaps per player and
+  retain ordinary transitions where seamless handoff is unavailable.
+
+### Ad breaks
+
+The break manager returns an empty object. Its 14
+[methods](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.breaks.BreakManager)
+are missing. The [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks)
+also requires behavior outside this manager.
+
+- Carry breaks, clips and VMAP data through LOAD. Support client-side clips,
+  VAST/VMAP resolution, embedded breaks and expanded timelines. Track watched
+  state, seek interception, insertion, removal, clip events and failure policy.
+- Derive content time, raw time, breakStatus and command availability from
+  the active timeline. Allow SKIP_AD only when the clip is skippable.
+- **Proof** — Run pre-, mid- and post-roll with a failed clip, a seek over
+  an unwatched break, a replay and skip attempts before and after the
+  threshold. Verify content resumes correctly and both senders agree.
+
+### Tracks and live media
+
+- [Tracks](https://developers.google.com/cast/docs/web_receiver/tracks)
+  have [native edit support](../cast/cast-media/src/controls.rs). All 7 audio
+  manager and 11 text manager methods are missing. Complete language and role
+  selection, in-band and sidecar IDs, forced captions, activation, styles,
+  preferred settings and changes across periods. Verify actual selected
+  audio and rendered captions, including WebVTT and TTML, on each player.
+- [Live playback](https://developers.google.com/cast/docs/web_receiver/live)
+  has a seekable-range path. Add absolute, media and raw time conversions,
+  program metadata, moving DVR windows, live edge, non-seekable command masks
+  and event-end transitions. Test omitted time, explicit zero, a window
+  advancing past a paused position, out-of-range seeks and reconnection.
+  Google warns that the Live and Ad Breaks APIs are unsupported together.
+  Evaluate that combination separately.
+
+## Media engines and highest sustainable quality
+
+### Distinguish two delivery paths
+
+1. **The app resolves a URL.** Keep progressive media, DASH and HLS on the
+   shared playback path. The app can use CAF callbacks even if the player
+   uses its own adaptive streaming engine. MSE inside the receiver is
+   unnecessary for this path.
+2. **The app feeds bytes to a media element.** A script may fetch, choose and
+   append segments itself. A playable URL may never exist. Supporting this
+   requires both a browser API in JS and a way to deliver the resulting
+   streams to the registered player.
+
+[Browser emulation](../crates/vibecast-runtime/src/browser.js) provides a
+partial DOM, timers, storage and text-oriented networking. The
+[XHR reader](../crates/vibecast-runtime/src/worker/xhr.rs) assumes UTF-8.
+The [worker](../crates/vibecast-runtime/src/worker.rs) has a 2 MiB response
+limit on this path, an 8-second execution budget and a 64 MiB JS heap. Four
+seconds at 20 Mb/s is about 10 MB. The JS limit does not apply to ordinary
+native stream relay. Increasing it alone would still corrupt binary data.
+
+- Add binary fetch/XHR, typed-array and Blob bodies, streaming and cancellation,
+  correct response types and object URL lifetime. Test cookie scope, preflight,
+  redirects, abort and timeout. Check app dependencies on persistent storage,
+  DOM events, workers and other browser APIs separately from the CAF inventory.
+- Follow the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
+  for type probes, attachment, sourceopen, SourceBuffer append and update
+  events, initialization segments, timestamps, append windows, seek, remove,
+  buffered ranges, quota, eviction, errors and end of stream. Keep MediaSource
+  absent until a supported type can actually play. Preserve URL fallback.
+- Evaluate bounded, session-owned Rust buffers exposed via short-lived bridge
+  URLs and a changing playlist or manifest. Avoid passing large byte arrays
+  through JSON. Prototype separate audio and video fMP4 first, then test WebM,
+  discontinuities, representation changes and seek recovery. A one-time
+  manifest cannot describe ongoing appends. Measure latency and memory on
+  Android TV. This design still needs proof on each player.
+- Treat encrypted media separately. A license hook alone does not provide
+  a browser key session or a compatible player decryption system. Preserve
+  protection metadata and test authorized playback, renewal and failure
+  handling on the actual device.
+
+### Device reports and rendition selection
+
+Use the [system reference](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system),
+[media capability tables](https://developers.google.com/cast/docs/media) and
+[streaming protocol guide](https://developers.google.com/cast/docs/media/streaming_protocols)
+to build a matrix per player. Separate the configured receiver identity
+from decoder and display limits.
+
+- [Platform configuration](../crates/vibecast-platform/src/config.rs) and
+  [receiver.js](../crates/vibecast-runtime/src/receiver.js) already influence
+  model and capability probes. Add getDeviceInformation and readiness
+  semantics. Missing capability keys in the probe are AUDIO_ASSISTANT,
+  BLUETOOTH_SUPPORTED, CAST_LITE_ONLY, IS_CBCS_SUPPORTED, IS_DEVICE_REGISTERED,
+  IS_DV_SUPPORTED and IS_GROUP. Distinguish unknown, unavailable and false.
+  A device can supply no identifying details. Do not invent registration,
+  decoder or output protection capabilities.
+- Align discovery, user agent, screen, device information, canDisplayType,
+  canPlayType and MSE type checks. Check codec profile, level, bit depth,
+  frame rate, HDR format, multichannel audio, DRM and HDCP as a combination.
+  The [browser registration](../crates/vibecast-bridge/assets/player.js)
+  uses screen dimensions, fixed frame rates, audio and DRM lists, and no
+  HDR formats. CSS dimensions can differ from output pixels.
+- Check DASH periods, BaseURL inheritance, segment templates, lists and
+  timelines, encryption and refresh. Check HLS master and child playlists,
+  alternate audio, subtitles, keys, maps, ranges, discontinuities and live
+  refresh. [Manifest handling](../crates/vibecast-player-api/src/manifest.rs)
+  explicitly handles DASH and HLS. Smooth Streaming support is unverified.
+  Compare supported options with Google's [Shaka migration guide](https://developers.google.com/cast/docs/web_receiver/shaka_migration)
+  and release notes. Do not assume a Shaka setting also applies to Kodi.
+- **Proof** — Use the same receiver and content with 1080p SDR, 2160p SDR
+  and 2160p HDR profiles. Record sanitized capability decisions, renditions
+  offered, variant and bytes actually requested, decoded size and frame
+  rate, output mode, stalls, dropped frames and audio sync. Throttle and
+  recover. Changing a model string cannot guarantee higher bitrate, rights
+  to a UHD rendition, sufficient bandwidth or hardware support.
+
+## Platform boundaries and verification order
+
+The [Android TV Receiver](https://developers.google.com/cast/docs/android_tv_receiver)
+guides describe Cast Connect. Vibecast's Android frontend hosts the Rust
+receiver through FFI. Android device discovery, system media controls,
+background lifecycle and player reports need their own device tests. Treat
+cloud delivery, Assistant, account linking, device groups, synchronized
+playback and platform registration as external integrations until verified.
+Public APIs alone cannot guarantee them.
+
+Custom rendering, touch controls, browse screens, secondary images and sender
+UI styling are outside the current playback goal. Still check for startup
+dependencies on UI constructors and calls. Review the
+[design checklist](https://developers.google.com/cast/docs/design_checklist)
+for sender-visible playback state, idle behavior, audio-only displays and
+session exit.
+
+Use the [sender harness](../tools/sender/README.md) and
+[Google's testing guidance](https://developers.google.com/cast/docs/testing).
+The following are proposed gates. This audit collected static evidence and
+a JS surface probe. It did not rerun playback tests.
+
+| Order | Run | Evidence required to close the gap |
+| --- | --- | --- |
+| 1 | Existing default, queue, controls and custom scenarios with bundled providers disabled where applicable | Baseline CastV2 behavior and a second sender joining. The simulated player proves control flow only. |
+| 2 | Synthetic receiver requiring all load fields, callbacks and event ordering | Input fidelity, transformed status, accurate errors and cancellation, no leaked data |
+| 3 | Synthetic HTTP service requiring the network edits above, with Chrome/Shaka and Kodi | Upstream checks pass, media decodes, seek works and the playback clock advances after seek |
+| 4 | Google's live Default Media Receiver page and unmodified custom receiver apps | Record launch, callback, network, player and sender outcomes separately. A page running on vibecast still uses vibecast's CAF implementation. |
+| 5 | Physical reference receiver and Android, iOS and Web senders | Compare ambiguous preload defaults, error reasons, message translation, discovery, joins, controls and transfers |
+| 6 | Queue paging, preload, ad, track and live fixtures on each player | Two-sender agreement, measured transitions, correct timelines, playback survives edits and failures |
+| 7 | Binary MSE fixture and quality matrix on capable devices including Android TV | Bounded memory, correct decoded output, sustained A/V sync and clean recovery on bandwidth changes |
+
+For real-app cases, record the receiver revision, sender, player and profile.
+Use only sanitized event names, timings, status and media properties. Turn
+each new failure into a generic fixture. Keep app identifiers and service
+expectations in tests, outside the shared runtime.
