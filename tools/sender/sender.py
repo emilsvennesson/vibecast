@@ -90,6 +90,7 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     for name in ("discover", "status", "play", "pause", "stop"):
         sub.add_parser(name)
+    sub.add_parser("probe-preload", help="Measure an idle receiver with silent queue items")
     sub.add_parser("launch").add_argument("app")
     sub.add_parser("seek").add_argument("seconds", type=float)
     message = sub.add_parser("send")
@@ -229,6 +230,10 @@ def main():
         parser.error("select --device UUID or --host HOST --port PORT")
     with connect(args.host, args.port, args.device) as cast:
         media = cast.media_controller
+        if args.action == "probe-preload":
+            from preload import probe
+
+            return probe(cast)
         if args.action == "launch":
             launch(cast, IDS.get(args.app, args.app))
         elif args.action == "send":

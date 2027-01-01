@@ -305,3 +305,23 @@ generated module deliberately rejects loads until implemented. It needs
 reviewed provider in `vibecast-platform` explicitly. Replay edited JSON through
 `send` or add a multi-message scenario to `fixture.py`. Computed registrations,
 authentication, settings semantics and stream selection need manual review.
+
+### Measure queue preloading on an idle device
+
+Run from `tools/sender` with an explicit IPv4 address and Cast port, or use
+`--device UUID` for a discovered receiver.
+
+```sh
+uv run --locked sender.py --host "$CAST_HOST" --port 8009 probe-preload
+```
+
+This opt-in check launches the Default Media Receiver and plays four 24-second
+silent WAV files. Each is followed by a paused item with a different preload
+hint. Allow inbound HTTP from the device to an ephemeral port. The server
+accepts only the selected device and generated paths. The probe quits its
+receiver session on exit if the transport still matches.
+
+HTTP lines show seconds since QUEUE_LOAD. Status lines give elapsed seconds,
+the player state, current and preloaded item IDs, then media position. Status
+is sampled every half second. Compare the next item's GET time with the first
+reported preload ID. Neither measures the gap at the audio output.

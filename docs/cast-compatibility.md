@@ -236,17 +236,29 @@ catalog integration in vibecast.
 
 ### Preloading and gapless playback
 
-The receiver stores preloadTime, rejects negatives and defaults to zero.
-There is no scheduling or prepared-player handoff. The
-[QueueItem reference](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.QueueItem#preloadTime)
-says negatives disable preload and ties zero or omission to the prior
-download finishing. The [core guide](https://developers.google.com/cast/docs/web_receiver/core_features#content_preload)
-describes positive values and a 20-second default. The current rejection
-is an interoperability question pending measurement.
+The [QueueItem reference](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.QueueItem#preloadTime)
+ties zero or omission to the prior download finishing. The
+[core guide](https://developers.google.com/cast/docs/web_receiver/core_features#content_preload)
+describes a 20-second default and distinguishes adaptive streams from ordinary files.
+The wire model preserves omitted, zero, positive and negative hints.
 
-- Compare omitted, zero, -1 and +10 on a reference device. Record the sender's
-  serialized input, callback order, first next-item request and status. Separate
-  SDK defaulting from receiver behavior.
+Measured on the Shield TV Default Media Receiver with
+[`probe-preload`](../tools/sender/README.md#measure-queue-preloading-on-an-idle-device).
+The sender submitted two 24-second silent WAVs per queue with autoplay disabled
+on item two. Times are seconds since QUEUE_LOAD, sampled status every 0.5 seconds.
+
+| Second item preloadTime | First observed preloadedItemId | Second file GET |
+| --- | ---: | ---: |
+| 10 | 15.50 | 24.57 |
+| -1 | absent | 24.25 |
+| 0 | 0.77 | 24.15 |
+| omitted | 0.72 | 24.24 |
+
+The reference device announced a next item before it requested that file.
+Only receiver-side preparation can be inferred from that ID. Repeat with
+adaptive manifests to measure segment downloads. The stock receiver exposes
+no app callback trace, so test callback order with an instrumented receiver.
+
 - Resolve and prepare one upcoming item while the current item plays. Support
   preload interception, cancellation after edits or seeks, failure without
   interrupting current playback and accurate preloadedItemId. Keep service

@@ -25,11 +25,11 @@ from websockets.sync.server import serve
 from sender import IDS, MEDIA, VIAPLAY, connect, launch, send, wait_for
 
 
-def silence():
+def silence(seconds=60):
     out = io.BytesIO()
     with wave.open(out, "wb") as track:
         track.setparams((1, 2, 8000, 0, "NONE", ""))
-        track.writeframes(bytes(8000 * 2 * 60))
+        track.writeframes(bytes(8000 * 2 * seconds))
     return out.getvalue()
 
 
