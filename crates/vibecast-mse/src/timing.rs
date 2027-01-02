@@ -18,19 +18,13 @@ impl Timeline {
 
     pub fn begin<'a>(
         &mut self,
-        inputs: impl Iterator<Item = (&'a Track, &'a Fragment)>,
+        inputs: impl Iterator<Item = (&'a Track, &'a Fragment)> + Clone,
     ) -> Option<bool> {
         let mut first = f64::INFINITY;
         let mut discontinuity = false;
-        let mut audio_boundary = None;
-        for (track, f) in inputs {
+        for (track, f) in inputs.clone() {
             let scale = f64::from(f.scale);
             first = first.min(f.first_pts as f64 / scale);
-            if self.sequence && track.init.as_ref()?.dimensions.is_none() {
-                if let Some((prev, _)) = track.segments.last().filter(|(p, _)| p.scale != f.scale) {
-                    audio_boundary = Some((prev.end_seconds(), f.start_seconds(), scale));
-                }
-            }
             if let Some((last, duration, previous_scale)) = track.last_decode {
                 // Compare on a shared clock without rounding a frame boundary.
                 let dts = i128::from(f.decode)
@@ -54,11 +48,23 @@ impl Timeline {
             self.end = start;
             discontinuity = true;
         }
-        // The sequence boundary may fall between ticks on the new clock.
-        // Rounding a contiguous start down would splice the previous sample.
-        if let Some((end, start, scale)) = audio_boundary {
-            if start + self.offset >= end && start + (self.offset * scale).round() / scale < end {
-                self.offset = (self.offset * scale).ceil() / scale;
+        // A shared sequence boundary can fall between ticks on several
+        // new audio clocks. Measure each from the same unrounded offset.
+        if self.sequence {
+            let offset = self.offset;
+            for (track, f) in inputs {
+                let Some((prev, _)) = track.segments.last() else {
+                    continue;
+                };
+                if prev.scale == f.scale || track.init.as_ref()?.dimensions.is_some() {
+                    continue;
+                }
+                let scale = f64::from(f.scale);
+                let start = f.start_seconds();
+                let end = prev.end_seconds();
+                if start + offset >= end && start + (offset * scale).round() / scale < end {
+                    self.offset = self.offset.max((offset * scale).ceil() / scale);
+                }
             }
         }
         Some(discontinuity)

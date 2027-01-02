@@ -1497,6 +1497,38 @@ mod tests {
     }
 
     #[test]
+    fn sequence_offsets_protect_every_audio_clock_regardless_of_track_order() {
+        let source = Presentation::default();
+        let mut audio = track();
+        audio.init.as_mut().unwrap().scale = 44100;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), audio);
+        source.append("audio", &fragment(0)).unwrap();
+        let end = 2048. / 44100.;
+        assert!(source.set_sequence("mux", true));
+        assert!(source.set_timestamp_offset("mux", end));
+        let state = source.0.lock().unwrap();
+        let track = &state.tracks["audio"];
+        let mut a = track.segments[0].0.clone();
+        let mut b = a.clone();
+        // 2048 ticks at 44.1 kHz round down at 48 kHz but up at 24 kHz.
+        // The first 48 kHz packet must not overlap the previous 44.1 kHz packet.
+        a.scale = 48000;
+        b.scale = 24000;
+        for pair in [[&a, &b], [&b, &a]] {
+            let mut timeline = state.timelines["mux"];
+            timeline
+                .begin(pair.into_iter().map(|f| (track, f)))
+                .unwrap();
+            assert_eq!(timeline.offset, 2230. / 48000.);
+        }
+    }
+
+    #[test]
     fn multiplexed_ranges_intersect_every_track_before_and_after_end() {
         let source = Presentation::default();
         for kind in ["audio", "video"] {
