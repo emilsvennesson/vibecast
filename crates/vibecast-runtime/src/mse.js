@@ -777,7 +777,22 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
     stop(el);
     attach(el);
   }
-  const monitor = el => managed.monitor(attached.get(el));
+  function monitor(el, stalled) {
+    const source = attached.get(el);
+    managed.monitor(source);
+    // Removal alone cannot tell us when the player exhausts cached frames.
+    if (!stalled || !source?.sent || el.paused || el.seeking || el.error ||
+        el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || bufferedAtPlayhead(el)) return;
+    el.readyState = HTMLMediaElement.HAVE_METADATA;
+    for (let i = 0; i < el.buffered.length; i++) {
+      if (Math.abs(el.buffered.end(i) - el.currentTime) <= 1e-6) {
+        el.readyState = HTMLMediaElement.HAVE_CURRENT_DATA;
+        break;
+      }
+    }
+    fire(el,"timeupdate");
+    fire(el,"waiting");
+  }
   function release(resource) {
     const el = resource.source.element;
     if (!el) return;

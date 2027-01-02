@@ -1162,11 +1162,13 @@ impl DeviceHub {
                 c.idle_reason = None;
             })
             .await;
-            self.notify_app(session_id).await;
+            // The refill owns the waiting event. Mark the seek before reporting
+            // buffering so the app cannot mistake it for a playback stall.
             let _ = self.sessions[session_id]
                 .jobs
                 .send(AppJob::Seek(position, Some(generation)))
                 .await;
+            self.notify_app(session_id).await;
             return;
         }
         let start = buffer

@@ -445,20 +445,20 @@ def respond(ws, origin):
             state = {"play": "PLAYING", "pause": "PAUSED", "stop": "IDLE"}[action]
         else:
             continue
-        ws.send(
-            json.dumps(
-                {
-                    "type": "state",
-                    "sessionId": cmd["sessionId"],
-                    "loadId": media["loadId"],
-                    "playerState": state,
-                    "currentTime": position,
-                    "windowRelative": origin.page == "/mse",
-                    **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
-                    **({"idleReason": "FINISHED"} if state == "IDLE" and position >= 60 else {}),
-                }
-            )
-        )
+        report = {
+            "type": "state",
+            "sessionId": cmd["sessionId"],
+            "loadId": media["loadId"],
+            "windowRelative": origin.page == "/mse",
+            **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
+        }
+        if origin.page == "/mse":
+            def report_position(status, time, base=report):
+                ws.send(json.dumps(dict(base, playerState=status, currentTime=time)))
+            origin.report_position = report_position
+        if state == "IDLE" and position >= 60:
+            report["idleReason"] = "FINISHED"
+        ws.send(json.dumps(dict(report, playerState=state, currentTime=position)))
 
 
 def live(

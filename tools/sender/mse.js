@@ -30,6 +30,7 @@ function expectError(name,action) {
   }
   throw Error("missing "+name);
 }
+const transitions = [];
 async function removeMiddle() {
   const [v,a] = buffers;
   const before = video.buffered, videoEnd = v.buffered.end(0);
@@ -50,6 +51,10 @@ context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if (event.data.transitions) {
+      reply({type:"transitions",events:transitions});
+      return;
+    }
     if ("language" in event.data) {
       step = "select multiplexed audio";
       const list = [...video.audioTracks];
@@ -123,7 +128,15 @@ context.addCustomMessageListener(namespace,async event=>{
           a.timestampOffset*48000)/48000;
         if (a && (a.buffered.end(0) !== tick(2.5) || a.buffered.start(1) !== tick(3)))
           throw Error("audio frame boundary");
-      } else await removeMiddle();
+      } else {
+        await removeMiddle();
+        for (const name of ["timeupdate","waiting","canplay","playing"]) {
+          video.addEventListener(name,()=>{
+            if (name !== "timeupdate" || video.readyState < 3)
+              transitions.push([name,video.readyState,video.currentTime,video.seeking]);
+          });
+        }
+      }
       if (ended !== reopened || source.readyState !== "open") throw Error("sourceopen");
       video.onseeking = ()=>reply({type:"seeking",time:video.currentTime});
       reply({type:"removed"});

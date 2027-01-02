@@ -582,8 +582,8 @@
     el._time = state.currentTime;
     mediaSource.resize(el);
     if (state.duration != null) el.duration = state.duration;
-    mediaSource.monitor(el);
     const status = state.playerState;
+    mediaSource.monitor(el,previous === "PLAYING" && status === "BUFFERING");
     if (status === "IDLE") {
       mediaSource.finishPlay(el,"AbortError");
       mediaSource.awaitingSeek.delete(el);

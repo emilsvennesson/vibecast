@@ -379,6 +379,9 @@ def exercise(cast, origin, player, recover):
             expect_error(urljoin(origin.mpd_url, video[2]), 404)
             with urlopen(urljoin(origin.mpd_url, video[3]), timeout=5) as reply:
                 assert reply.read() == origin.fragments[tracks[0][3]]
+            origin.report_position("BUFFERING", 2)
+            wait_for("gap at playhead", lambda: mc.status.player_state == "BUFFERING")
+            origin.report_position("BUFFERING", 2)
             channel = send(cast, "urn:x-cast:test.fragments", {"tracks": [[tracks[0][2]], []]})
             try:
                 wait_for("receiver refill", lambda: bool(channel.received))
@@ -386,6 +389,18 @@ def exercise(cast, origin, player, recover):
             finally:
                 cast.unregister_handler(channel)
             assert inspect_mpd(origin, 6, False) == original
+            origin.report_position("PLAYING", 2.25)
+            wait_for("resume after gap", lambda: mc.status.player_state == "PLAYING")
+            channel = send(cast, "urn:x-cast:test.fragments", {"transitions": True})
+            try:
+                wait_for("gap events", lambda: "transitions" in channel.received)
+                events = channel.received["transitions"]["events"]
+                assert events == [
+                    ["timeupdate", 2, 2, False], ["waiting", 2, 2, False],
+                    ["canplay", 3, 2, False], ["playing", 3, 2.25, False],
+                ], events
+            finally:
+                cast.unregister_handler(channel)
         feed(4, 7, True)
         check_timeline(clip_end or 12)
         if not player and origin.muxed:

@@ -883,7 +883,15 @@ or cached by a player.
 
 Track and media element `buffered` snapshots can contain multiple ranges.
 Appending missing fragments in timestamp order or out of order closes a
-gap without replacing later media. Replacing a fragment at the same time
+gap without replacing later media. When a playing decoder reports buffering
+at the end of a range or inside a gap, the media element emits `timeupdate`
+and `waiting` once. The receiver can append the missing data to restore
+`canplay`. Playback resumes with `playing` on player confirmation. The
+sender harness simulates these reports and checks the restored DASH
+presentation. Players that skip holes without reporting buffering will
+not trigger this sequence.
+
+Replacing a fragment at the same time
 updates its bytes at the existing DASH URL. Players may already have cached
 the previous bytes. A Cast
 seek into a hole requests a fresh presentation as for an evicted range,
@@ -924,7 +932,7 @@ Android TV.
 - Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
-  playing through unfilled gaps and error recovery.
+  initial gaps and error recovery.
   Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide
