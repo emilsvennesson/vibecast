@@ -1,6 +1,9 @@
 //! CENC metadata for one encoded sample. Keys belong to the player's CDM.
 use super::{next, Protection};
-use mp4_atom::{Any, Encode, Saio, Saiz, Senc, Traf};
+use mp4_atom::{
+    Any, AnySampleGroupEntry, Encode, FourCC, Saio, Saiz, Sbgp, SbgpEntry, Senc, Sgpd, SgpdEntry,
+    Traf,
+};
 
 pub struct CencSample {
     pub key_id: [u8; 16],
@@ -74,9 +77,40 @@ impl CencSample {
         )
     }
 
-    pub(crate) fn attach(&self, traf: &mut Traf, size: usize) -> Option<()> {
+    // Each chunk is a one-sample fragment. A delta frame cannot start a
+    // period, so override tenc only for this fragment and keep the decoder.
+    fn override_kid(&self, traf: &mut Traf) {
+        let grouping_type = FourCC::new(b"seig");
+        let mut description = vec![0, 0, 1, self.iv.len() as u8];
+        description.extend_from_slice(&self.key_id);
+        traf.sgpd.push(Sgpd {
+            grouping_type,
+            default_length: Some(20),
+            default_group_description_index: None,
+            static_group_description: false,
+            static_mapping: false,
+            essential: false,
+            entries: vec![SgpdEntry {
+                description_length: Some(20),
+                entry: AnySampleGroupEntry::UnknownGroupingType(grouping_type, description),
+            }],
+        });
+        traf.sbgp.push(Sbgp {
+            grouping_type,
+            grouping_type_parameter: None,
+            entries: vec![SbgpEntry {
+                sample_count: 1,
+                group_description_index: 0x10001,
+            }],
+        });
+    }
+
+    pub(crate) fn attach(&self, traf: &mut Traf, size: usize, default_kid: [u8; 16]) -> Option<()> {
         if !matches!(self.iv.len(), 8 | 16) || self.subsamples.len() > 40 {
             return None;
+        }
+        if self.key_id != default_kid {
+            self.override_kid(traf);
         }
         let mut data = 1u32.to_be_bytes().to_vec();
         data.extend_from_slice(&self.iv);

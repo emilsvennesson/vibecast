@@ -741,12 +741,21 @@ fn encrypted_chunks_keep_ciphertext_and_subsample_offsets_across_appends() {
     p.append_encoded(config, &[chunk(true, 0, 1, 31)], window)
         .unwrap();
     assert!(p.has_encrypted_media());
-    assert!(p
-        .append_encoded(config, &[chunk(false, 100_000, 2, 31)], window)
-        .is_none());
-    p.append_encoded(config, &[chunk(false, 100_000, 1, 31)], window)
+    let mut wrong_iv = chunk(false, 100_000, 2, 31);
+    wrong_iv.protection.as_mut().unwrap().iv.truncate(8);
+    assert!(p.append_encoded(config, &[wrong_iv], window).is_none());
+    let mut clear = chunk(false, 100_000, 1, 31);
+    clear.protection = None;
+    assert!(p.append_encoded(config, &[clear], window).is_none());
+    p.append_encoded(config, &[chunk(false, 100_000, 2, 31)], window)
         .unwrap();
-    p.append_encoded(config, &[chunk(true, 200_000, 2, 31)], window)
+    p.append_encoded(
+        config,
+        &[chunk(false, 200_000, 2, 31), chunk(false, 300_000, 1, 31)],
+        window,
+    )
+    .unwrap();
+    p.append_encoded(config, &[chunk(true, 400_000, 2, 31)], window)
         .unwrap();
     p.end().unwrap();
     let mpd = p.read(p.entry()).unwrap().0;
@@ -755,6 +764,12 @@ fn encrypted_chunks_keep_ciphertext_and_subsample_offsets_across_appends() {
         assert!(xml.contains(&Uuid::from_bytes([id; 16]).to_string()));
     }
     let doc = roxmltree::Document::parse(xml).unwrap();
+    assert_eq!(
+        doc.descendants()
+            .filter(|n| n.has_tag_name("Period"))
+            .count(),
+        2
+    );
     let mut count = 0;
     for template in doc
         .descendants()
@@ -781,18 +796,34 @@ fn encrypted_chunks_keep_ciphertext_and_subsample_offsets_across_appends() {
                 offset(&bytes, b"senc") + 16
             );
             assert_eq!(traf.saiz[0].default_sample_info_size, 24);
+            if matches!(count, 1 | 2) {
+                let run = &traf.sbgp[0].entries[0];
+                assert_eq!(run.group_description_index, 0x10001);
+                assert_eq!(run.sample_count, 1);
+                let mut expected = vec![0, 0, 1, 16];
+                expected.extend([2; 16]);
+                assert_eq!(
+                    traf.sgpd[0].entries[0].entry,
+                    mp4_atom::AnySampleGroupEntry::UnknownGroupingType(
+                        mp4_atom::FourCC::new(b"seig"),
+                        expected
+                    )
+                );
+            } else {
+                assert!(traf.sgpd.is_empty() && traf.sbgp.is_empty());
+            }
             let iv = count as u8;
             let record = &traf.senc.as_ref().unwrap().data;
             assert_eq!(record[4..20], [iv; 16]);
             assert_eq!(record[20..], [0, 1, 0, 2, 0, 0, 0, 31]);
             assert_eq!(
                 bytes[traf.trun[0].data_offset.unwrap() as usize..],
-                [if count == 1 { 0x86 } else { 0x82 }; 33]
+                [if matches!(count, 1..=3) { 0x86 } else { 0x82 }; 33]
             );
             count += 1;
         }
     }
-    assert_eq!(count, 3);
+    assert_eq!(count, 5);
 }
 
 #[test]

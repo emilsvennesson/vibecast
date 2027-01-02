@@ -95,7 +95,7 @@ impl Presentation {
             let duration = u32::try_from(ticks(chunk.duration_us.into())?).ok()?;
             let sample = chunk.protection.as_ref();
             let identity = sample.map(|s| (s.key_id, s.iv.len()));
-            if !chunk.key && identity != protection {
+            if !chunk.key && identity.map(|(_, size)| size) != protection.map(|(_, size)| size) {
                 return None;
             }
             let clear = match sample {
@@ -174,7 +174,7 @@ impl Presentation {
             sequence = sequence.checked_add(1)?;
             let mut moof = remux::movie_fragment(id, sequence, first, vec![entry]);
             if let Some(sample) = sample {
-                sample.attach(&mut moof.traf[0], chunk.data.len())?;
+                sample.attach(&mut moof.traf[0], chunk.data.len(), protection?.0)?;
             }
             bytes.extend_from_slice(&super::trim::encode_fragment(moof, &chunk.data)?);
         }

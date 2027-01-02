@@ -59,8 +59,12 @@ own `decryptConfig` with a 16-byte MP4 key ID, an 8- or 16-byte IV and an
 optional subsample layout. Pairs must cover the whole packet and fit a
 one-byte `saiz` record size. An omitted or empty layout means the entire
 packet is encrypted. VP9 key frames need either a clear frame header or
-explicit `codedWidth` and `codedHeight`. Changes of key ID or IV size
-require a key frame and start a new DASH period.
+explicit `codedWidth` and `codedHeight`. A delta frame with a different
+key ID uses a fragment-local `seig` sample group. Each subsequent fragment
+compares its key ID to the track default, even across append calls.
+Returning to the default needs no override. An IV size change still
+requires a key frame. A new default key ID or IV size on a key frame
+starts a new DASH period.
 
 The [packager](crates/vibecast-mse/src/cenc/chunks.rs) preserves the
 ciphertext, writes the protected sample entry and adds `senc`, `saiz` and
