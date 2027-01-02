@@ -58,7 +58,8 @@ three source states. The core `mediasource-addsourcebuffer.html` test requires
 core behavior. The playback page decodes ten VP9 frames. The Rust test checks
 fragment numbering across separate appends and uses FFmpeg to count decoded
 Opus samples. The encrypted tentative page imports its own raw AES-CTR test key. It
-also requires an EME player profile for VP9 and encrypted chunk support.
+negotiates Clear Key for VP9 and currently stops at the encrypted
+decoder configuration.
 
 The headless player advertises the Simple profile IAMF Opus codec. Run
 `python3 tools/wpt/mse.py --decode mediasource-iamf-playback.html` with an
@@ -166,8 +167,10 @@ python3 tools/wpt/mse.py --suite encrypted-media --decode \
   clearkey-mp4-playback-temporary-waitingforkey.https.html
 ```
 
-The test player models temporary Clear Key sessions with CENC, AAC and
-AVC and an output without HDCP. It limits license responses to 64 KiB.
+Both suites use the same test player. It models temporary Clear Key
+sessions with CENC, AAC, AVC and VP9 profile 0 level 1, with no HDCP.
+MediaKeys-bound loads advance one period at a time. Clear loads can
+span multiple periods without waiting for license events. It limits license responses to 64 KiB.
 The upstream scripts supply public test keys. FFprobe reads each matching
 key from a temporary file outside the command arguments. It decodes the
 generated DASH tracks, including the clear AAC track used by attachment

@@ -20,12 +20,14 @@ fn media_source() {
                 "configuration":{
                     "initDataTypes":["keyids","cenc"],
                     "audioCapabilities":[{"contentType":"audio/mp4; codecs=mp4a.40.2","encryptionScheme":"cenc"}],
-                    "videoCapabilities":[{"contentType":"video/mp4; codecs=avc1.4d401e","encryptionScheme":"cenc"}],
+                    "videoCapabilities":[
+                        {"contentType":"video/mp4; codecs=avc1.4d401e","encryptionScheme":"cenc"},
+                        {"contentType":"video/mp4; codecs=vp09.00.10.08","encryptionScheme":"cenc"}
+                    ],
                     "persistentState":"not-allowed","distinctiveIdentifier":"not-allowed"
                 }
             })).unwrap()];
-        let player =
-            (suite == "encrypted-media").then(|| Arc::new(eme::Player::new(profiles.clone())));
+        let player = Arc::new(eme::Player::new(profiles.clone()));
         let host = Rc::new(Host {
             page: base.join(name).unwrap(),
             capabilities: serde_json::json!({
@@ -33,7 +35,7 @@ fn media_source() {
                 "width":1920, "height":1080, "frameRates":[60], "language":"en"
             })
             .to_string(),
-            backend: player.clone().map(|p| p as Arc<dyn vibecast_eme::backend::Backend>),
+            backend: Some(player.clone()),
             eme: Default::default(),
             eme_profiles: profiles,
             cookies: Default::default(),
@@ -46,7 +48,7 @@ fn media_source() {
             deadline: Cell::new(Instant::now() + TIME),
             requests: Default::default(),
         });
-        let result = run_page(host, player.as_deref())
+        let result = run_page(host, &player)
             .unwrap_or_else(|e| serde_json::json!({"error":format!("{e:?}")}));
         if result["ok"] != true {
             failed += 1;
@@ -56,7 +58,7 @@ fn media_source() {
     assert_eq!(failed, 0, "WPT pages with failures or incomplete results");
 }
 
-fn run_page(host: Rc<Host>, player: Option<&eme::Player>) -> Result<Value> {
+fn run_page(host: Rc<Host>, player: &eme::Player) -> Result<Value> {
     let html = host.read(host.page.clone(), Resource::Document)?;
     // WPT documents do not start CAF. Service the first player command
     // directly instead of accumulating loads while waiting for CAF startup.
@@ -69,7 +71,7 @@ fn run_page(host: Rc<Host>, player: Option<&eme::Player>) -> Result<Value> {
             )? {
                 return Ok(None);
             }
-            if host.xhr.active() || player.is_some_and(eme::Player::ready) {
+            if host.xhr.active() || player.ready() {
                 return Ok(Some(0));
             }
             Ok(ctx.eval("__delay()")?)

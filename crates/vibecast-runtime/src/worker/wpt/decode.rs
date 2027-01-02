@@ -6,7 +6,7 @@ use std::io::{Seek, Write};
 use std::process::Command;
 use vibecast_mse::Presentation;
 
-pub(super) fn play(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>> {
+pub(super) fn play(page: &Page, player: &eme::Player) -> Result<Option<usize>> {
     page.context
         .with(|ctx| ctx.drain_jobs().map_err(|_| Error::Script))?;
     let mut total = 0;
@@ -30,11 +30,13 @@ pub(super) fn play(page: &Page, player: Option<&eme::Player>) -> Result<Option<u
                     .into(),
                 None,
             )?;
-            settle(page, player)?;
+            settle(page, Some(player))?;
             continue;
         }
         loads += 1;
-        if let Some(count) = play_load(page, player, &load, &mut pending)? {
+        // The same WPT page can issue clear and MediaKeys-bound loads.
+        let attached = load["eme"].is_array().then_some(player);
+        if let Some(count) = play_load(page, attached, &load, &mut pending)? {
             total += count;
         }
     }
