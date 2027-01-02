@@ -572,7 +572,9 @@
         return;
       }
       if (data?.length > 256*1024 ||
-          !__xhrStart(id,this.url.href,JSON.stringify(Object.entries(this.#headers)),data?.toBase64() ?? null,mode,binary,this[stream]?.redirect ?? "follow"))
+          !__xhrStart(id,this.url.href,JSON.stringify(Object.entries(this.#headers)),data?.toBase64() ?? null,
+            binary,{credentials:mode,redirect:this[stream]?.redirect ?? "follow",
+                    cache:this[stream]?.cache ?? "default"}))
         Promise.resolve().then(fail);
     }
   };

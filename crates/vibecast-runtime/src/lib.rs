@@ -2614,6 +2614,126 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fresh_media_is_reused_within_a_document_without_replaying_credentials_or_ranges() {
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const read=async (path,options)=>{
+              const response=await fetch(path,options);
+              if(response.status!==200 || !response.url.endsWith(path) ||
+                 response.headers.get("content-type")!=="video/mp4") throw Error("metadata");
+              const data=new Uint8Array(await response.arrayBuffer());
+              if(data.length!==72000 || data[71999]!==255) throw Error("bytes");
+              data[71999]=0;
+            };
+            await read("/clip");
+            for(let i=0;i<34;i++) {
+              const data=await new Promise((resolve,reject)=>{
+                const x=new XMLHttpRequest();
+                x.open("GET","/clip");
+                x.responseType="arraybuffer";
+                x.onload=()=>resolve(new Uint8Array(x.response));
+                x.onerror=reject;
+                x.send();
+              });
+              if(data[71999]!==255) throw Error("mutable cache");
+            }
+            await read("/clip");
+            await read("/clip",{cache:"no-store"});
+            await read("/clip",{cache:"reload"});
+            await read("/clip",{cache:"only-if-cached"});
+            if((await fetch("/clip",{method:"POST"})).status!==204) throw Error("post");
+            if(await fetch("/clip",{cache:"only-if-cached"}).then(()=>true,()=>false))
+              throw Error("stale after write");
+            await read("/clip");
+            for(let i=0;i<2;i++) {
+              const redirected=await fetch("/redirect");
+              if(!redirected.redirected || !redirected.url.endsWith("/clip") ||
+                 (await redirected.arrayBuffer()).byteLength!==72000) throw Error("redirect");
+              if((await (await fetch("/manifest")).text())!=="<MPD/>") throw Error("manifest");
+            }
+            const partial=await fetch("/clip",{headers:{Range:"bytes=0-1"}});
+            if(partial.status!==206 || (await partial.arrayBuffer()).byteLength!==2)
+              throw Error("range");
+            for(const path of ["/vary","/stale","/private","/cookie"]) {
+              await read(path);
+              await read(path);
+            }
+            await read("/clip");
+            r.media.contentUrl="https://cdn.example/ok";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        Mock::given(path("/clip"))
+            .and(wiremock::matchers::header("range", "bytes=0-1"))
+            .respond_with(ResponseTemplate::new(206).set_body_bytes(vec![1, 2]))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(path("/clip"))
+            .and(wiremock::matchers::method("POST"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(path("/redirect"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/clip"))
+            .expect(4)
+            .mount(&server)
+            .await;
+        Mock::given(path("/manifest"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_bytes(b"<MPD/>".to_vec())
+                    .insert_header("content-type", "application/dash+xml")
+                    .insert_header("cache-control", "max-age=600"),
+            )
+            .expect(4)
+            .mount(&server)
+            .await;
+        for (route, key, value, hits) in [
+            // Per document: initial, bypass, reload, post-invalidation, two redirects, cookie.
+            ("/clip", "cache-control", "max-age=600", 14),
+            ("/vary", "vary", "Origin", 4),
+            ("/stale", "cache-control", "no-cache, max-age=60", 4),
+            ("/private", "cache-control", "no-store", 4),
+            ("/cookie", "set-cookie", "session=abc; Path=/", 4),
+        ] {
+            let mut response = ResponseTemplate::new(200)
+                .set_body_bytes(vec![255; 72000])
+                .insert_header("content-type", "video/mp4")
+                .insert_header(key, value);
+            if key != "cache-control" {
+                response = response.insert_header("cache-control", "max-age=600");
+            }
+            Mock::given(path(route))
+                .respond_with(response)
+                .expect(hits)
+                .mount(&server)
+                .await;
+        }
+        for _ in 0..2 {
+            let session = resolver
+                .prepare("ABCDEF01", &Default::default())
+                .await
+                .unwrap()
+                .session;
+            let result = session
+                .resolve_media(&context(), &load("logical"))
+                .await
+                .unwrap();
+            assert_eq!(
+                result.streams[0].source.as_url().unwrap(),
+                "https://cdn.example/ok"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn binary_fetch_and_xhr_preserve_views_blobs_and_invalid_utf8() {
         use wiremock::matchers::{header, method};
         let (server, resolver) = fixture(

@@ -624,7 +624,17 @@ of URLs and source text. HTTP freshness follows
 [http-cache-semantics](https://docs.rs/http-cache-semantics/latest/http_cache_semantics/struct.CachePolicy.html).
 Responses with `Vary` or `Set-Cookie` bypass storage. Stale scripts are
 downloaded again. Each `importScripts()` call evaluates the source even
-on a cache hit. Media requests and licenses use separate paths.
+on a cache hit.
+
+Binary fetch and XHR share a separate per-document media cache with the
+same freshness policy, 32-entry limit and 4 MiB budget. Only complete,
+same-origin MP4, WebM, MP3 and AAC responses with a known length up to
+512 KiB qualify. The receiver streams the first download immediately and
+stores it after successful completion. A hit returns fresh JS buffers
+without charging another network request. Range requests, custom headers,
+cookies, redirects and `cache: "no-store"` bypass reuse. A successful POST
+invalidates cached media at its URL. Manifest and license proxy requests
+stay outside this cache.
 
 Classic same-origin dedicated workers have separate QuickJS globals.
 They run cooperatively on the receiver thread and share the session's

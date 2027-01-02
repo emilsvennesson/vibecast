@@ -1,8 +1,8 @@
 //! One isolated JS heap on a dedicated thread per web receiver. Media bytes travel
 //! separately from JSON. Never propagate script messages or URLs into logs.
+mod cache;
 mod dedicated;
 mod mse;
-mod scripts;
 #[cfg(test)]
 mod wpt;
 mod xhr;
@@ -230,7 +230,7 @@ async fn get(
         }
     }
     let expiry = if kind != Resource::Document && !external_script {
-        scripts::expiry(&response)
+        cache::expiry(&response)
     } else {
         None
     };
@@ -513,7 +513,7 @@ struct Host {
     capabilities: String,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
-    scripts: scripts::Cache,
+    scripts: RefCell<cache::Cache<String>>,
     presentations:
         std::cell::RefCell<std::collections::HashMap<String, Arc<vibecast_mse::Presentation>>>,
     client: Client,
@@ -552,7 +552,7 @@ impl Host {
             return Err(Error::Invalid);
         }
         if kind != Resource::Document {
-            if let Some(script) = self.scripts.get(&url) {
+            if let Some(script) = self.scripts.borrow().get(&url) {
                 return Ok(script);
             }
         }
@@ -566,7 +566,9 @@ impl Host {
             .map_err(|_| Error::Limit)?
         })?;
         if let Some(expiry) = expiry {
-            self.scripts.store(url, expiry, &body);
+            self.scripts
+                .borrow_mut()
+                .store(url, expiry, body.len(), body.clone());
         }
         Ok(body)
     }
@@ -858,14 +860,22 @@ fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                   raw: String,
                   fields: String,
                   body: Option<String>,
-                  mode: String,
                   binary: bool,
-                  redirect: String| {
+                  options: rquickjs::Object<'_>| {
+                let (Ok(mode), Ok(redirect), Ok(cache)) = (
+                    options.get::<_, String>("credentials"),
+                    options.get::<_, String>("redirect"),
+                    options.get::<_, String>("cache"),
+                ) else {
+                    return false;
+                };
                 let Ok(bytes) = body.map(|s| STANDARD.decode(s)).transpose() else {
                     return false;
                 };
                 xhr.xhr
-                    .start(&xhr, id, &raw, &fields, bytes, &mode, binary, &redirect)
+                    .start(
+                        &xhr, id, &raw, &fields, bytes, &mode, binary, &redirect, &cache,
+                    )
                     .is_ok()
             },
         )?,

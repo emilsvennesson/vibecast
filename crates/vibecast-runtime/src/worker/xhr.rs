@@ -1,7 +1,7 @@
 //! XHR runs off the JS thread. A response can stay open while
 //! senders issue commands. Binary chunks travel separately from JSON.
-use super::{media_url, Error, Host, Result, MAX};
-use reqwest::{cookie::CookieStore, header};
+use super::{cache, media_url, Error, Host, Result, MAX};
+use reqwest::{cookie::CookieStore, header, ResponseBuilderExt};
 use serde_json::json;
 use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
@@ -12,7 +12,11 @@ use tokio::{
 type Event = (u32, String, Option<Vec<u8>>, bool);
 const BINARY_LIMIT: usize = 16 * 1024 * 1024;
 
+const CACHE_ITEM_LIMIT: usize = 512 * 1024;
+type MediaCache = Mutex<cache::Cache<http::Response<bytes::Bytes>>>;
+
 pub(super) struct Requests {
+    media: Arc<MediaCache>,
     slots: Arc<Semaphore>,
     pending: RefCell<HashMap<u32, JoinHandle<()>>>,
     tx: mpsc::Sender<Event>,
@@ -23,6 +27,7 @@ impl Default for Requests {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel(16);
         Self {
+            media: Default::default(),
             slots: Arc::new(Semaphore::new(8)),
             pending: RefCell::default(),
             tx,
@@ -74,6 +79,7 @@ impl Requests {
         mode: &str,
         binary: bool,
         redirect: &str,
+        cache_mode: &str,
     ) -> Result<()> {
         let mut url = media_url(raw).ok_or(Error::Invalid)?;
         url.set_fragment(None);
@@ -106,6 +112,10 @@ impl Requests {
         let mut origin = page.ascii_serialization();
         let tx = self.tx.clone();
         let slots = self.slots.clone();
+        let media = self.media.clone();
+        let use_cache = matches!(cache_mode, "default" | "force-cache" | "only-if-cached");
+        let require_hit = cache_mode == "only-if-cached";
+        let reload = matches!(cache_mode, "reload" | "no-cache");
         let task = host.handle.spawn(async move {
             let result = async {
                 // Queue bursts behind active transfers. Aborting the task also
@@ -115,6 +125,28 @@ impl Requests {
                 for hop in 0..=20 {
                     cross |= url.origin() != page;
                     let jar = (include || (!cross && same_origin)).then_some(&cookies);
+                    let cookie = jar.and_then(|j| j.cookies(&url));
+                    let mut store = None;
+                    if hop == 0
+                        && !cross
+                        && binary
+                        && body.is_none()
+                        && cookie.is_none()
+                        && headers.is_empty()
+                        && (use_cache || reload)
+                    {
+                        let mut entries = media.lock().await;
+                        if reload {
+                            entries.invalidate(&url);
+                        } else if let Some(response) = entries.get(&url) {
+                            drop(entries);
+                            return read(response.into(), id, binary, None, false, &tx, None).await;
+                        }
+                        store = Some((&*media, entries.generation));
+                    }
+                    if require_hit {
+                        return Err(Error::Fetch);
+                    }
                     let preflight =
                         cross && (body.is_some() || headers.keys().any(|k| k != header::RANGE));
                     super::charge(&budget, if preflight { 2 } else { 1 })?;
@@ -139,7 +171,7 @@ impl Requests {
                     } else {
                         client.get(url.clone())
                     };
-                    if let Some(value) = jar.and_then(|j| j.cookies(&url)) {
+                    if let Some(value) = cookie {
                         request = request.header(header::COOKIE, value);
                     }
                     let response = request
@@ -158,6 +190,9 @@ impl Requests {
                         );
                     }
                     let status = response.status().as_u16();
+                    if body.is_some() && status < 400 {
+                        media.lock().await.invalidate(&url);
+                    }
                     if matches!(status, 301 | 302 | 303 | 307 | 308) {
                         if manual {
                             let event = json!({"type":"xhr","id":id,"status":0,"url":url.as_str()});
@@ -193,7 +228,16 @@ impl Requests {
                             continue;
                         }
                     }
-                    return read(response, id, binary, cross, jar.is_some(), hop != 0, &tx).await;
+                    return read(
+                        response,
+                        id,
+                        binary,
+                        cross.then_some(jar.is_some()),
+                        hop != 0,
+                        &tx,
+                        store,
+                    )
+                    .await;
                 }
                 Err(Error::Limit)
             };
@@ -211,11 +255,12 @@ async fn read(
     mut response: reqwest::Response,
     id: u32,
     binary: bool,
-    cross: bool,
-    credentialed: bool,
+    cors_credentials: Option<bool>,
     redirected: bool,
     tx: &mpsc::Sender<Event>,
+    store: Option<(&MediaCache, u64)>,
 ) -> Result<()> {
+    let cross = cors_credentials.is_some();
     let expose_range = !cross
         || response
             .headers()
@@ -224,7 +269,8 @@ async fn read(
             .filter_map(|v| v.to_str().ok())
             .flat_map(|v| v.split(','))
             .any(|v| {
-                v.trim().eq_ignore_ascii_case("content-range") || (v.trim() == "*" && !credentialed)
+                v.trim().eq_ignore_ascii_case("content-range")
+                    || (v.trim() == "*" && cors_credentials == Some(false))
             });
     let headers: std::collections::BTreeMap<_, _> = response
         .headers()
@@ -243,11 +289,21 @@ async fn read(
         })
         .filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?)))
         .collect();
+    let length = response.content_length();
+    let mut capture = store.and_then(|(entries, generation)| {
+        let until = cache::media_expiry(&response, CACHE_ITEM_LIMIT)?;
+        let mut builder = http::Response::builder().url(response.url().clone());
+        for (&key, &value) in &headers {
+            builder = builder.header(key, value);
+        }
+        Some((entries, generation, until, builder))
+    });
     let event = json!({
         "type":"xhr", "id":id, "status":response.status().as_u16(), "headers":headers,
         "url":response.url().as_str(), "redirected":redirected, "cors":cross,
     })
     .to_string();
+    let metadata_size = event.len();
     tx.send((id, event, None, false))
         .await
         .map_err(|_| Error::Closed)?;
@@ -258,6 +314,11 @@ async fn read(
         if binary {
             if total > BINARY_LIMIT {
                 return Err(Error::Limit);
+            }
+            if total > CACHE_ITEM_LIMIT {
+                capture = None;
+            } else if capture.is_some() {
+                bytes.extend_from_slice(&chunk);
             }
             // Bound queued bytes even when a server sends a very large chunk.
             for part in chunk.chunks(64 * 1024) {
@@ -287,8 +348,16 @@ async fn read(
             bytes.drain(..len);
         }
     }
-    if !bytes.is_empty() {
+    if !binary && !bytes.is_empty() {
         return Err(Error::Invalid);
+    }
+    if let Some((entries, generation, until, builder)) = capture {
+        let mut entries = entries.lock().await;
+        if generation == entries.generation && length == Some(total as u64) {
+            if let Ok(cached) = builder.body(bytes::Bytes::from(bytes)) {
+                entries.store(response.url().clone(), until, metadata_size + total, cached);
+            }
+        }
     }
     Ok(())
 }

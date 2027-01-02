@@ -23,6 +23,7 @@
     constructor(url, options = {}) {
       this.url = new URL(url instanceof Request ? url.url : url, location.href).href;
       this.credentials = options.credentials ?? url.credentials ?? "same-origin";
+      this.cache = options.cache ?? url.cache ?? "default";
       this.redirect = options.redirect ?? url.redirect ?? "follow";
       if (!["follow","error","manual"].includes(this.redirect)) throw TypeError("invalid redirect mode");
       this.method = options.method || url.method || "GET";
@@ -111,7 +112,7 @@
       xhr.onloadend = () => req.signal?.removeEventListener("abort",cancel);
       xhr.onerror = () => fail(new TypeError("fetch failed"));
       xhr[stream] = {
-        redirect:req.redirect,
+        redirect:req.redirect, cache:req.cache,
         enqueue(bytes) { if (bytes.length) controller?.enqueue(bytes); },
       };
       xhr.onload = () => { if (controller) finish(controller); };
