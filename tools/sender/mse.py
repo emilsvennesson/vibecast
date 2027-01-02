@@ -72,6 +72,7 @@ def generate(stack, origin, rolling, muxed, switch):
         ], input=audio, timeout=20)
         origin.fragments["audio.webm"] = subprocess.check_output([
             "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000",
+            "-ac", "8" if origin.surround else "1",
             "-t", "1.231", "-c:a", "libopus", "-cluster_time_limit", "143", "-f", "webm", "pipe:1",
         ], timeout=20)
         # Vary bitrate independently of the optional decoder changes.

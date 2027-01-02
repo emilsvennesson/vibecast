@@ -957,7 +957,12 @@ are clear. [CENC chunks](../EME.md#encrypted-webcodecs-chunks) with opaque
 VP9 headers require coded dimensions in the decoder configuration.
 Decoder descriptions and the general WebCodecs decoder API are unsupported.
 
-WebM accepts VP8 or VP9 video with Vorbis or mono or stereo Opus. A multiplexed
+WebM accepts VP8 or VP9 video with Vorbis or Opus. Both WebM and MP4 accept
+[Opus channel mapping families 0 and 1](https://www.rfc-editor.org/rfc/rfc7845.html#section-5.1.1).
+Family 0 covers mono and stereo. Family 1 supports one to eight output
+channels. The WebM remuxer carries the actual stream counts, coupled
+stream count and output map into the [MP4 dOps box](https://opus-codec.org/docs/opus_in_isobmff.html).
+The player handles decoding and speaker routing. A multiplexed
 SourceBuffer requires an explicit codec pair, for example
 `video/webm; codecs="vp9,opus"`. Either order works. Following the
 [WebM byte stream format](https://www.w3.org/TR/mse-byte-stream-format-webm/#webm-media-segments),

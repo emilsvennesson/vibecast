@@ -220,12 +220,12 @@ impl Init {
             ("audio", [Codec::Unknown(tag, data)]) if *tag == mp4_atom::FourCC::new(b"iamf") => {
                 iamf::codec(data)?
             }
-            ("audio", [Codec::Opus(a)])
-                if scale == 48000
-                    && matches!(a.dops.output_channel_count, 1 | 2)
-                    && a.dops.channel_mapping.is_none() =>
-            {
-                "Opus".into()
+            ("audio", [Codec::Opus(a)]) if scale == 48000 => {
+                let family = a.dops.channel_mapping.as_ref().map_or(0, |m| m.family);
+                match (family, a.dops.output_channel_count) {
+                    (0, 1 | 2) | (1, 1..=8) => "Opus".into(),
+                    _ => return None,
+                }
             }
             ("audio", [Codec::Flac(a)]) => {
                 let mp4_atom::FlacMetadataBlock::StreamInfo { sample_rate, .. } =

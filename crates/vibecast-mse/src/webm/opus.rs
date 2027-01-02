@@ -1,7 +1,7 @@
 //! Preserve the Opus 48 kHz sample clock across coarse WebM timestamps.
 use super::remux::opus_samples as samples;
 use super::{remux, Bytes, Detected, MkvReader, MkvTrack, Packet, TrunEntry};
-use mp4_atom::Dops;
+use mp4_atom::{Dops, OpusChannelMapping};
 use symphonia_common::xiph::audio::opus::OpusHead;
 use symphonia_core::{
     codecs::audio::well_known::CODEC_ID_OPUS, formats::FormatReader, io::BufReader,
@@ -19,17 +19,30 @@ pub(super) struct Clock {
 pub(super) fn initialization(mkv: &MkvReader<'_>, track: &MkvTrack) -> Option<(Bytes, Detected)> {
     let params = track.codec_params.as_ref()?.audio()?;
     let extra = params.extra_data.as_deref()?;
-    if params.codec != CODEC_ID_OPUS || extra.get(18) != Some(&0) || track.id == 0 {
+    if params.codec != CODEC_ID_OPUS || track.id == 0 {
         return None;
     }
     let head = OpusHead::read(&mut BufReader::new(extra), 1).ok()?;
     let channels = u8::try_from(head.channels.count()).ok()?;
+    // Symphonia identifies the layout but does not expose the stream map.
+    // Preserve the actual table, including silent or repeated channels.
+    // mp4-atom validates the stream counts and indices when writing dOps.
+    let channel_mapping = match extra.get(18..)? {
+        [0, ..] => None,
+        [1, streams, coupled, table @ ..] => Some(OpusChannelMapping {
+            family: 1,
+            stream_count: *streams,
+            coupled_count: *coupled,
+            channel_mapping: table.get(..usize::from(channels))?.to_vec(),
+        }),
+        _ => return None,
+    };
     let codec = remux::opus(Dops {
         output_channel_count: channels,
         pre_skip: head.pre_skip,
         input_sample_rate: head.original_sample_rate,
         output_gain: head.gain,
-        channel_mapping: None,
+        channel_mapping,
     });
     let base = track.time_base?;
     if base.numer.get() != 1 {

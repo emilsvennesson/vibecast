@@ -240,7 +240,8 @@ fn verify_opus(input: &[u8], channels: usize) {
         (duration * 48000.).round() as usize,
         expected.len() / (4 * channels)
     );
-    let actual = common::pcm("mp4", &single_period(&source, "audio"));
+    let mp4 = single_period(&source, "audio");
+    let actual = common::pcm("mp4", &mp4);
     // A raw MP4 decode may include the final packet's padding beyond the DASH end.
     assert!(
         actual.starts_with(&expected),
@@ -248,8 +249,76 @@ fn verify_opus(input: &[u8], channels: usize) {
         actual.len(),
         expected.len()
     );
+    // A receiver may also append the same track directly as fragmented MP4.
+    let direct = Presentation::default();
+    direct.append("audio", &mp4).unwrap();
+    assert_eq!(direct.end(), Some(duration));
+    assert!(common::pcm("mp4", &single_period(&direct, "audio")).starts_with(&expected));
     source.remove_track("audio");
     assert_eq!(source.retained_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libopus"]
+fn opus_surround_keeps_channel_mapping_and_rejects_bad_tables() {
+    for (i, layout) in ["mono", "stereo", "3.0", "quad", "5.0", "5.1", "6.1", "7.1"]
+        .into_iter()
+        .enumerate()
+    {
+        let channels = i + 1;
+        let signals = (0..channels)
+            .map(|i| format!("0.1*sin(2*PI*{}*t)", 80 + i * 107))
+            .collect::<Vec<_>>()
+            .join("|");
+        let result = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("aevalsrc={signals}:s=48000:c={layout}"),
+                "-t",
+                "1.231",
+                "-c:a",
+                "libopus",
+                "-mapping_family",
+                "1",
+                "-cluster_time_limit",
+                "143",
+                "-f",
+                "webm",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let input = result.stdout;
+        verify_opus(&input, channels);
+        let head = input.windows(8).position(|w| w == b"OpusHead").unwrap();
+        assert_eq!(input[head + 18], 1);
+        if channels == 6 {
+            // A legal non-default table must survive both container paths.
+            let mut swapped = input.clone();
+            swapped.swap(head + 21, head + 23);
+            verify_opus(&swapped, channels);
+        }
+        for (offset, value) in [(18, 255), (19, 0), (20, 9), (21, 254)] {
+            let mut bad = input.clone();
+            bad[head + offset] = value;
+            let source = Presentation::default();
+            let window = TimeRange {
+                start: 0.,
+                end: f64::INFINITY,
+            };
+            assert!(source.append_webm(codecs("opus"), &bad, window).is_none());
+            assert!(source.ranges("audio").is_empty());
+        }
+    }
 }
 
 #[test]

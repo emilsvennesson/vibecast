@@ -295,6 +295,9 @@ run the following after fetching the checkout. FFprobe compares compressed
 packet hashes, timestamps, frame dimensions and keyframe flags. FFmpeg with libopus
 compares decoded floating-point audio over the published duration for
 the WPT Opus clip and generated stereo WebM with several frame lengths.
+The surround test uses a distinct signal per channel for all eight family 1
+layouts. It compares WebM with both remuxed and reappended MP4, checks a
+custom 5.1 channel order and rejects invalid stream counts and mappings.
 The adjacent-clip test decodes each period separately and checks both
 sample counts and DASH timestamps at the join. The multiplexed test
 requires libvpx and libopus. It checks VP8 and VP9 with Opus in opposite
