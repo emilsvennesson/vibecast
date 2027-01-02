@@ -240,6 +240,11 @@ fn video(tag: &str, pixel_format: &str, codec: &str, encoder: &[&str]) {
         for unsupported in [player("vp09", 128, 0), player(tag, 127, 0)] {
             assert!(unsupported.append(kind, &output.stdout).is_none());
             assert!(unsupported.track_info("video").is_none());
+            unsupported.remove_track(kind);
+            assert!(
+                unsupported.append("video", &output.stdout).is_none(),
+                "removing {kind} discarded the decoder limits for {tag}"
+            );
         }
         if tag == "hev1" {
             let main_only = player(tag, 128, 1 << 1);

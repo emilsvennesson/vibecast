@@ -1071,7 +1071,10 @@ impl Presentation {
         if let Ok(mut state) = self.0.lock() {
             state.timelines.remove(kind);
             if kind == "mux" && state.mux.is_some() {
-                *state = State::default();
+                *state = State {
+                    video_limits: state.video_limits.take(),
+                    ..State::default()
+                };
             } else if let Some(track) = state.tracks.remove(kind) {
                 state.used -= track.mpeg_audio.len()
                     + track.webm.as_ref().map_or(0, webm::Input::len)
