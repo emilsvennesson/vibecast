@@ -2145,6 +2145,11 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
         ws = stack.enter_context(
             websocket(f"ws://127.0.0.1:{bridge}/player", proxy=None)
         )
+        queue_audio = origin and origin.gaps is not None and not origin.measure_switch
+        if queue_audio:
+            import gap
+            origin.meter = gap.clips(origin.seconds)
+            origin.queue_socket = ws
         video = ["h264"]
         if origin and origin.high_codec != "h264":
             video.append(origin.high_codec)
@@ -2167,6 +2172,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                             "emeProfiles": getattr(origin, "eme_profiles", []),
                             **({"audioCodecs": codecs} if origin and hasattr(origin, "fragments") else {}),
                             **({"videoCodecs": video} if origin and hasattr(origin, "fragments") else {}),
+                            **({"gaplessAudio": True, "preload": True} if queue_audio else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],
                         },
@@ -2174,7 +2180,8 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                 }
             )
         )
-        threading.Thread(target=simulate, args=(ws, origin), daemon=True).start()
+        if not queue_audio:
+            threading.Thread(target=simulate, args=(ws, origin), daemon=True).start()
     cast_port = port(receiver, "cast")
     if android:
         cast_port = forward(stack, cast_port)

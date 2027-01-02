@@ -1,6 +1,7 @@
-"""Measure decoded audio in a private Chrome or Kodi fixture."""
+"""Measure decoded audio with FFmpeg or a private Chrome or Kodi fixture."""
 
 import io
+import json
 import math
 import shutil
 import tempfile
@@ -87,6 +88,58 @@ def clips(seconds):
     }
 
 
+def decode(media, right, seconds):
+    assert media["gapless"] and media["autoplay"] and media["startTime"] == 0
+    with urlopen(media["streams"][0]["url"], timeout=5) as response:
+        pcm = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-xerror", "-i", "pipe:0", "-f", "s16le", "pipe:1",
+        ], input=response.read(), timeout=5)
+    with wave.open(io.BytesIO(tone(right, seconds))) as reference:
+        assert pcm == reference.readframes(reference.getnframes()), "decoded samples differ"
+
+
+def headless(ws, seconds):
+    # Keep one continuous clock. Waiting for a promotion must not extend
+    # the next item's preparation window.
+    def receive(until):
+        while time.monotonic() < until:
+            try:
+                cmd = json.loads(ws.recv(timeout=max(0, until - time.monotonic())))
+            except TimeoutError:
+                return None
+            if cmd["type"] in ("load", "preload", "stop"):
+                return cmd
+        return None
+
+    for index in range(3):
+        cmd = receive(time.monotonic() + 10)
+        assert cmd and cmd["type"] == "load", "expected queue item"
+        media = cmd["media"]
+        assert media["autoplay"] and media["startTime"] == 0
+        if index == 0:
+            session = cmd["sessionId"]
+            decode(media, False, seconds)
+            start = time.monotonic()
+        else:
+            assert cmd["sessionId"] == session and media["preloadId"] == prepared["preloadId"]
+            assert media["streams"] == prepared["media"]["streams"]
+        deadline = start + (index + 1) * seconds
+        report = dict(type="state", sessionId=session, loadId=media["loadId"], duration=seconds)
+        ws.send(json.dumps(dict(report, playerState="PLAYING", currentTime=0)))
+        if index < 2:
+            assert media["gapless"]
+            prepared = receive(deadline)
+            assert prepared and prepared["type"] == "preload", "missing successor"
+            assert prepared["sessionId"] == session and prepared.get("media")
+            decode(prepared["media"], index == 0, seconds)
+            margin = deadline - time.monotonic()
+            assert margin > 0, "late decode"
+            print(f"Item {index+2} decoded {margin:.3f}s before transition")
+        assert receive(deadline) is None, "unexpected queue change before transition"
+        ws.send(json.dumps(dict(report, playerState="IDLE", idleReason="FINISHED",
+                                currentTime=seconds)))
+
+
 def exercise(cast, origin, request):
     launch(cast, IDS["default"])
     items = [
@@ -99,6 +152,12 @@ def exercise(cast, origin, request):
         for path in ("/left.wav", "/right.wav", "/left.flac")
     ]
     request(cast, "QUEUE_LOAD", items=items)
+    if hasattr(origin, "queue_socket"):
+        headless(origin.queue_socket, origin.seconds)
+        wait_for("end of audio queue", lambda: cast.media_controller.status.player_state == "IDLE"
+                 and cast.media_controller.status.idle_reason == "FINISHED")
+        print(f"PASS two prepared promotions, {3*origin.seconds*48000} exact stereo frames")
+        return
     if hasattr(origin, "read_signal"):
         wait_for(
             "Kodi playback",

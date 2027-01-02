@@ -428,6 +428,27 @@ reviewed provider in `vibecast-platform` explicitly. Replay edited JSON through
 `send` or add a multi-message scenario to `fixture.py`. Computed registrations,
 authentication, settings semantics and stream selection need manual review.
 
+### Check queue handoffs with FFmpeg
+
+From `tools/sender`, run either test with FFmpeg on PATH. Add `--dynamic`
+to exercise the downloaded receiver.
+
+```sh
+uv run --locked sender.py test gap
+uv run --locked sender.py test gapless --dynamic
+```
+
+The headless player receives a three-item Cast queue over the player bridge.
+It decodes the first WAV and both prepared successors (WAV, then FLAC) to
+stereo PCM in memory. Every sample must match the generated reference.
+Each successor must finish decoding before its scheduled start, and the
+receiver must promote the same preload ID and streams after each finish
+report. The player keeps one continuous clock across both transitions.
+
+`gap` uses two-second items and `gapless` uses seven-second items. The
+reported seconds are preparation margins. These tests never open an audio
+device and cannot measure silence introduced by a renderer.
+
 ### Measure browser audio transitions
 
 Run `uv run --locked sender.py test gap --chrome "$CHROME"` from this directory.
