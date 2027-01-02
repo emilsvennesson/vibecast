@@ -202,8 +202,7 @@ impl Requests {
                                 .map_err(|_| Error::Limit)?,
                         );
                     }
-                    let preflight =
-                        cross && (body.is_some() || headers.keys().any(|k| k != header::RANGE));
+                    let preflight = cross && headers.keys().any(|k| k != header::RANGE);
                     super::charge(&budget, if preflight { 2 } else { 1 })?;
                     if preflight {
                         super::preflight(

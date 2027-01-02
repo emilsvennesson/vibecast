@@ -4571,7 +4571,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn xhr_requires_preflight_for_remote_posts_and_exposes_loading_state() {
+    async fn credentialed_binary_post_skips_options_but_checks_the_actual_response() {
+        use wiremock::matchers::{body_bytes, header, method};
+        let cdn = MockServer::start().await;
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const result=await fetch(r.media.contentId, {
+              method:"POST", credentials:"include", body:Uint8Array.of(0,255)
+            });
+            r.media.contentUrl=await result.text();
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        for (route, origin, allowed) in [
+            ("/valid", server.uri(), true),
+            ("/wildcard", "*".into(), false),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .and(body_bytes(vec![0, 255]))
+                .and(header("origin", server.uri().as_str()))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("access-control-allow-origin", origin.as_str())
+                        .insert_header("access-control-allow-credentials", "true")
+                        .set_body_string("https://media.example/stream"),
+                )
+                .expect(1)
+                .mount(&cdn)
+                .await;
+            let response = session
+                .resolve_media(&context(), &load(&format!("{}{route}", cdn.uri())))
+                .await;
+            assert_eq!(response.is_ok(), allowed);
+        }
+        assert_eq!(cdn.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn xhr_preflights_explicit_content_type_and_exposes_loading_state() {
         use wiremock::matchers::{body_string, header, method};
         let other = MockServer::start().await;
         let (server, resolver) = fixture(
