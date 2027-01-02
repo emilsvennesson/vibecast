@@ -230,6 +230,7 @@ struct MediaResolved {
 /// slow app (HTTP auth, token exchange, ...) never blocks the hub mailbox. Jobs
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
+    SystemVolume(f64, bool),
     ResolveBreak(stitched::Resolution),
     Tracking(Vec<String>),
     Creatives(Value),
@@ -278,6 +279,7 @@ async fn run_app_session(
 ) {
     while let Some(job) = jobs.recv().await {
         match job {
+            AppJob::SystemVolume(level, muted) => app.on_system_volume(&ctx, level, muted).await,
             AppJob::MediaRequest(sender, sender_id, data, queue_epoch) => {
                 let id = data["requestId"].as_i64().unwrap_or_default();
                 // LOAD must wait for sender registration too. Its interceptor
@@ -443,6 +445,7 @@ struct Refill {
 /// A running app session registered as a Cast transport (id == transport id).
 struct Session {
     channel: Channel,
+    system_volume: Volume,
     playing: bool,
     sender_ids: HashMap<Sender, String>,
     queue_epoch: u64,
@@ -465,6 +468,14 @@ struct Session {
 }
 
 impl Session {
+    fn output_volume(&self) -> PlayerCommand {
+        PlayerCommand::Volume {
+            session_id: self.channel.id.clone(),
+            level: self.system_volume.level * self.coordinator.volume.level,
+            muted: self.system_volume.muted || self.coordinator.volume.muted,
+        }
+    }
+
     fn buffer(&self) -> Option<Vec<vibecast_sdk::MediaBuffer>> {
         self.routes.as_ref()?.proxy.resource_buffer()
     }
@@ -823,7 +834,11 @@ impl Handler for DeviceHub {
             channel
         };
 
-        let mut coordinator = Coordinator::new(volume);
+        // Reconcile changes made while an asynchronous receiver was starting.
+        let _ = jobs_tx
+            .send(AppJob::SystemVolume(volume.level, volume.muted))
+            .await;
+        let mut coordinator = Coordinator::new(Volume::default());
         coordinator.receiver_queue = app.manages_queue();
         if app.intercepts_media() {
             let jobs = jobs_tx.downgrade();
@@ -839,6 +854,7 @@ impl Handler for DeviceHub {
         coordinator.track_control = self.capabilities.track_control;
         let session = Session {
             channel,
+            system_volume: volume,
             playing: false,
             sender_ids: HashMap::new(),
             queue_epoch: 0,
@@ -864,6 +880,19 @@ impl Handler for DeviceHub {
             icon_url,
             namespaces,
         })
+    }
+
+    async fn system_volume_changed(&mut self, volume: &Volume) {
+        for session in self.sessions.values_mut() {
+            session.system_volume = volume.clone();
+            if session.playing {
+                self.player.send(session.output_volume()).await;
+            }
+            let _ = session
+                .jobs
+                .send(AppJob::SystemVolume(volume.level, volume.muted))
+                .await;
+        }
     }
 
     async fn disconnected(&mut self, id: &str, sender: Sender, reason: DisconnectReason) {
@@ -988,6 +1017,27 @@ impl DeviceHub {
         }
     }
 
+    async fn load_player(&self, id: &str, media: vibecast_player_api::PlaybackMediaPayload) {
+        self.player
+            .send(PlayerCommand::Load {
+                session_id: id.into(),
+                media,
+            })
+            .await;
+        let output = self.sessions[id].output_volume();
+        // Leave the player's own output settings alone on an untouched receiver.
+        if !matches!(
+            output,
+            PlayerCommand::Volume {
+                level: 1.0,
+                muted: false,
+                ..
+            }
+        ) {
+            self.player.send(output).await;
+        }
+    }
+
     async fn handle_media(
         &mut self,
         id: &str,
@@ -1052,14 +1102,7 @@ impl DeviceHub {
             }
             Command::Stop(r) => self.stop_playback(id, r).await,
             Command::Volume(_) => {
-                let volume = &session.coordinator.volume;
-                self.player
-                    .send(PlayerCommand::Volume {
-                        session_id: id.into(),
-                        level: volume.level,
-                        muted: volume.muted,
-                    })
-                    .await;
+                self.player.send(session.output_volume()).await;
                 self.notify_app(id).await;
             }
         }
@@ -1421,12 +1464,7 @@ impl DeviceHub {
                 let origin = session.buffer().and_then(|b| b.first().map(|r| r.start));
                 payload.start_time = session.clock.seek(payload.start_time, origin);
                 session.refill.as_mut().unwrap().decoder_start = Some(payload.start_time);
-                self.player
-                    .send(PlayerCommand::Load {
-                        session_id,
-                        media: payload,
-                    })
-                    .await;
+                self.load_player(&session_id, payload).await;
             }
             AppPlaybackCommand::Load(media, None) => {
                 session.queue_epoch += 1;
@@ -1712,12 +1750,7 @@ impl DeviceHub {
             }
         }
 
-        self.player
-            .send(PlayerCommand::Load {
-                session_id: session_id.to_string(),
-                media: payload,
-            })
-            .await;
+        self.load_player(session_id, payload).await;
         self.notify_app(session_id).await;
     }
 

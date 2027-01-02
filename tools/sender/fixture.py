@@ -432,6 +432,8 @@ def respond(ws, origin):
                     "type": "state", "sessionId": cmd["sessionId"], "loadId": media["loadId"],
                     "playerState": state, "currentTime": 0, "duration": 60,
                 }))
+        elif action == "volume" and hasattr(origin, "volume_commands"):
+            origin.volume_commands.append([cmd["level"], cmd["muted"]])
         elif action == "tracks":
             for track in cmd.get("addedTracks", []):
                 assert not track["trackContentId"].startswith(root)
@@ -1441,7 +1443,10 @@ def exercise_delivery(cast, peer):
         cast.unregister_handler(observer)
 
 
-def exercise_load(cast, origin, cast_port):
+def exercise_load(cast, origin, cast_port, player):
+    if not player:
+        origin.volume_commands = []
+        cast.set_volume(0.75)
     launch(cast, IDS["default"])
     def check_error(reply):
         assert reply["reason"] == "NOT_AVAILABLE_IN_REGION"
@@ -1524,6 +1529,18 @@ def exercise_load(cast, origin, cast_port):
             assert current["customData"]["senderCount"] == 2
             assert current["customData"]["disconnected"] == int(item == "second")
             if item == "first":
+                if not player:
+                    assert current["customData"]["initialVolume"] == 0.75
+                    assert current["volume"]["level"] == 1
+                    peer.set_volume(0.5)
+                    peer.set_volume(0.5)
+                    cast.set_volume_muted(True)
+                    peer.set_volume_muted(False)
+                    changes = [[0.5, False], [0.5, True], [0.5, False]]
+                    status = media_request(cast, "GET_STATUS")["status"][0]
+                    assert status["customData"]["volumes"] == changes
+                    wait_for("receiver volume", lambda: len(origin.volume_commands) >= 4)
+                    assert origin.volume_commands == [[0.75, False], *changes]
                 exercise_delivery(cast, peer)
                 assert current["customData"]["beforeStart"] == 0
                 assert current["customData"]["current"] == current["supportedMediaCommands"] == 1
@@ -1734,7 +1751,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
     if name == "cloud":
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
-        return exercise_load(cast, origin, cast_port)
+        return exercise_load(cast, origin, cast_port, player)
     if name in MSE_SCENARIOS:
         import mse
         if name in CENC_SCENARIOS:

@@ -199,6 +199,8 @@ pub struct LaunchIdentity {
     pub session_id: String,
     pub sender_id: String,
     pub device_id: String,
+    /// Snapshot at preparation time. The launch callback receives the latest value.
+    pub volume: Option<Volume>,
 }
 
 /// Calls are ordered per receiver. Delegate slow work to a task and return its
@@ -231,6 +233,8 @@ pub trait Handler: Send + Sync + 'static {
         volume: Volume,
     ) -> Result<Application, SessionError>;
     async fn event(&mut self, session: &str, event: Event);
+    /// Receiver volume is independent of each media session's stream gain.
+    async fn system_volume_changed(&mut self, _volume: &Volume) {}
     /// Override to observe the reason. Existing handlers still receive Disconnected.
     async fn disconnected(&mut self, session: &str, sender: Sender, _reason: DisconnectReason) {
         self.event(session, Event::Disconnected(sender)).await;
@@ -452,7 +456,22 @@ impl<H: Handler> Router<H> {
                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
             }
             ReceiverRequest::SetVolume(r) => {
+                if r.volume
+                    .level
+                    .set()
+                    .is_some_and(|v| !(0.0..=1.0).contains(v))
+                {
+                    let response =
+                        InvalidRequestResponse::new(r.request_id, "Invalid volume level");
+                    self.send_to(conn_id, RECEIVER_0, source, ns::RECEIVER, &response)
+                        .await;
+                    return;
+                }
+                let previous = (self.volume.level, self.volume.muted);
                 self.volume.apply_update(&r.volume);
+                if previous != (self.volume.level, self.volume.muted) {
+                    self.host.system_volume_changed(&self.volume).await;
+                }
                 let response = self.receiver_status(r.request_id);
                 self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
             }
@@ -493,6 +512,7 @@ impl<H: Handler> Router<H> {
             session_id: Uuid::new_v4().to_string(),
             sender_id: source.into(),
             device_id: self.identity.device_id.clone(),
+            volume: Some(self.volume.clone()),
         };
         if let Some(work) = self.host.prepare_launch(&request.app_id, &identity) {
             self.pending = Some(Pending {

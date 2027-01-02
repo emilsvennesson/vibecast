@@ -64,6 +64,15 @@
     }
   }
   class SystemEvent { constructor(type) { this.type = type; } }
+  class SystemVolumeData {
+    constructor() { this.level = 1; this.muted = false; }
+  }
+  class SystemVolumeChangedEvent extends SystemEvent {
+    constructor(volume) {
+      super("SYSTEM_VOLUME_CHANGED");
+      this.data = volume;
+    }
+  }
   class Sender {
     constructor() {
       this.id = "";
@@ -735,7 +744,7 @@
   const mediaNamespace = "urn:x-cast:com.google.cast.media";
   const manager = {
     isSystemReady: () => started,
-    getSystemVolume: () => ({...caps.volume}),
+    getSystemVolume: () => Object.assign(new SystemVolumeData(),caps.volume),
     start(options) {
       context.start(options);
       Promise.resolve().then(() => manager.onReady?.({type:"ready"}));
@@ -779,6 +788,7 @@
       LoggerLevel: names, events, breaks:{CreativeInformation:ads.CreativeInformation,BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData,
         BreakClipLoadInterceptorContext:ads.BreakClipLoadInterceptorContext},
       system: {
+        SystemVolumeData, SystemVolumeChangedEvent,
         Event:SystemEvent, Sender, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
         SystemState:values("NOT_STARTED STARTING_IN_BACKGROUND STARTING READY STOPPING_IN_BACKGROUND STOPPING"),
@@ -893,6 +903,11 @@
       const message = new Message(event.type, event.senderId, event.data);
       message.namespace = event.namespace;
       await messages.fire(event.namespace, message);
+    } else if (event.type === "SYSTEM_VOLUME_CHANGED") {
+      if (caps.volume.level === event.level && caps.volume.muted === event.muted) return;
+      caps.volume = {level:event.level,muted:event.muted};
+      await manager.onSystemVolumeChanged?.(new SystemVolumeChangedEvent(manager.getSystemVolume()));
+      await system.fire(event.type,new SystemVolumeChangedEvent(manager.getSystemVolume()));
     } else if (event.type === "SENDER_CONNECTED" || event.type === "SENDER_DISCONNECTED") {
       const senderId = event.senderId;
       const connected = event.type === "SENDER_CONNECTED";

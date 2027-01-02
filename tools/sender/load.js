@@ -12,6 +12,15 @@ function reject(type) {
   });
 }
 let app, loadSender;
+const volumes = [];
+const legacy = cast.receiver.CastReceiverManager.getInstance();
+let initialVolume;
+context.addEventListener("SYSTEM_VOLUME_CHANGED", event => {
+  const {level, muted} = legacy.getSystemVolume();
+  if (event instanceof cast.framework.system.SystemVolumeChangedEvent &&
+      event.data instanceof cast.framework.system.SystemVolumeData &&
+      event.data.level === level && event.data.muted === muted) volumes.push([level, muted]);
+});
 const connected = new Set();
 let disconnected = 0;
 context.addEventListener("SENDER_CONNECTED", event => {
@@ -33,6 +42,7 @@ player.addEventListener(cast.framework.events.EventType.ALL, e => {
 player.addEventListener("REQUEST_LOAD", e => { loadSender = e.senderId; });
 context.addEventListener(cast.framework.system.EventType.READY, () => {
   app = context.getApplicationData();
+  initialVolume = legacy.getSystemVolume().level;
 });
 player.setMessageInterceptor("LOAD", request => {
   if (request.media.contentId === "rejected") return reject(ErrorType.LOAD_FAILED);
@@ -163,7 +173,7 @@ player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
 player.setMessageInterceptor("GET_STATUS", r => r.customData?.delivery ? null : r);
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
   ...status, customData:{...status.customData,seeks,beforeStart, transitions,
-    senderCount:connected.size, disconnected,
+    senderCount:connected.size, disconnected, initialVolume, volumes,
     clipTime:player.getBreakClipCurrentTimeSec(), clipDuration:player.getBreakClipDurationSec(),
     promo:!!breaks.getBreakClipById("promo"),
     configured:player.getSupportedMediaCommands(), current:player.getCurrentSupportedMediaCommands()},

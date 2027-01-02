@@ -469,12 +469,7 @@ impl DeviceHub {
             c.idle_reason = None;
         })
         .await;
-        self.player
-            .send(PlayerCommand::Load {
-                session_id: id.into(),
-                media: payload,
-            })
-            .await;
+        self.load_player(id, payload).await;
         self.notify_app(id).await;
     }
 

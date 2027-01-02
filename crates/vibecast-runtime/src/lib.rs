@@ -758,6 +758,15 @@ impl AppSession for Session {
             .await;
     }
 
+    async fn on_system_volume(&self, ctx: &AppContext, level: f64, muted: bool) {
+        let _ = self
+            .dispatch(
+                ctx,
+                json!({"type":"SYSTEM_VOLUME_CHANGED","level":level,"muted":muted}),
+            )
+            .await;
+    }
+
     async fn on_playback_update(&self, ctx: &AppContext, state: PlaybackState) {
         let raw_time = state.current_time;
         self.on_timeline_update(ctx, state, raw_time).await;

@@ -919,6 +919,80 @@ async fn platform_set_volume_broadcasts_receiver_status() {
     assert_eq!(reply["status"]["volume"]["level"], 0.5);
     // muted was omitted, so it stays at its prior value.
     assert_eq!(reply["status"]["volume"]["muted"], false);
+    send(
+        client,
+        ns::RECEIVER,
+        "receiver-0",
+        r#"{"type":"SET_VOLUME","requestId":7,"volume":{"level":2,"muted":true}}"#,
+    )
+    .await;
+    assert_eq!(next_json(client).await["type"], "INVALID_REQUEST");
+    send(
+        client,
+        ns::RECEIVER,
+        "receiver-0",
+        r#"{"type":"GET_STATUS","requestId":8}"#,
+    )
+    .await;
+    assert_eq!(
+        next_json(client).await["status"]["volume"],
+        reply["status"]["volume"]
+    );
+}
+
+#[tokio::test]
+async fn output_combines_receiver_and_stream_volume_without_changing_their_status() {
+    let mut harness = setup().await;
+    let client = &mut harness.client;
+    let transport = launch(client).await;
+    send(client, ns::CONNECTION, &transport, r#"{"type":"CONNECT"}"#).await;
+    let _ = next_json(client).await;
+    send(
+        client,
+        ns::MEDIA,
+        &transport,
+        r#"{"type":"LOAD","requestId":2,"media":{"contentId":"abc"}}"#,
+    )
+    .await;
+    for _ in 0..3 {
+        let _ = next_json(client).await;
+    }
+    send(
+        client,
+        ns::RECEIVER,
+        "receiver-0",
+        r#"{"type":"SET_VOLUME","requestId":3,"volume":{"level":0.5,"muted":true}}"#,
+    )
+    .await;
+    assert_eq!(next_json(client).await["status"]["volume"]["level"], 0.5);
+    send(
+        client,
+        ns::MEDIA,
+        &transport,
+        r#"{"type":"SET_VOLUME","requestId":4,"mediaSessionId":2,"volume":{"level":0.4,"muted":false}}"#,
+    )
+    .await;
+    let status = next_json(client).await;
+    assert_eq!(status["status"][0]["volume"]["level"], 0.4);
+    assert_eq!(status["status"][0]["volume"]["muted"], false);
+    send(
+        client,
+        ns::RECEIVER,
+        "receiver-0",
+        r#"{"type":"SET_VOLUME","requestId":5,"volume":{"muted":false}}"#,
+    )
+    .await;
+    assert_eq!(next_json(client).await["status"]["volume"]["level"], 0.5);
+    let output: Vec<_> = harness
+        .player
+        .commands()
+        .into_iter()
+        .filter_map(|command| match command {
+            PlayerCommand::Volume { level, muted, .. } => Some((level, muted)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(output, [(0.5, true), (0.2, true), (0.2, false)]);
 }
 
 #[tokio::test]

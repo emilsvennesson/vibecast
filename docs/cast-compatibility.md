@@ -222,6 +222,21 @@ enabling the corresponding feature.
   discovery, active controls, tracks, queues, errors and metadata refresh.
   A direct TLS sender cannot test the phone's Cast dialog or OS controls.
 
+### Device and stream volume
+
+Receiver SET_VOLUME changes the device level and mute flag for one registered
+player. MEDIA_STATUS reports a separate stream level, initially 1 and unmuted.
+The player bridge receives the product of both levels and the logical OR of
+both mute flags. A load with default gain and no mute leaves local player
+settings alone. Hardware volume changes are not reported back to the receiver.
+
+The [load fixture](../tools/sender/load.js) checks the initial device level
+at READY, the legacy getter and [CAF volume events](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system.SystemVolumeChangedEvent).
+Run `uv run --locked sender.py test load --dynamic` in `tools/sender`
+with the simulated player to check partial updates from two senders, duplicate
+suppression and delivery to the bridge. The [core tests](../crates/vibecast-core/src/tests.rs)
+cover independent mute and gain and rejection of an invalid level.
+
 ## Queues, transitions, ads, tracks and live playback
 
 ### Receiver-owned queues

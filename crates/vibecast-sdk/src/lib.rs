@@ -398,6 +398,9 @@ pub trait AppSession: Send + Sync {
         forward.forward(request, route).await
     }
 
+    /// Receiver output level and mute state, independent of media stream gain.
+    async fn on_system_volume(&self, _ctx: &AppContext, _level: f64, _muted: bool) {}
+
     /// Called when canonical playback state changes.
     async fn on_playback_update(&self, _ctx: &AppContext, _state: PlaybackState) {}
 
