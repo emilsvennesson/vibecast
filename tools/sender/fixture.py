@@ -2290,7 +2290,8 @@ def run(
         origin.worker = name == "mse-worker"
         origin.webm = name == "mse-webm"
         origin.high_codec = {
-            "mse-av1": "av1", "mse-hevc": "hevc", "mse-vp9": "vp9", "mse-cenc-chunks": "vp9", "mse-webm": "vp9",
+            "mse-av1": "av1", "mse-hevc": "hevc", "mse-vp9": "vp9", "mse-cenc-chunks": "vp9",
+            "mse-cenc-rotation": "vp9", "mse-webm": "vp9",
         }.get(name, "h264")
         origin.gaps = {} if name in ("gap", "gapless", "mse-audio") else None
         origin.seconds = 7 if name == "gapless" else 2
@@ -2320,7 +2321,8 @@ def run(
                 raise SystemExit(f"{name} requires the headless test player")
             import mse
             origin.page = "/mse-cenc"
-            origin.encoded_chunks = name == "mse-cenc-chunks"
+            origin.rotation = name == "mse-cenc-rotation"
+            origin.encoded_chunks = origin.rotation or name == "mse-cenc-chunks"
             origin.fragments = mse.chunk_inputs(origin) if origin.encoded_chunks else mse.encrypted_clips()
             if name != "mse-cenc":
                 origin.late = name == "mse-eme-late"

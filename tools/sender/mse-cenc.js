@@ -5,7 +5,7 @@ const source = new MediaSource();
 let reply;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
-  const chunks = event.data.chunks ? chunkFixture() : null;
+  const chunks = event.data.chunks ? chunkFixture(event.data.rotation) : null;
   if (event.data.clearKey) {
     await prepareClearKey(chunks ?? content["mp4-av-multikey"]);
   } else if (event.data.direct) {
@@ -79,10 +79,11 @@ const playbackConfig = {
 context.start({playbackConfig});
 
 // The synthetic fixture owns its keys. Use fresh counters for every sample.
-function chunkFixture() {
+function chunkFixture(rotation) {
   const random = () => crypto.getRandomValues(new Uint8Array(16));
   return {
-    keys: Array.from({length:2},()=>({kid:random(),key:random()})),
+    rotation,
+    keys: Array.from({length:rotation ? 3 : 2},()=>({kid:random(),key:random()})),
     video:{type:"video/mp4;codecs=vp09.00.20.08"},
     audio:{type:"audio/mp4;codecs=opus"},
   };
@@ -90,8 +91,11 @@ function chunkFixture() {
 
 async function appendChunks(kind,item) {
   const video = kind === "video";
-  const {kid,key} = item.keys[video ? 0 : 1];
-  const encoder = await crypto.subtle.importKey("raw",key,"AES-CTR",false,["encrypt"]);
+  const slots = video && item.rotation ? [0,2] : [video ? 0 : 1];
+  const encoders = await Promise.all(slots.map(async index=>{
+    const {kid,key} = item.keys[index];
+    return {kid,encoder:await crypto.subtle.importKey("raw",key,"AES-CTR",false,["encrypt"])};
+  }));
   const config = video
     ? {videoConfig:{codec:"vp09.00.20.08",codedWidth:160,codedHeight:90,encryptionScheme:"cenc"}}
     : {audioConfig:{codec:"opus",numberOfChannels:2,sampleRate:48000,encryptionScheme:"cenc"}};
@@ -101,6 +105,8 @@ async function appendChunks(kind,item) {
   const Chunk = video ? EncodedVideoChunk : EncodedAudioChunk;
   let batch = [];
   for (const [i,[type,encoded]] of frames.entries()) {
+    // Rotate at the two- and four-second keyframes, across append batches.
+    const {kid,encoder} = encoders[Math.floor(i/20) % encoders.length];
     const data = Uint8Array.fromBase64(encoded);
     const counter = new Uint8Array(16);
     new DataView(counter.buffer).setUint32(0,i);
@@ -129,14 +135,19 @@ async function prepareClearKey(item) {
     audioCapabilities:[{contentType:item.audio.type,encryptionScheme:"cenc"}],
   }]);
   const keys = await access.createMediaKeys();
-  const session = keys.createSession();
-  const message = new Promise(resolve => session.onmessage = resolve);
-  await session.generateRequest("keyids",getInitData(item,"keyids"));
-  const request = await message;
-  const response = await handler.messagehandler(request.messageType,request.message);
-  await session.update(response);
-  if (session.keyStatuses.size !== 2 || [...session.keyStatuses.values()].some(s=>s !== "usable"))
-    throw Error("missing fixture license");
+  const groups = item.rotation ? [item.keys.slice(0,2),item.keys.slice(2)] : [item.keys];
+  const usable = (session,group) => session.keyStatuses.size === group.length &&
+    group.every(({kid})=>session.keyStatuses.get(new Uint8Array(kid)) === "usable");
+  const sessions = await Promise.all(groups.map(async group=>{
+    const session = keys.createSession();
+    const message = new Promise(resolve => session.onmessage = resolve);
+    await session.generateRequest("keyids",getInitData({keys:group},"keyids"));
+    const request = await message;
+    const response = await handler.messagehandler(request.messageType,request.message);
+    await session.update(response);
+    if (!usable(session,group)) throw Error("missing fixture license");
+    return session;
+  }));
   await video.setMediaKeys(keys);
   video.addEventListener("timeupdate",function progress() {
     if (video.currentTime < 4) return;
@@ -145,8 +156,13 @@ async function prepareClearKey(item) {
   });
   video.onseeked = async () => {
     if (video.seeking || video.currentTime < 2 || video.currentTime >= 2.05 ||
-        session.keyStatuses.size !== 2 || video.mediaKeys !== keys) return reply("invalidSeek");
-    await session.close();
-    if (await session.closed === "closed-by-application" && !session.keyStatuses.size) reply("closed");
+        video.mediaKeys !== keys) return reply("invalidSeek");
+    for (const [i,session] of sessions.entries()) {
+      if (!usable(session,groups[i])) return reply("invalidSeek");
+      await session.close();
+      if (await session.closed !== "closed-by-application" || session.keyStatuses.size)
+        return reply("invalidSeek");
+    }
+    reply("closed");
   };
 }

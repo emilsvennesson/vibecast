@@ -252,11 +252,17 @@ A separate GPAC 26.07 experiment used the two public fixture keys and
 then ran FFprobe on the result. Of the 122 video packets overlapping
 `video_512x288_h264-360k_clear_dashinit.mp4`, 121 matched by SHA-256.
 Packet 28 (zero-based) differed and the decoder reported an H.264 error.
-This does not establish whether the discrepancy originates in the fixture
-or in the demuxer. The runner has no GPAC dependency.
+An independent FFprobe packet comparison also differed only at index 28.
+That experiment used separate probes for the two public fixture keys and
+selected each packet's SHA-256 digest by its `sbgp` run and `sgpd` key ID.
+Each individual probe reported errors because it read samples belonging to
+both keys. The matching discrepancy does not prove which fixture is correct.
+The runner has no GPAC dependency. The [sender harness](../sender/README.md#encrypted-delivery)
+separately verifies rotation across DASH periods with generated media.
 
 The runner uses loopback HTTP. It has no hardware CDM, external license
-service, WPT server substitutions or full permissions policy environment.
+service or full WPT HTTPS server. The permissions fixture substitutes a
+second loopback hostname.
 The encryption scheme page permits rejection of unsupported schemes, so a
 pass does not imply support for CBCS.
 

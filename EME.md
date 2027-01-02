@@ -254,6 +254,15 @@ decodes them with FFprobe and reports the decoded position. A Cast seek
 moves back within those frames before session closure and STOP. This
 exercises the receiver, bridge and player WebSocket without a device CDM.
 
+The `mse-cenc-rotation` scenario exercises two simultaneous temporary
+sessions on the same MediaKeys. The generated VP9 track changes its default
+key at two seconds and changes back at four seconds. The Opus key stays
+constant. The simulated player verifies all 50 video and 250 audio packets
+and decoded timestamps across the three DASH periods. After seeking back
+to two seconds, closing the first session leaves the second usable. This
+test opens a decoder per period. Rotation within one fragment still has
+the [WPT limitation](tools/wpt/README.md).
+
 ## Decision
 
 Implement the [W3C EME API](https://www.w3.org/TR/encrypted-media-2/) for

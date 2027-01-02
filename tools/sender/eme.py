@@ -49,11 +49,14 @@ def wpt_scripts():
 
 def decode_tracks(origin, stream, keys):
     from mse import encrypted_tracks
-    positions = {}
+    positions = {"video": [], "audio": []}
+    periods = {"video": [], "audio": []}
     used = set()
     for kind, track, data in encrypted_tracks(origin, stream):
         kid = UUID(track.find("{*}ContentProtection").attrib["{urn:mpeg:cenc:2013}default_KID"]).bytes
         used.add(kid)
+        periods[kind].append(kid)
+        first = len(positions[kind])
         # Keep test keys off argv and never relay FFprobe diagnostics.
         with tempfile.NamedTemporaryFile() as option, tempfile.TemporaryFile() as media:
             option.write(keys[kid].hex().encode())
@@ -69,7 +72,7 @@ def decode_tracks(origin, stream, keys):
                 if packets.returncode or packets.stderr:
                     raise AssertionError(f"encrypted {kind} packet inspection failed")
                 hashes = [p["data_hash"] for p in json.loads(packets.stdout)["packets"]]
-                assert hashes == origin.packet_hashes[kind], f"{kind} packet mismatch"
+                assert hashes == origin.packet_hashes[kind][first:first + len(hashes)], f"{kind} packet mismatch"
                 media.seek(0)
             result = subprocess.run([*probe, "-show_frames", "-show_entries",
                                      "frame=pts_time,duration_time:stream=codec_type", "fd:"],
@@ -79,17 +82,26 @@ def decode_tracks(origin, stream, keys):
         output = json.loads(result.stdout)
         assert output["streams"][0]["codec_type"] == kind
         times = [float(frame["pts_time"]) for frame in output["frames"]]
-        assert times[0] == 0 and times[-1] > 4
+        assert times
         if origin.encoded_chunks:
+            assert len(times) == len(hashes)
             # Decoders may omit duration_time. Check every presentation timestamp
             # against the synthetic input clock, including the final frame.
             rate = 10 if kind == "video" else 50
-            assert times == [i / rate for i in range(len(origin.packet_hashes[kind]))], kind
+            assert times == [i / rate for i in range(first, first + len(times))], kind
         else:
             for frame, start, end in zip(output["frames"], times, times[1:]):
                 assert end > start and abs(end - start - float(frame["duration_time"])) < 0.00001
-        positions[kind] = times
-    assert set(positions) == {"audio", "video"} and used == keys.keys()
+        positions[kind].extend(times)
+    assert used == keys.keys()
+    for kind, times in positions.items():
+        assert times[0] == 0 and times[-1] > 4
+        if origin.encoded_chunks:
+            assert len(times) == len(origin.packet_hashes[kind])
+    if origin.rotation:
+        first_key, second_key, last_key = periods["video"]
+        assert first_key == last_key and first_key != second_key
+        assert len(set(periods["audio"])) == 1
     return positions
 
 
@@ -100,6 +112,7 @@ def respond(ws, origin):
     sessions = {}
     clear_key = hasattr(origin, "wpt_scripts")
     installed = {}
+    expected_keys = 3 if getattr(origin, "rotation", False) else 2
     decoded = report = None
     for frame in ws:
         cmd = json.loads(frame)
@@ -109,7 +122,7 @@ def respond(ws, origin):
             origin.released = True
             return
         if clear_key and cmd["type"] == "seek":
-            assert report and cmd["sessionId"] == report["sessionId"] and len(installed) == 2
+            assert report and cmd["sessionId"] == report["sessionId"] and len(installed) == expected_keys
             # Reposition within the two already decoded tracks. Report only
             # once both tracks have data at or after the requested time.
             position = max(next(t for t in times if t >= cmd["position"]) for times in decoded.values())
@@ -119,7 +132,8 @@ def respond(ws, origin):
             origin.premature = getattr(origin, "premature", False) or not hasattr(origin, "attachment")
             origin.stream = cmd["media"]["streams"][0]
             if clear_key:
-                assert origin.stream["eme"] == origin.attachment and len(installed) == 2
+                assert origin.stream["eme"] == origin.attachment and len(installed) == expected_keys
+                assert sorted(map(len, sessions.values())) == ([1, 2] if origin.rotation else [2])
                 decoded = decode_tracks(origin, origin.stream, installed)
                 report = {"type": "state", "sessionId": cmd["sessionId"],
                           "loadId": cmd["media"]["loadId"], "playerState": "PLAYING"}
@@ -157,22 +171,27 @@ def respond(ws, origin):
             assert op["keysId"] == keys and op["initDataType"] == "keyids"
             request = json.loads(base64.b64decode(op["initData"]))
             request["type"] = "temporary"
-            sessions[handle] = "fixture"
-            reply("session", "fixture")
+            assert handle not in sessions
+            sessions[handle] = set(request["kids"])
+            reply("session", f"fixture-{handle}")
             event("message", messageType="license-request", message=base64.b64encode(json.dumps(request).encode()).decode())
         elif clear_key and op["name"] == "update":
-            assert sessions[handle] == "fixture"
             license_data = json.loads(base64.b64decode(op["response"]))
+            assert {entry["kid"] for entry in license_data["keys"]} == sessions[handle]
+            statuses = []
             for entry in license_data["keys"]:
                 assert entry["kty"] == "oct"
                 kid, key = (base64.urlsafe_b64decode(entry[field] + "==") for field in ("kid", "k"))
                 assert len(kid) == len(key) == 16
+                assert kid not in installed
                 installed[kid] = key
-            event("statuses", entries=[[base64.b64encode(k).decode(), "usable"] for k in installed])
+                statuses.append([base64.b64encode(kid).decode(), "usable"])
+            event("statuses", entries=statuses)
             reply("done")
         elif clear_key and op["name"] == "close":
-            assert sessions.pop(handle) == "fixture"
-            installed.clear()
+            for kid in sessions.pop(handle):
+                del installed[base64.urlsafe_b64decode(kid + "==")]
+            assert bool(installed) == bool(sessions)
             event("closed", reason="closed-by-application")
             reply("done")
         elif op["name"] == "generateRequest":

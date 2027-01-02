@@ -803,6 +803,18 @@ def encrypted_tracks(origin, stream):
     with urlopen(stream["url"], timeout=5) as response:
         mpd = ElementTree.fromstring(response.read())
 
+    if origin.rotation:
+        periods = mpd.findall("{*}Period")
+        assert [p.attrib["start"] for p in periods] == ["PT0S", "PT2S", "PT4S"]
+        for period, length in zip(periods, [2, 2, 1]):
+            assert float(period.attrib["duration"][2:-1]) == length
+            tracks = period.findall("{*}AdaptationSet")
+            assert sorted(t.attrib["contentType"] for t in tracks) == ["audio", "video"]
+            for track in tracks:
+                template = track.find(".//{*}SegmentTemplate")
+                start = int(period.attrib["start"][2:-1]) * int(template.attrib["timescale"])
+                assert int(template.attrib["presentationTimeOffset"]) == start
+                assert int(template.find("{*}SegmentTimeline/{*}S").attrib["t"]) == start
     for track in mpd.findall(".//{*}AdaptationSet"):
         kind = track.attrib["contentType"]
         assert track.find("{*}ContentProtection").attrib["value"] == "cenc"
@@ -824,7 +836,7 @@ def exercise_cenc(cast, origin):
     direct = bool(getattr(origin, "eme_profiles", None))
     clear_key = hasattr(origin, "wpt_scripts")
     channel = send(cast, "urn:x-cast:test.fragments", {
-        "chunks": origin.encoded_chunks,
+        "chunks": origin.encoded_chunks, "rotation": origin.rotation,
         "type": "start", "direct": direct, "late": getattr(origin, "late", False), "clearKey": clear_key,
     })
     try:
@@ -849,7 +861,10 @@ def exercise_cenc(cast, origin):
                 assert status["mediaSessionId"] == channel_session and 2 <= status["currentTime"] < 2.5
                 media_request(cast, "STOP")
                 expect_error(stream["url"], 404)
-                print("PASS Clear Key license, decoded audio and video, backward seek and closure")
+                if origin.rotation:
+                    print("PASS two Clear Key sessions, three DASH periods, 300 decoded frames and backward seek")
+                else:
+                    print("PASS Clear Key license, decoded audio and video, backward seek and closure")
                 return
             wait_for("player waiting for key", lambda: "waitingForKey" in channel.received or "invalidWait" in channel.received)
             assert "invalidWait" not in channel.received
