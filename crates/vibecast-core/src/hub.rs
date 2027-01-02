@@ -2179,7 +2179,7 @@ impl DeviceHub {
 
     // -- player reports ---------------------------------------------------
 
-    async fn on_report(&mut self, report: PlayerReport) {
+    async fn on_report(&mut self, mut report: PlayerReport) {
         let session_id = report.session_id().to_string();
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
@@ -2194,11 +2194,25 @@ impl DeviceHub {
         }
         if let PlayerReport::State {
             load_id: Some(id),
-            metrics: Some(metrics),
+            metrics,
             ..
-        } = &report
+        } = &mut report
         {
-            session.metrics = Some((*id, Arc::new(**metrics)));
+            if let Some(mut sample) = metrics.take() {
+                if let Some(choices) = &mut sample.switch_history {
+                    choices.drain(..choices.len().saturating_sub(128));
+                    for choice in choices {
+                        if choice.kind == cast_messages::media::TrackChoiceType::Text {
+                            choice.bandwidth = None;
+                        }
+                    }
+                } else if let Some((previous_id, previous)) = &mut session.metrics {
+                    if *previous_id == *id {
+                        sample.switch_history = Arc::make_mut(previous).switch_history.take();
+                    }
+                }
+                session.metrics = Some((*id, Arc::from(sample)));
+            }
         }
         if let PlayerReport::State {
             load_id: Some(id),

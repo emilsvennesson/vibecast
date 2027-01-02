@@ -209,8 +209,16 @@ player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
   }
 });
 player.setMessageInterceptor("GET_STATUS", r => r.customData?.delivery ? null : r);
+function statsSnapshot() {
+  const snapshot = player.getStats();
+  if (snapshot.switchHistory?.length) {
+    snapshot.switchHistory[0].timestamp = -1;
+    snapshot.switchHistory.length = 0;
+  }
+  return player.getStats();
+}
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
-  ...status, customData:{...status.customData,seeks,beforeStart, transitions,stats:player.getStats(),
+  ...status, customData:{...status.customData,seeks,beforeStart, transitions,stats:statsSnapshot(),
     senderCount:connected.size, disconnected, initialVolume, volumes, initialDisplay, displayEvents, visibility,
     clipTime:player.getBreakClipCurrentTimeSec(), clipDuration:player.getBreakClipDurationSec(),
     promo:!!breaks.getBreakClipById("promo"),

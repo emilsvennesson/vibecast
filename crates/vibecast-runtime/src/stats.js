@@ -74,6 +74,7 @@ globalThis.__playbackStats = (() => {
     const stats = {...metrics,...sessionFrames,stateHistory,completionPercent,
       absolutePlayTime:times.playing,pauseTime:times.paused,bufferingTime:times.buffering,
       playTime:times.playing + times.paused};
+    if (metrics?.switchHistory) stats.switchHistory = metrics.switchHistory.map(entry=>({...entry}));
     if (video) {
       stats.width = video.width;
       stats.height = video.height;

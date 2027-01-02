@@ -8,8 +8,29 @@ use serde_json::Value;
 
 use crate::common::{IdleReason, MediaInfo, PlayerState, Volume, VolumeUpdate};
 
+/// A selection in CAF's playback switch history.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackChoice {
+    /// Unix time in seconds.
+    pub timestamp: f64,
+    /// Whether adaptive selection initiated the switch.
+    pub from_adaptation: bool,
+    #[serde(rename = "type")]
+    pub kind: TrackChoiceType,
+    /// Combined bitrate in bits per second, null for text.
+    pub bandwidth: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackChoiceType {
+    Variant,
+    Text,
+}
+
 /// Player measurements for CAF PlayerManager.getStats(), separate from MEDIA_STATUS.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlaybackMetrics {
     /// Estimated available bandwidth in bits per second.
@@ -42,6 +63,9 @@ pub struct PlaybackMetrics {
     /// Playback stalls during this load.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stalls_detected: Option<u64>,
+    /// Latest choices in chronological order. Omit when unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switch_history: Option<Vec<TrackChoice>>,
 }
 
 /// `MediaStatus.supportedMediaCommands` bitmask values. LOAD/PLAY/STOP/

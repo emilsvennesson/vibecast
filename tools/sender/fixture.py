@@ -624,9 +624,15 @@ def respond(ws, origin):
             "windowRelative": origin.page == "/mse" or getattr(origin, "relative_clock", False),
             **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
         }
+        if origin.page == "/load" and action == "play":
+            report["metrics"] = dict(estimatedBandwidth=5000000)
         if origin.page == "/load" and action == "pause":
             report["metrics"] = dict(estimatedBandwidth=4000000, streamBandwidth=1250000,
-                                     loadLatency=0.25, privateField="private")
+                                     loadLatency=0.25, privateField="private", switchHistory=[
+                                         dict(timestamp=100.25, type="variant", fromAdaptation=True,
+                                              bandwidth=1250000, privateField="private"),
+                                         dict(timestamp=102, type="text", fromAdaptation=False, bandwidth=None),
+                                     ])
         if hasattr(origin, "video_periods"):
             count = 1 if direct_video else origin.decoded_frames
             report["videoQuality"] = dict(totalVideoFrames=count, droppedVideoFrames=0)
@@ -1996,6 +2002,10 @@ def exercise_load(cast, origin, cast_port, player):
                     assert sought["estimatedBandwidth"] == 4000000
                     assert sought["streamBandwidth"] == 1250000 and sought["loadLatency"] == 0.25
                     assert "privateField" not in sought
+                    assert sought["switchHistory"] == paused["switchHistory"] == [
+                        dict(timestamp=100.25, type="variant", fromAdaptation=True, bandwidth=1250000),
+                        dict(timestamp=102, type="text", fromAdaptation=False, bandwidth=None),
+                    ]
                     assert sought["absolutePlayTime"] == paused["absolutePlayTime"]
                     assert sought["pauseTime"] > paused["pauseTime"]
                     assert len(sought["stateHistory"]) == 3
@@ -2003,6 +2013,10 @@ def exercise_load(cast, origin, cast_port, player):
                 media_request(peer, "PLAY")
                 wait_for("legacy status text", lambda: cast.status.status_text == peer.status.status_text == "Resumed")
                 cleared = media_request(cast, "GET_STATUS")["status"][0]
+                if not player:
+                    playing = stats(cast)
+                    assert playing["estimatedBandwidth"] == 5000000
+                    assert playing["switchHistory"] == sought["switchHistory"]
                 assert cleared["supportedMediaCommands"] == 1
                 assert "breakStatus" not in cleared and not cleared["customData"]["promo"]
                 assert cleared["customData"]["clipTime"] is None
@@ -2015,6 +2029,7 @@ def exercise_load(cast, origin, cast_port, player):
                 if not player:
                     resumed = stats(peer)
                     assert "estimatedBandwidth" not in resumed and "loadLatency" not in resumed
+                    assert "switchHistory" not in resumed
                     assert resumed["playTime"] >= sought["playTime"]
                     assert resumed["bufferingTime"] >= sought["bufferingTime"]
                     assert [entry["state"] for entry in resumed["stateHistory"]][-3:] == ["playing","buffering","playing"]

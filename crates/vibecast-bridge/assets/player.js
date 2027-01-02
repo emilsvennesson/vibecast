@@ -452,6 +452,18 @@
         const value = stats[name];
         if (Number.isSafeInteger(value) && value >= 0) metrics[name] = value;
       }
+      // Shaka appends choices for the lifetime of a load. Avoid sending the
+      // same history on every time update.
+      const history = stats.switchHistory;
+      if (Array.isArray(history) && load.switchCount !== history.length) {
+        load.switchCount = history.length;
+        metrics.switchHistory = [];
+        for (const {timestamp,type,fromAdaptation,bandwidth} of history.slice(-128)) {
+          if (!Number.isFinite(timestamp) || typeof fromAdaptation !== "boolean") continue;
+          if (type !== "text" && !(type === "variant" && Number.isFinite(bandwidth) && bandwidth >= 0)) continue;
+          metrics.switchHistory.push({timestamp,type,fromAdaptation,bandwidth:type === "text" ? null : bandwidth});
+        }
+      }
       if (Object.keys(metrics).length) payload.metrics = metrics;
     }
     if (live) payload.liveSeekableRange = live;
@@ -1358,6 +1370,10 @@
       player.addEventListener(eventName, refreshTrackControls);
     }
 
+    for (const name of ["adaptation","variantchanged","textchanged"]) {
+      player.addEventListener(name, () => sendCurrentState(true));
+    }
+
     installNetworkFilters(player);
     app.player = player;
     return player;
@@ -1406,6 +1422,9 @@
     if (pendingPreload && (firstStream.eme || pendingPreload.url !== firstUrl ||
         pendingPreload.start !== media.startTime)) cancelPreload();
     app.activeSessionId = command.sessionId;
+    // A relay retry copies the prior command, but starts a new player load.
+    command.switchCount = undefined;
+    command.ready = false;
     app.activeLoad = command;
     app.retrySegment = null;
     app.lastStateKey = "";

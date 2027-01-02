@@ -282,6 +282,31 @@ test("state reports only measured playback metrics for the ready player",async()
     loadLatency:0,manifestTimeSeconds:0.21,stallsDetected:3});
 });
 
+test("paused track changes publish bounded CAF choices without player internals",async()=>{
+  const {messages,loads,video,send} = await registeredPlayer();
+  const streams = [{url:"https://player.example/film.mpd",contentType:"application/dash+xml"}];
+  await send({type:"load",sessionId:"cast",media:{loadId:9,autoplay:false,streams}});
+  Object.assign(video,{paused:true,readyState:4});
+  const player = loads[0].player;
+  const variant = {timestamp:123.5,type:"variant",fromAdaptation:true,bandwidth:1250000};
+  const text = {timestamp:124,type:"text",fromAdaptation:false,bandwidth:null};
+  const switchHistory = [{...variant,id:73,privateField:"private"}];
+  player.getStats = ()=>({switchHistory});
+  player.dispatchEvent(new Event("adaptation"));
+  assert.deepEqual(messages.at(-1).metrics.switchHistory,[variant]);
+  player.dispatchEvent(new Event("textchanged"));
+  assert.equal(messages.at(-1).metrics,undefined);
+  switchHistory.push({...variant,bandwidth:NaN},{...text,id:42});
+  player.dispatchEvent(new Event("textchanged"));
+  assert.deepEqual(messages.at(-1).metrics.switchHistory,[variant,text]);
+  for (let i=0;i<130;i++) switchHistory.push({...variant,timestamp:125+i});
+  player.dispatchEvent(new Event("variantchanged"));
+  const choices = messages.at(-1).metrics.switchHistory;
+  assert.equal(choices.length,128);
+  assert.equal(choices[0].timestamp,127);
+  assert.equal(choices.at(-1).timestamp,254);
+});
+
 test("quality samples include dropped frames and the last report at EOF",async()=>{
   const {messages,video,send} = await registeredPlayer();
   const streams = [{url:"https://player.example/film.mpd",contentType:"application/dash+xml"}];

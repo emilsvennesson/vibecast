@@ -1556,7 +1556,14 @@ maximum segment duration in seconds, plus stall and gap counts. It omits
 unavailable measurements. Reports without a snapshot keep the previous
 values for that load. Only the active load contributes these fields to
 `getStats()`. They stay out of public media status unless the receiver app
-shares them. Track switch history is still unavailable.
+shares them.
+
+The browser sends the latest 128 [track choices](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.stats.TrackChoice)
+on initial load and when the history changes. Manual variant and subtitle
+selection and automatic adaptation trigger updates even while paused.
+An omitted `switchHistory` keeps the last choices for that load. An empty
+array clears them. The receiver enforces the same limit for other players.
+Each `getStats()` call returns an independent copy.
 
 - [Platform configuration](../crates/vibecast-platform/src/config.rs) and
   [receiver.js](../crates/vibecast-runtime/src/receiver.js) already influence
