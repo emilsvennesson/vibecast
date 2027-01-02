@@ -302,6 +302,11 @@ CDM results. A player can also use the HTTP proxy for license transport.
 
 ### Browser adapter
 
+The browser registration lists only key systems that pass
+[Shaka’s DRM probe](https://github.com/shaka-project/shaka-player/blob/v4.16.3/lib/drm/drm_engine.js#L1622-L1866).
+If the probe fails, the list is empty. Direct session support is reported
+separately in `emeProfiles`.
+
 The [adapter](crates/vibecast-bridge/assets/eme.js) probes key systems
 reported by Shaka using the browser's own EME API in a secure context.
 The CENC probe offers AVC, VP9, AAC and Opus in MP4. It tries combined

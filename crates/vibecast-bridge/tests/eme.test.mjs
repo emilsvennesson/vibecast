@@ -174,7 +174,7 @@ test("native session events, rejected updates and release use the attached keys"
   assert.equal(video.mediaKeys,null);
 });
 
-test("the player registers probed profiles and loads on the exact element that received MediaKeys",async()=>{
+async function registeredPlayer(MediaSource,drm = {[profile.keySystem]:true}) {
   const {video,nativeKeys,navigator,adapter} = fixture();
   await adapter.dispose();
   Object.assign(video,{buffered:[],pause() {}});
@@ -192,7 +192,7 @@ test("the player registers probed profiles and loads on the exact element that r
   }
   class Player extends EventTarget {
     static isBrowserSupported() { return true; }
-    static probeSupport() { return {drm:{[profile.keySystem]:true}}; }
+    static probeSupport() { return {drm}; }
     attach(element) { this.element = element; }
     getNetworkingEngine() { return null; }
     getVariantTracks() { return []; }
@@ -212,18 +212,52 @@ test("the player registers probed profiles and loads on the exact element that r
   });
   const document = {getElementById:id=>id==="video" ? video : element(),
     head:element(),createElement:element,createTextNode:element,querySelectorAll:()=>[]};
-  const window = {document,location:new URL("https://player.example/"),navigator,WebSocket:Socket,
+  const window = {document,MediaSource,location:new URL("https://player.example/"),navigator,WebSocket:Socket,
     isSecureContext:true,DOMException,atob,btoa,setInterval() {},shaka:{Player,polyfill:{installAll() {}}}};
   window.window = window;
   const player = readFileSync(new URL("../assets/player.js",import.meta.url),"utf8");
   runInNewContext(source+"\n"+player,window);
   const tick = () => new Promise(resolve=>setImmediate(resolve));
   await tick();
-  assert.equal(messages[0].player.capabilities.emeProfiles[0].keySystem,profile.keySystem);
+
   async function send(command) {
     socket.dispatchEvent(new MessageEvent("message",{data:JSON.stringify(command)}));
     await tick();
   }
+  return {caps:messages[0].player.capabilities,messages,loads,video,nativeKeys,send};
+}
+
+test("registration reflects bounded codec probes and available key systems",async()=>{
+  const {caps} = await registeredPlayer({
+    isTypeSupported(type) {
+      if (type.includes("avc1.")) return parseInt(type.slice(-3,-1),16) <= 41;
+      if (type.includes("hvc1.")) return Number(/L([0-9]+)/.exec(type)[1]) <= 153;
+      return false;
+    },
+  },{"com.widevine.alpha":null,"org.w3.clearkey":{persistentState:false}});
+  assert.equal(caps.maxAvcLevelIdc,41);
+  assert.equal(caps.maxHevcLevelIdc,153);
+  assert.deepEqual(caps.drm,[{system:"org.w3.clearkey"}]);
+  assert.deepEqual(caps.emeProfiles,[]);
+});
+
+test("inconclusive browser probes leave decoder levels unspecified",async()=>{
+  for (const isTypeSupported of [
+    () => true,
+    type => !type.includes("64002a") && !type.includes("L120."),
+    type => !type.includes("hvc1.") || Number(/L([0-9]+)/.exec(type)[1]) <= (type.includes("hvc1.2.") ? 123 : 153),
+    () => false,
+  ]) {
+    const {caps} = await registeredPlayer({isTypeSupported},{});
+    assert.equal(caps.maxAvcLevelIdc,undefined);
+    assert.equal(caps.maxHevcLevelIdc,undefined);
+    assert.deepEqual(caps.drm,[]);
+  }
+});
+
+test("the player registers probed profiles and loads on the exact element that received MediaKeys",async()=>{
+  const {caps,messages,loads,video,nativeKeys,send} = await registeredPlayer();
+  assert.equal(caps.emeProfiles[0].keySystem,profile.keySystem);
   const base = {type:"eme",documentId:"doc",origin:"https://receiver.example"};
   await send({...base,requestId:1,operation:{name:"createMediaKeys",keysId:2,...profile}});
   await send({...base,requestId:2,operation:{name:"setMediaKeys",elementId:1,keysId:2}});

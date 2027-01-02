@@ -2,6 +2,7 @@
   const app = {
     ws: null,
     emeProfiles: [],
+    drmSystems: [],
     eme: null,
     reconnectTimer: null,
     activeSessionId: null,
@@ -206,7 +207,7 @@
 
   function detectVideoCodecs() {
     const checks = [
-      ["h264", 'video/mp4; codecs="avc1.640028"'],
+      ["h264", 'video/mp4; codecs="avc1.64001f"'],
       ["hevc-main", 'video/mp4; codecs="hvc1.1.6.L93.B0"'],
       ["hevc-main10", 'video/mp4; codecs="hvc1.2.4.L93.B0"'],
       ["vp8", 'video/mp4; codecs="vp08.00.10.08"'],
@@ -221,6 +222,39 @@
       out.push(name);
     }
     return out.length ? out : ["h264"];
+  }
+
+  // Some browsers accept every level for a known codec. Only report a
+  // ceiling if support changes from yes to no and stays there.
+  function detectVideoLevels(codecs) {
+    const ms = window.MediaSource;
+    if (!ms?.isTypeSupported) return {};
+    function ceiling(levels, codec) {
+      let last, rejected = false;
+      for (const level of levels) {
+        if (ms.isTypeSupported(`video/mp4; codecs="${codec(level)}"`)) {
+          if (rejected) return;
+          last = level;
+        } else {
+          rejected = true;
+        }
+      }
+      return rejected ? last : undefined;
+    }
+    const limits = {};
+    if (codecs.includes("h264")) {
+      limits.maxAvcLevelIdc = ceiling([31,32,40,41,42,50,51,52,60,61,62],
+        level => "avc1.6400" + level.toString(16));
+    }
+    const hevc = [];
+    for (const [profile, prefix] of [["hevc-main","1.6"],["hevc-main10","2.4"]]) {
+      if (codecs.includes(profile)) {
+        hevc.push(ceiling([93,120,123,150,153,156,180,183,186], level => `hvc1.${prefix}.L${level}.B0`));
+      }
+    }
+    // A single registration field cannot represent different profile limits.
+    if (hevc.length && hevc.every(level => level === hevc[0])) limits.maxHevcLevelIdc = hevc[0];
+    return limits;
   }
 
   function detectAudioCodecs() {
@@ -243,6 +277,7 @@
 
   function buildRegisterFrame() {
     const screen = window.screen || {};
+    const videoCodecs = detectVideoCodecs();
     return {
       type: "register",
       player: {
@@ -255,8 +290,9 @@
           gaplessAudio: Boolean(window.AudioContext),
           playbackRateRange: [50, 200],
           trackControl: true,
-          drm: [{ system: "com.widevine.alpha" }, { system: "org.w3.clearkey" }],
-          videoCodecs: detectVideoCodecs(),
+          drm: app.drmSystems.map(system => ({system})),
+          videoCodecs,
+          ...detectVideoLevels(videoCodecs),
           audioCodecs: detectAudioCodecs(),
           maxResolution: {
             width: screen.width || 1920,
@@ -1681,7 +1717,8 @@
       const support = await shaka.Player.probeSupport();
       const drm = support.drm || {};
       const systems = Object.keys(drm);
-      app.emeProfiles = await BrowserEme.profiles(systems.filter(ks => drm[ks]));
+      app.drmSystems = systems.filter(ks => drm[ks]);
+      app.emeProfiles = await BrowserEme.profiles(app.drmSystems);
       if (systems.length === 0) {
         pushLog("err", "DRM support: NONE");
       } else {

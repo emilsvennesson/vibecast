@@ -547,8 +547,14 @@ Players may register independent decoder ceilings using the optional
 values encoded in the bitstream. For example, 41 means AVC level 4.1 and
 153 means HEVC level 5.1. See Google's [codec examples](https://developers.google.com/cast/docs/media).
 Each reported ceiling supersedes the size heuristic for its codec. Explicit
-resolution checks still apply. The browser and Kodi clients leave these
-fields unset. A missing codec cannot be checked before opening the media.
+resolution checks still apply. A missing codec cannot be checked before opening the media.
+
+The browser uses [MediaSource.isTypeSupported](https://developer.mozilla.org/en-US/docs/Web/API/MediaSource/isTypeSupported_static)
+for AVC High and HEVC Main and Main 10. It reports a ceiling only if the
+probe accepts lower levels and consistently rejects higher ones. If the
+browser accepts every probe, reports inconsistent answers or has different
+limits for the two supported HEVC profiles, that ceiling stays unset.
+A positive probe does not establish smooth playback or hardware decoding.
 
 For MP4 MSE, the parser also checks explicit ceilings in the actual `avcC`
 and `hvcC` records, including when a receiver creates a SourceBuffer without
@@ -1312,7 +1318,7 @@ from decoder and display limits.
   canPlayType and MSE type checks. Check codec profile, level, bit depth,
   frame rate, HDR format, multichannel audio, DRM and HDCP as a combination.
   The [browser registration](../crates/vibecast-bridge/assets/player.js)
-  uses screen dimensions, fixed frame rates, audio and DRM lists, and no
+  uses screen dimensions, fixed frame rates, audio and DRM probes, and no
   HDR formats. CSS dimensions can differ from output pixels.
 - Check DASH periods, BaseURL inheritance, segment templates, lists and
   timelines, encryption and refresh. Check HLS master and child playlists,
