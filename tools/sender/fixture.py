@@ -1146,6 +1146,10 @@ def exercise_tracks(cast, origin, cast_port, player):
     launch(cast, IDS["default"])
     media_request(cast, "LOAD", autoplay=True, media={
         "contentId": "tracks", "contentUrl": origin.root + origin.media, "contentType": origin.mime,
+        **({} if player else {"tracks": [
+            {"type": "TEXT", "trackId": 81, "language": "en", "subtype": "SUBTITLES",
+             "trackContentId": origin.root + "/captions.vtt", "trackContentType": "text/vtt"},
+        ]}),
     })
     wait_for("receiver-added captions", origin.captions.is_set, 20)
 
@@ -1172,6 +1176,13 @@ def exercise_tracks(cast, origin, cast_port, player):
         if player:
             wait_for("player hiding subtitles", lambda: not origin.subtitle_visible())
         wait_for("text manager follows sender", lambda: status(cast)["customData"]["text"] == [])
+        if not player:
+            media_request(cast, "EDIT_TRACKS_INFO", enableTextTracks=True)
+            wait_for("previous receiver caption", lambda: status(peer)["customData"]["text"] == [caption])
+            media_request(peer, "EDIT_TRACKS_INFO", activeTrackIds=[81], enableTextTracks=False)
+            wait_for("IDs override toggle", lambda: status(cast)["customData"]["text"] == [81])
+            media_request(cast, "EDIT_TRACKS_INFO", language="sv", activeTrackIds=[81], enableTextTracks=False)
+            wait_for("language overrides IDs", lambda: status(peer)["customData"]["text"] == [caption])
         media_request(cast, "STOP")
     print("PASS receiver track managers, dynamic captions and sender edits", player or "simulated")
 

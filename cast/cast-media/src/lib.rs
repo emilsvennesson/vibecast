@@ -92,6 +92,7 @@ pub struct MediaSession {
     pub playback_rate_range: Option<[u16; 2]>,
     pub track_control: bool,
     pub active_track_ids: Vec<i64>,
+    previous_caption: Option<i64>,
 }
 
 impl MediaSession {
@@ -120,6 +121,7 @@ impl MediaSession {
             playback_rate_range: None,
             track_control: false,
             active_track_ids: Vec::new(),
+            previous_caption: None,
         }
     }
 
@@ -152,6 +154,7 @@ impl MediaSession {
         self.buffered_until = None;
         self.queue = Queue::default();
         self.active_track_ids.clear();
+        self.previous_caption = None;
         self.playback_rate = 1.0;
         self.resolved();
         self.pending = None;
@@ -455,6 +458,7 @@ impl MediaSession {
 
     fn begin_item(&mut self, load: &LoadRequest) {
         self.generation += 1;
+        self.previous_caption = None;
         self.active_track_ids = load.active_track_ids.clone().unwrap_or_default();
         self.live_seekable_range = None;
         self.buffered_until = None;
@@ -812,7 +816,7 @@ impl MediaSession {
                 });
                 self.queue.edit(edit, *r).map(|(action, event)| {
                     if selection_changed && self.track_control && matches!(action, Action::Status) {
-                        self.active_track_ids = self.initial_tracks().unwrap_or_default();
+                        self.set_track_ids(self.initial_tracks().unwrap_or_default());
                         change = event;
                         return Action::Tracks;
                     }

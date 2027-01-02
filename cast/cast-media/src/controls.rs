@@ -53,6 +53,25 @@ impl MediaSession {
         Some(())
     }
 
+    // Caption IDs are scoped to a queue item. Remember the selection even
+    // when it is cleared by the player or a receiver-side track edit.
+    pub(super) fn set_track_ids(&mut self, ids: Vec<i64>) {
+        if let Some(media) = &self.current_media {
+            self.previous_caption = ids
+                .iter()
+                .chain(&self.active_track_ids)
+                .chain(&self.previous_caption)
+                .find(|id| {
+                    media
+                        .tracks
+                        .iter()
+                        .any(|t| t.kind == TrackType::Text && t.track_id == **id)
+                })
+                .copied();
+        }
+        self.active_track_ids = ids;
+    }
+
     pub(super) fn edit_tracks(&mut self, r: TrackRequest) -> Option<()> {
         let media = self.current_media.as_mut()?;
         if !self.track_control
@@ -62,35 +81,44 @@ impl MediaSession {
         {
             return None;
         }
-        let mut ids = r
-            .active_track_ids
-            .unwrap_or_else(|| self.active_track_ids.clone());
-        if r.enable_text_tracks.is_some() || r.language.is_some() {
-            ids.retain(|id| {
-                !media
-                    .tracks
-                    .iter()
-                    .any(|t| t.track_id == *id && t.kind == TrackType::Text)
-            });
-            if r.enable_text_tracks != Some(false) {
-                let text = media.tracks.iter().find(|t| {
-                    t.kind == TrackType::Text
-                        && r.language.as_ref().is_none_or(|lang| {
-                            t.language
-                                .as_ref()
-                                .is_some_and(|code| code.eq_ignore_ascii_case(lang))
-                        })
+        // A language takes precedence over explicit IDs. Either takes
+        // precedence over the enable flag, including an explicit empty list.
+        let ids = if r.language.is_some()
+            || (r.active_track_ids.is_none() && r.enable_text_tracks.is_some())
+        {
+            let mut ids = self.active_track_ids.clone();
+            let mut text = media.tracks.iter().filter(|t| t.kind == TrackType::Text);
+            ids.retain(|id| !text.clone().any(|t| t.track_id == *id));
+            if let Some(language) = r.language {
+                let track = text.find(|t| {
+                    t.language
+                        .as_ref()
+                        .is_some_and(|code| code.eq_ignore_ascii_case(&language))
                 })?;
-                ids.push(text.track_id);
+                ids.push(track.track_id);
+            } else if r.enable_text_tracks == Some(true) {
+                let track = text
+                    .clone()
+                    .find(|t| self.active_track_ids.contains(&t.track_id))
+                    .or_else(|| {
+                        text.clone()
+                            .find(|t| Some(t.track_id) == self.previous_caption)
+                    })
+                    .or_else(|| text.next())?;
+                ids.push(track.track_id);
             }
-        }
+            ids
+        } else {
+            r.active_track_ids
+                .unwrap_or_else(|| self.active_track_ids.clone())
+        };
         if !valid_tracks(&media.tracks, &ids) {
             return None;
         }
-        self.active_track_ids = ids;
         if r.text_track_style.is_some() {
             media.text_track_style = r.text_track_style;
         }
+        self.set_track_ids(ids);
         Some(())
     }
 
@@ -126,13 +154,13 @@ impl MediaSession {
             return false;
         }
         let mut changed = !added.is_empty();
-        if let Some(ids) = ids {
-            changed |= self.active_track_ids != ids;
-            self.active_track_ids = ids;
-        }
         if style.is_some() {
             changed |= media.text_track_style != style;
             media.text_track_style = style;
+        }
+        if let Some(ids) = ids {
+            changed |= self.active_track_ids != ids;
+            self.set_track_ids(ids);
         }
         changed
     }
@@ -162,7 +190,7 @@ impl MediaSession {
             return false;
         }
         media.tracks = tracks;
-        self.active_track_ids = active;
+        self.set_track_ids(active);
         true
     }
 }
@@ -222,6 +250,48 @@ mod tests {
             )
             .unwrap();
         assert_eq!(session.active_track_ids, [1, 3]);
+    }
+
+    #[test]
+    fn text_toggle_restores_selection_only_within_the_same_item() {
+        let mut session = MediaSession::new(Volume::default());
+        session.track_control = true;
+        let load =
+            serde_json::from_value(json!({"requestId":1,"media":{"contentId":"show","tracks":[
+            {"type":"TEXT","trackId":1,"language":"sv"},
+            {"type":"TEXT","trackId":2,"language":"en"},
+            {"type":"AUDIO","trackId":3,"language":"en"}
+        ]},"activeTrackIds":[3,2]}))
+            .unwrap();
+        let edit = |enabled, language: Option<&str>, ids: Option<Vec<i64>>| {
+            serde_json::from_value(json!({"requestId":2,"mediaSessionId":1,
+                "enableTextTracks":enabled,"language":language,"activeTrackIds":ids}))
+            .unwrap()
+        };
+        session.begin_item(&load);
+        session.edit_tracks(edit(false, None, None)).unwrap();
+        assert_eq!(session.active_track_ids, [3]);
+        assert!(session
+            .edit_tracks(edit(true, Some("zz"), Some(vec![1])))
+            .is_none());
+        session.edit_tracks(edit(true, None, None)).unwrap();
+        assert_eq!(session.active_track_ids, [3, 2]);
+        session
+            .edit_tracks(edit(false, Some("SV"), Some(vec![999])))
+            .unwrap();
+        assert_eq!(session.active_track_ids, [3, 1]);
+        session.edit_tracks(edit(true, None, Some(vec![]))).unwrap();
+        assert!(session.active_track_ids.is_empty());
+        session.edit_tracks(edit(true, None, None)).unwrap();
+        assert_eq!(session.active_track_ids, [1]);
+        session
+            .edit_tracks(edit(false, None, Some(vec![2])))
+            .unwrap();
+        let mut next = load;
+        next.active_track_ids = None;
+        session.begin_item(&next);
+        session.edit_tracks(edit(true, None, None)).unwrap();
+        assert_eq!(session.active_track_ids, [1]);
     }
 
     #[test]

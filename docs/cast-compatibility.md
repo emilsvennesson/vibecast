@@ -631,6 +631,11 @@ Still required by the [ad guide](https://developers.google.com/cast/docs/web_rec
 [Track selection](https://developers.google.com/cast/docs/web_receiver/tracks)
 uses the shared [media controls](../cast/cast-media/src/controls.rs).
 `EDIT_AUDIO_TRACKS` selects audio by language or ID and preserves captions.
+For [`EDIT_TRACKS_INFO`](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.EditTracksInfoRequestData),
+language takes precedence over explicit IDs, which take precedence over the
+captions toggle. A language or toggle edit preserves audio. Re-enabling
+captions restores the previous text track if available, otherwise the first
+text track. Selection history resets when a new queue item starts.
 Downloaded receivers have the seven audio and eleven text manager methods.
 They can inspect available tracks, select a single track of each kind, apply
 styles and add HTTP(S) caption files through the active media relay. Updates
