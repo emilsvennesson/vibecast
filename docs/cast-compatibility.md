@@ -1548,7 +1548,15 @@ includes pauses and `absolutePlayTime` counts only playing. Seeking changes
 the maximum percentage reached for the current item without adding watch
 time. Completion stays unknown until a finite positive duration is supplied.
 Session totals survive item changes and the 256-entry state history limit.
-Bandwidth estimates and track switch history are still unavailable.
+
+Players can include a `metrics` snapshot with a load ID on a state report.
+The browser adapter forwards measured bandwidth and stream bitrate in bits
+per second, load and live latency, manifest, license and DRM timings and
+maximum segment duration in seconds, plus stall and gap counts. It omits
+unavailable measurements. Reports without a snapshot keep the previous
+values for that load. Only the active load contributes these fields to
+`getStats()`. They stay out of public media status unless the receiver app
+shares them. Track switch history is still unavailable.
 
 - [Platform configuration](../crates/vibecast-platform/src/config.rs) and
   [receiver.js](../crates/vibecast-runtime/src/receiver.js) already influence

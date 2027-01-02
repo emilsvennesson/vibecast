@@ -218,6 +218,8 @@ pub struct AppContext {
     pub video_info: Option<crate::VideoInformation>,
     /// Latest valid frame counters, which can belong to the preceding load at a transition.
     pub video_quality: Option<VideoPlaybackQuality>,
+    /// Latest measurements from the active player load.
+    pub metrics: Option<Arc<crate::PlaybackMetrics>>,
     /// Transport id for the session.
     pub transport_id: String,
     /// Launched Cast app id.
@@ -257,6 +259,7 @@ impl AppContext {
             presentation_id: None,
             video_info: None,
             video_quality: None,
+            metrics: None,
             transport_id: transport_id.into(),
             settings: vibecast_settings::SettingsService::empty_reader(app_id.clone()),
             app_id,

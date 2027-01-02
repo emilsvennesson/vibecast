@@ -1239,7 +1239,7 @@
       if (event.type === "seek") return mediaSource.seek(activeElement,event.position,event.refill);
       const previous = state;
       state = event.data;
-      stats.observe(state,activeElement);
+      stats.observe(state,activeElement,event.metrics);
       if ((previous.playerState ?? "IDLE") !== state.playerState) resetIdleTimeout(state.playerState);
       const previousMedia = media;
       reportMedia(previous.playerState);

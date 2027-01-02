@@ -537,6 +537,7 @@ struct Session {
     routes: Option<PlaybackRoutes>,
     clock: crate::clock::PlayerClock,
     video_quality: Option<vibecast_sdk::VideoPlaybackQuality>,
+    metrics: Option<(i64, Arc<cast_messages::PlaybackMetrics>)>,
     live_resume: Option<(i64, f64)>,
     refill: Option<Refill>,
     active_route: Option<Box<PlayerPreload>>,
@@ -992,6 +993,7 @@ impl Handler for DeviceHub {
             routes: None,
             clock: Default::default(),
             video_quality: None,
+            metrics: None,
             live_resume: None,
             refill: None,
             active_route: None,
@@ -2192,6 +2194,14 @@ impl DeviceHub {
         }
         if let PlayerReport::State {
             load_id: Some(id),
+            metrics: Some(metrics),
+            ..
+        } = &report
+        {
+            session.metrics = Some((*id, Arc::new(**metrics)));
+        }
+        if let PlayerReport::State {
+            load_id: Some(id),
             video_quality: Some(q),
             ..
         } = &report
@@ -2592,6 +2602,11 @@ impl DeviceHub {
                 // EOF can advance the generation before this callback. Keep the
                 // final observation tagged with the physical load it came from.
                 ctx.video_quality = session.video_quality;
+                ctx.metrics = session
+                    .metrics
+                    .as_ref()
+                    .filter(|(id, _)| *id == coordinator.generation)
+                    .map(|(_, metrics)| metrics.clone());
                 (session.jobs.clone(), ctx, state, coordinator.current_time)
             }
             None => return,

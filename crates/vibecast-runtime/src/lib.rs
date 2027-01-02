@@ -877,7 +877,8 @@ impl AppSession for Session {
         let _ = self
             .dispatch(
                 ctx,
-                json!({"type":"state","data":data,"presentation":ctx.presentation_id.as_deref()}),
+                json!({"type":"state","data":data,"metrics":ctx.metrics.as_deref(),
+                    "presentation":ctx.presentation_id.as_deref()}),
             )
             .await;
     }

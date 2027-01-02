@@ -268,6 +268,20 @@ test("state uses decoded dimensions and the active variant dynamic range",async(
   assert.equal(messages.at(-1).videoInfo,undefined);
 });
 
+test("state reports only measured playback metrics for the ready player",async()=>{
+  const {messages,loads,video,send} = await registeredPlayer();
+  const streams = [{url:"https://player.example/film.mpd",contentType:"application/dash+xml"}];
+  await send({type:"load",sessionId:"cast",media:{loadId:9,autoplay:false,streams}});
+  assert.equal(messages.at(-1).metrics,undefined);
+  Object.assign(video,{paused:true,videoWidth:640,videoHeight:360,readyState:4});
+  loads[0].player.getStats = ()=>({estimatedBandwidth:5400000,streamBandwidth:2100000,
+    loadLatency:0,manifestTimeSeconds:0.21,liveLatency:Infinity,licenseTime:NaN,
+    maxSegmentDuration:-1,stallsDetected:3,gapsJumped:0.5,privateField:"private"});
+  video.dispatchEvent(new Event("resize"));
+  assert.deepEqual(messages.at(-1).metrics,{estimatedBandwidth:5400000,streamBandwidth:2100000,
+    loadLatency:0,manifestTimeSeconds:0.21,stallsDetected:3});
+});
+
 test("quality samples include dropped frames and the last report at EOF",async()=>{
   const {messages,video,send} = await registeredPlayer();
   const streams = [{url:"https://player.example/film.mpd",contentType:"application/dash+xml"}];

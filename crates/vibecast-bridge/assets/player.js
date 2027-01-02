@@ -440,6 +440,20 @@
       const {totalVideoFrames,droppedVideoFrames,corruptedVideoFrames} = quality;
       payload.videoQuality = {totalVideoFrames,droppedVideoFrames,corruptedVideoFrames};
     }
+    if (load?.ready && !audioQueue?.current && playerState !== "IDLE" && app.player?.getStats) {
+      const stats = app.player.getStats();
+      const metrics = {};
+      for (const name of ["estimatedBandwidth","streamBandwidth","loadLatency","manifestTimeSeconds",
+        "liveLatency","licenseTime","drmTimeSeconds","maxSegmentDuration"]) {
+        const value = stats[name];
+        if (Number.isFinite(value) && value >= 0) metrics[name] = value;
+      }
+      for (const name of ["gapsJumped","stallsDetected"]) {
+        const value = stats[name];
+        if (Number.isSafeInteger(value) && value >= 0) metrics[name] = value;
+      }
+      if (Object.keys(metrics).length) payload.metrics = metrics;
+    }
     if (live) payload.liveSeekableRange = live;
     else if (duration !== null) payload.duration = duration;
     if (idleReason !== null) payload.idleReason = idleReason;

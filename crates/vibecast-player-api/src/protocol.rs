@@ -297,6 +297,9 @@ pub enum PlayerReport {
         video_info: Option<VideoInformation>,
         #[serde(default)]
         video_quality: Option<VideoQuality>,
+        /// Optional measurements for this physical load.
+        #[serde(default)]
+        metrics: Option<Box<cast_messages::PlaybackMetrics>>,
         /// End of the continuous buffer containing the playback position.
         #[serde(default)]
         buffered_until: Option<f64>,
@@ -463,6 +466,9 @@ pub enum ClientMessage {
         video_info: Option<VideoInformation>,
         #[serde(default)]
         video_quality: Option<VideoQuality>,
+        /// Optional measurements for this physical load.
+        #[serde(default)]
+        metrics: Option<Box<cast_messages::PlaybackMetrics>>,
         /// End of the continuous buffer containing the playback position.
         #[serde(default)]
         buffered_until: Option<f64>,
@@ -507,6 +513,7 @@ impl ClientMessage {
                 live_seekable_range,
                 video_info,
                 video_quality,
+                metrics,
                 buffered_until,
                 playback_rate_range,
             } => Some(PlayerReport::State {
@@ -520,6 +527,7 @@ impl ClientMessage {
                 live_seekable_range,
                 video_info,
                 video_quality,
+                metrics,
                 buffered_until,
                 playback_rate_range,
             }),

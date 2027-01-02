@@ -8,6 +8,42 @@ use serde_json::Value;
 
 use crate::common::{IdleReason, MediaInfo, PlayerState, Volume, VolumeUpdate};
 
+/// Player measurements for CAF PlayerManager.getStats(), separate from MEDIA_STATUS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlaybackMetrics {
+    /// Estimated available bandwidth in bits per second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_bandwidth: Option<f64>,
+    /// Current stream bitrate in bits per second.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_bandwidth: Option<f64>,
+    /// Seconds from player load to loaded data.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_latency: Option<f64>,
+    /// Seconds spent obtaining the manifest.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_time_seconds: Option<f64>,
+    /// Seconds behind the live edge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_latency: Option<f64>,
+    /// Seconds spent on license requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_time: Option<f64>,
+    /// Seconds to download and install the first DRM key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drm_time_seconds: Option<f64>,
+    /// Longest segment duration in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_segment_duration: Option<f64>,
+    /// Playback gaps jumped during this load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaps_jumped: Option<u64>,
+    /// Playback stalls during this load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stalls_detected: Option<u64>,
+}
+
 /// `MediaStatus.supportedMediaCommands` bitmask values. LOAD/PLAY/STOP/
 /// GET_STATUS are always implicitly supported and never appear in the mask.
 pub mod media_command {

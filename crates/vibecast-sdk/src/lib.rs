@@ -102,7 +102,8 @@ pub use types::{
 // Re-export the Cast protocol types apps need so they depend on this crate only.
 pub use cast_messages::{
     DisconnectReason, DisplayState, HdrType, IdleReason, LoadRequest, MediaImage, MediaInfo,
-    MediaMetadata, PlayerState, QueueItem, StreamType, Track, TrackType, VideoInformation,
+    MediaMetadata, PlaybackMetrics, PlayerState, QueueItem, StreamType, Track, TrackType,
+    VideoInformation,
 };
 
 // Re-export the HTTP header types used in the license proxy API so app crates

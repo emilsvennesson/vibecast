@@ -30,7 +30,7 @@ globalThis.__playbackStats = (() => {
   // Wall time labels transitions. Only the monotonic clock measures duration.
   const history = [];
   const elapsed = {playing:0,paused:0,buffering:0};
-  let active, since, video, duration, completionPercent = NaN;
+  let active, since, video, metrics, duration, completionPercent = NaN;
   function transition(next) {
     if (active?.state === next) return;
     const now = performance.now();
@@ -48,13 +48,14 @@ globalThis.__playbackStats = (() => {
   }
   function begin() {
     completionPercent = NaN;
-    duration = video = undefined;
+    duration = video = metrics = undefined;
   }
-  function observe(state,element) {
+  function observe(state,element,measurements) {
     observeQuality(state.videoQuality,element);
     const idle = state.playerState === "IDLE";
     const ended = idle && state.idleReason === "FINISHED";
     transition(idle ? (ended ? "ended" : undefined) : state.playerState.toLowerCase());
+    metrics = idle ? undefined : measurements;
     video = idle ? undefined : state.videoInfo;
     if (Number.isFinite(state.duration) && state.duration > 0) duration = state.duration;
     if ((!idle || ended) && duration && Number.isFinite(state.currentTime)) {
@@ -70,7 +71,7 @@ globalThis.__playbackStats = (() => {
       stateHistory.at(-1).duration = seconds;
       if (active.state !== "ended") times[active.state] += seconds;
     }
-    const stats = {...sessionFrames,stateHistory,completionPercent,
+    const stats = {...metrics,...sessionFrames,stateHistory,completionPercent,
       absolutePlayTime:times.playing,pauseTime:times.paused,bufferingTime:times.buffering,
       playTime:times.playing + times.paused};
     if (video) {
