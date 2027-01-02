@@ -163,12 +163,15 @@ fn common_ids(mut data: &[u8]) -> Option<Vec<String>> {
 
 fn license_request(kind: &str, data: &str) -> Option<String> {
     let bytes = STANDARD.decode(data).ok()?;
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
     let kids = match kind {
         "keyids" => {
             let json: Value = serde_json::from_slice(&bytes).ok()?;
             let ids: Vec<String> = serde_json::from_value(json.get("kids")?.clone()).ok()?;
             for kid in &ids {
-                if URL_SAFE_NO_PAD.decode(kid).ok()?.is_empty() {
+                if !(1..=512).contains(&URL_SAFE_NO_PAD.decode(kid).ok()?.len()) {
                     return None;
                 }
             }

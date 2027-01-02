@@ -215,22 +215,70 @@ impl Protection {
         track_index: usize,
         default_size: u32,
     ) -> Option<()> {
-        let senc = traf.senc.as_ref()?;
-        let [sizes] = traf.saiz.as_slice() else {
+        if traf.saiz.len() > 1 || traf.saio.len() > 1 {
             return None;
-        };
-        let [offsets] = traf.saio.as_slice() else {
+        }
+        let sizes = traf.saiz.first();
+        let offsets = traf.saio.first();
+        if let (Some(s), Some(o)) = (sizes, offsets) {
+            if s.aux_info != o.aux_info {
+                return None;
+            }
+        }
+        let aux = sizes
+            .and_then(|s| s.aux_info.as_ref())
+            .or_else(|| offsets.and_then(|o| o.aux_info.as_ref()));
+        if aux.is_some_and(|a| {
+            a.aux_info_type != FourCC::new(b"cenc") || a.aux_info_type_parameter != 0
+        }) {
             return None;
+        }
+        // Inline records carry their own count and subsample flag. Auxiliary
+        // records instead use the per-sample sizes and moof-relative offset.
+        let (mut input, count, subsamples) = if let Some(senc) = &traf.senc {
+            let raw = encryption_box(moof, track_index)?;
+            if senc.version != SencBoxVersion::V0
+                || raw.get(..4)? != [0, 0, 0, if senc.use_subsamples { 2 } else { 0 }]
+            {
+                return None;
+            }
+            if let Some(offsets) = offsets {
+                if offsets.offsets != [records_offset(moof, raw)?] {
+                    return None;
+                }
+            }
+            let mut input = senc.data.as_slice();
+            let count = u32::decode(&mut input).ok()?;
+            (input, count, Some(senc.use_subsamples))
+        } else {
+            let sizes = sizes?;
+            let [offset] = offsets?.offsets.as_slice() else {
+                return None;
+            };
+            let offset = usize::try_from(*offset).ok()?;
+            let length = if sizes.default_sample_info_size == 0 {
+                sizes
+                    .sample_info_size
+                    .iter()
+                    .try_fold(0usize, |sum, &n| sum.checked_add(usize::from(n)))?
+            } else {
+                (sizes.sample_count as usize)
+                    .checked_mul(usize::from(sizes.default_sample_info_size))?
+            };
+            let records = moof.get(offset..)?.get(..length)?;
+            // Only accept records stored inside one box of this track.
+            // Never interpret box headers or adjacent tracks as IVs.
+            let mut boxes = track_box(moof, track_index)?;
+            loop {
+                let (_, body) = next(&mut boxes)?;
+                let start = body.as_ptr() as usize - moof.as_ptr() as usize;
+                if offset >= start && offset + length <= start + body.len() {
+                    break;
+                }
+            }
+            (records, sizes.sample_count, None)
         };
-        let raw = encryption_box(moof, track_index)?;
-        if senc.version != SencBoxVersion::V0
-            || raw.get(..4)? != [0, 0, 0, if senc.use_subsamples { 2 } else { 0 }]
-            || offsets.offsets != [records_offset(moof, raw)?]
-            || sizes.aux_info != offsets.aux_info
-            || sizes.aux_info.as_ref().is_some_and(|a| {
-                a.aux_info_type != FourCC::new(b"cenc") || a.aux_info_type_parameter != 0
-            })
-        {
+        if sizes.is_some_and(|s| s.sample_count != count) {
             return None;
         }
         // A sample group can override the default encryption parameters.
@@ -249,17 +297,20 @@ impl Protection {
                 }
             }
         }
-        let mut input = senc.data.as_slice();
-        let count = u32::decode(&mut input).ok()?;
-        if count != sizes.sample_count {
-            return None;
-        }
         let mut index = 0;
         for run in &traf.trun {
             for sample in run.samples.iter() {
                 let before = input.len();
                 input = input.get(self.iv_size..)?;
-                if senc.use_subsamples {
+                let size = match sizes {
+                    Some(s) if s.default_sample_info_size == 0 => {
+                        Some(*s.sample_info_size.get(index)?)
+                    }
+                    Some(s) => Some(s.default_sample_info_size),
+                    None => None,
+                }
+                .map(usize::from);
+                if subsamples.unwrap_or_else(|| size.is_some_and(|n| n > self.iv_size)) {
                     let pairs = u16::decode(&mut input).ok()?;
                     let mut length = 0u64;
                     for _ in 0..pairs {
@@ -278,11 +329,7 @@ impl Protection {
                         return None;
                     }
                 }
-                let size = match sizes.default_sample_info_size {
-                    0 => *sizes.sample_info_size.get(index)?,
-                    n => n,
-                };
-                if before - input.len() != usize::from(size) {
+                if size.is_some_and(|n| before - input.len() != n) {
                     return None;
                 }
                 index += 1;
@@ -329,13 +376,17 @@ pub(super) fn first_offset(moof: &[u8]) -> Option<u64> {
     records_offset(moof, encryption_box(moof, 0)?)
 }
 
-fn encryption_box(moof: &[u8], mut index: usize) -> Option<&[u8]> {
+fn encryption_box(moof: &[u8], index: usize) -> Option<&[u8]> {
+    child(track_box(moof, index)?, b"senc")
+}
+
+fn track_box(moof: &[u8], mut index: usize) -> Option<&[u8]> {
     let mut boxes = child(moof, b"moof")?;
     while !boxes.is_empty() {
         let (tag, body) = next(&mut boxes)?;
         if &tag == b"traf" {
             if index == 0 {
-                return child(body, b"senc");
+                return Some(body);
             }
             index -= 1;
         }

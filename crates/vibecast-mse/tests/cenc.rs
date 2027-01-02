@@ -141,6 +141,40 @@ fn encrypted_fragments_keep_initialization_and_sample_metadata() {
 
 #[test]
 #[ignore = "requires WPT_ROOT"]
+fn independent_encryption_records_keep_their_layout_and_reject_corruption() {
+    for kind in ["audio", "video"] {
+        let input = clip(kind);
+        for inline in [true, false] {
+            let mut bytes = input.clone();
+            for tag in [b"saio", b"saiz", b"senc"] {
+                if inline == (tag != b"senc") {
+                    let pos = offset(&input, tag);
+                    bytes[pos + 4..pos + 8].copy_from_slice(b"free");
+                }
+            }
+            let source = Presentation::default();
+            source.append(kind, &bytes).unwrap();
+            source.end().unwrap();
+            let original = box_bytes(&bytes, b"moof");
+            let output = first_segment(&source);
+            assert!(box_bytes(&output, b"moof") == original);
+
+            if inline {
+                let pos = offset(&bytes, b"senc") + 15;
+                bytes[pos] ^= 1;
+            } else {
+                let pos = offset(&bytes, b"saio") + 24;
+                bytes[pos..pos + 8].fill(0xff);
+            }
+            let rejected = Presentation::default();
+            assert!(rejected.append(kind, &bytes).is_none());
+            assert!(rejected.ranges(kind).is_empty());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
 fn malformed_auxiliary_metadata_never_reaches_the_player() {
     let input = clip("video");
     let split = offset(&input, b"sidx");

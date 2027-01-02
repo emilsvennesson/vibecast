@@ -15,9 +15,12 @@ Widevine and playback on a real device remain unverified.
 The [MSE engine](crates/vibecast-mse/src/cenc.rs) retains original `enca`
 and `encv` initialization bytes and intact fragments for the `cenc` scheme.
 DASH identifies each track's default KID and includes the original movie
-PSSH boxes under their system UUIDs. The parser checks inline version 0
-`senc` records with 8- or 16-byte IVs against `saiz`, `saio` and sample
-sizes. The tests verify 8-byte IVs, subsample mappings, distinct audio
+PSSH boxes under their system UUIDs. The parser accepts inline version 0
+`senc` records or auxiliary records addressed by `saiz` and `saio` within
+the same track fragment. It checks record boundaries, 8- or 16-byte IVs,
+sample counts and subsample sizes. When both forms are present their
+offsets and sizes must agree. Fragments with only one form can pass
+through intact. Edits that require rebuilding both forms remain unsupported. The tests verify 8-byte IVs, subsample mappings, distinct audio
 and video KIDs and rejection of corrupt metadata. See the [test command](tools/wpt/README.md).
 
 For supported single-track fragments, removal and append windows keep each

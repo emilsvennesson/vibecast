@@ -306,22 +306,25 @@ fn decode(
         let mut probe = Command::new("ffprobe");
         // Keep the public test key off argv. Only the media uses stdin.
         let mut option;
-        if let Some(kid) = rep
+        let kid = rep
             .parent_element()?
             .children()
-            .find_map(|n| n.attribute(("urn:mpeg:cenc:2013", "default_KID")))
-        {
+            .find_map(|n| n.attribute(("urn:mpeg:cenc:2013", "default_KID")));
+        if let Some(kid) = kid {
             let key = resolve(uuid::Uuid::parse_str(kid).ok()?)?;
             option = tempfile::NamedTempFile::new().ok()?;
             write!(option, "{}", uuid::Uuid::from_bytes(key).simple()).ok()?;
             probe.arg("-/decryption_key").arg(option.path());
         }
+        // Auxiliary records can precede their offset table. Let the MOV
+        // demuxer seek back within the anonymous file, without URL access.
+        let seekable = kid.is_some();
         let output = probe
             .args([
                 "-v",
                 "error",
                 "-protocol_whitelist",
-                "pipe",
+                if seekable { "fd" } else { "pipe" },
                 "-f",
                 if webm { "matroska" } else { "mov" },
                 "-threads",
@@ -332,7 +335,7 @@ fn decode(
                 "frame=pts,width,height,duration:stream=nb_read_packets",
                 "-of",
                 "json",
-                "pipe:0",
+                if seekable { "fd:" } else { "pipe:0" },
             ])
             .stdin(file)
             .output()

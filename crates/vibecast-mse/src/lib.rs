@@ -368,7 +368,11 @@ impl Init {
             return false;
         };
         // Re-encoding the moof could move auxiliary data offsets.
-        if self.dimensions.is_none() || !traf.saio.is_empty() || run.samples.len() > 65536 {
+        if self.dimensions.is_none()
+            || self.protection.is_some()
+            || !traf.saio.is_empty()
+            || run.samples.len() > 65536
+        {
             return false;
         }
         let mp4_atom::TrunSamples::Explicit(entries) = &mut run.samples else {
@@ -406,7 +410,7 @@ impl Init {
         let h = &traf.tfhd;
         if h.track_id != self.defaults.track_id
             || h.base_data_offset.is_some()
-            || traf.senc.is_some() != self.protection.is_some()
+            || (traf.senc.is_some() || !traf.saio.is_empty()) != self.protection.is_some()
         {
             return None;
         }

@@ -100,6 +100,14 @@ python3 tools/wpt/mse.py --suite encrypted-media --decode \
   clearkey-mp4-playback-temporary-setMediaKeys-after-update.https.html \
   clearkey-mp4-playback-temporary-setMediaKeys-immediately.https.html \
   clearkey-mp4-playback-temporary-setMediaKeys-onencrypted.https.html \
+  clearkey-events.https.html clearkey-generate-request-disallowed-input.https.html \
+  clearkey-mp4-waiting-for-a-key.https.html \
+  clearkey-mp4-playback-temporary-clear-encrypted-segmented.https.html \
+  clearkey-mp4-playback-temporary-clear-encrypted.https.html \
+  clearkey-mp4-playback-temporary-encrypted-clear-sources.https.html \
+  clearkey-mp4-playback-temporary-encrypted-clear.https.html \
+  clearkey-mp4-playback-temporary-multikey-missing-saio.https.html \
+  clearkey-mp4-playback-temporary-multikey-missing-senc.https.html \
   clearkey-mp4-playback-temporary-multikey.https.html \
   clearkey-mp4-playback-temporary-multikey-sequential.https.html \
   clearkey-mp4-playback-temporary-multikey-sequential-readyState.https.html \
@@ -118,7 +126,12 @@ When a new period needs a missing key the player holds the last decoded
 position while the page acquires the key. Both sequential tests check
 that playback resumes and the readyState case also checks the stall.
 
-One additional case remains incomplete. To reproduce it, run
+Protected tracks use FFprobe's seekable `fd:` input. The MOV demuxer can
+then follow auxiliary offsets when a track has no inline `senc` box.
+
+Three other Clear Key pages remain incomplete. The runner lacks sandboxed
+iframe origins (`unique-origin`) and concurrent video outputs (`two-videos`).
+To reproduce the remaining key rotation case, run
 
 ```sh
 python3 tools/wpt/mse.py --suite encrypted-media --decode clearkey-mp4-playback-temporary-multisession.https.html
