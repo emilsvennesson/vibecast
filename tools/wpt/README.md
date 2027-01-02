@@ -26,6 +26,14 @@ subtest count and individual failures or a startup error. The command exits
 nonzero if any page fails, cannot start or has incomplete results. The
 Rust test stays ignored in ordinary offline Cargo runs.
 
+When bootstrap returns with a timer pending and no player actions, the
+runner waits for timers within the original startup deadline. This covers
+the four-second check for unexpected `stalled` events in
+`mediasource-append-buffer.html`. The page still fails the separate event
+order assertion. Its first `updateend` listener registers a `test.step_func`
+wrapper and attempts to remove the inner function, leaving the wrapper
+registered for the second append.
+
 The MP4 tests use FFmpeg to compare decoded samples before and after DASH
 packaging for FLAC and MPEG-2 AAC-LC. They also switch between two AAC
 tracks and decode the segments referenced by each DASH manifest. On macOS they also require the

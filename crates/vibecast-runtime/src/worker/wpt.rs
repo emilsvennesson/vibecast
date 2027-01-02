@@ -41,6 +41,26 @@ fn media_source() {
 fn run_page(host: Rc<Host>) -> Result<Value> {
     let html = host.read(host.page.clone(), Resource::Document)?;
     let page = initialize(host.clone(), &html)?;
+    // Receiver bootstrap returns when the next timer is over two seconds
+    // away. WPT also uses longer timers to check for unexpected events.
+    // Let them run before reporting, unless playback needs the next turn.
+    page.context.with(|ctx| -> Result<()> {
+        while !host.expired()
+            && ctx.eval::<bool, _>(
+                "!!globalThis.wptReport && !wptReport.complete && !JSON.parse(__take()).actions.length",
+            )?
+        {
+            let Some(ms) = ctx.eval::<Option<u64>, _>("__delay()")? else {
+                break;
+            };
+            let remaining = host.deadline.get().saturating_duration_since(Instant::now());
+            if Duration::from_millis(ms) >= remaining {
+                break;
+            }
+            tick(&ctx, &host)?;
+        }
+        Ok(())
+    })?;
     let frames = if std::env::var("WPT_DECODE").as_deref() == Ok("1") {
         page.context.with(|ctx| decode::play(&ctx, &host))?
     } else {
