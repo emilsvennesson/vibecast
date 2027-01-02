@@ -273,6 +273,8 @@
     if (mp4("mp4a.69") && mp4("mp4a.6B")) codecs.push("mp3");
     if (mp4("mp4a.40.5")) codecs.push("heaac");
     if (mp4("mp4a.67")) codecs.push("aac-mpeg2");
+    if (mp4("ac-3")) codecs.push("ac3");
+    if (mp4("ec-3")) codecs.push("eac3");
     if (mp4("fLaC")) codecs.push("flac");
     for (const profile of ["000","001","002"]) {
       for (const inner of ["Opus","fLaC","mp4a.40.2","ipcm"]) {

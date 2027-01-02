@@ -589,3 +589,12 @@ test("unsupported robustness leaves only the default configuration",async()=>{
   assert.equal(offers.length,1);
   assert.ok(offers[0].configuration.videoCapabilities.length);
 });
+
+test("surround formats are reported independently when supported in MP4", async () => {
+  for (const [codec, expected] of [["ac-3","ac3"],["ec-3","eac3"],["mp4a.40.2",null]]) {
+    const {caps} = await registeredPlayer({
+      isTypeSupported:type=>type === `audio/mp4; codecs="${codec}"`,
+    },{});
+    assert.deepEqual([...caps.audioCodecs].filter(c=>c==="ac3" || c==="eac3"),expected ? [expected] : []);
+  }
+});

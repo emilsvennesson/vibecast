@@ -76,6 +76,14 @@ def generate(stack, origin, rolling, muxed, switch):
             "-t", "1.231", "-c:a", "libopus", "-cluster_time_limit", "143", "-f", "webm", "pipe:1",
         ], timeout=20)
         if origin.surround:
+            tones = "|".join(f"0.1*sin(2*PI*{hz}*t)" for hz in (440, 523, 659, 80, 784, 880))
+            for codec, encoder in [("ac-3", "ac3"), ("ec-3", "eac3")]:
+                origin.fragments[codec + ".mp4"] = subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"aevalsrc={tones}:s=48000:c=5.1",
+                    "-frames:a", "40", "-c:a", encoder, "-use_editlist", "0",
+                    "-movflags", "+delay_moov+default_base_moof+frag_keyframe+skip_trailer",
+                    "-frag_duration", "320000", "-f", "mp4", "pipe:1",
+                ], timeout=20)
             # Exercise the same 7.1 stream via a WebCodecs configuration.
             webm = origin.fragments["audio.webm"]
             start = webm.index(b"OpusHead")
@@ -233,6 +241,7 @@ def exercise(cast, origin, player, recover):
         if not player:
             request["checkCodecs"] = True
             request["extraAudio"] = origin.rate_switch
+            request["supportsAc3AndEac3"] = origin.surround
             if origin.surround:
                 request["opusHead"] = origin.opus_head
             if origin.rate_switch:
@@ -474,6 +483,8 @@ def exercise(cast, origin, player, recover):
         inspect_rate_switch(origin)
         if origin.surround:
             check_splice(cast, origin, tracks[1][2], tracks[1][0])
+            for codec in ("ac-3", "ec-3"):
+                check_surround(cast, origin, codec)
         mc.stop()
     elif origin.switch:
         inspect_switch(origin)
@@ -598,6 +609,31 @@ def check_languages(cast, origin):
             print("Decoded", adaptation.get("lang"), measured, "Hz")
         finally:
             cast.unregister_handler(channel)
+
+
+def check_surround(cast, origin, codec):
+    channel = send(cast, "urn:x-cast:test.fragments", {"surround": codec})
+    try:
+        wait_for(codec, lambda: bool(channel.received))
+        assert channel.received["surround"]["end"] == 1.28, channel.received
+    finally:
+        cast.unregister_handler(channel)
+    with urlopen(origin.mpd_url, timeout=5) as reply:
+        root = ElementTree.fromstring(reply.read())
+    rep, = root.findall(".//{*}Representation[@id='audio']")
+    assert rep.attrib["codecs"] == codec, rep.attrib
+    layout = rep.find("{*}AudioChannelConfiguration")
+    assert layout.attrib["schemeIdUri"] == "urn:mpeg:dash:23003:3:audio_channel_configuration:2011"
+    assert layout.attrib["value"] == "6"
+    data = bytearray()
+    for url in segment_urls(rep.find("{*}SegmentTemplate")):
+        with urlopen(urljoin(origin.mpd_url, url), timeout=5) as reply:
+            data.extend(reply.read())
+    decode = ["ffmpeg", "-v", "error", "-xerror", "-i", "pipe:0", "-f", "s16le", "-"]
+    pcm = subprocess.check_output(decode, input=data, timeout=10)
+    assert len(pcm) == 40 * 1536 * 6 * 2 and any(pcm), (codec, len(pcm))
+    assert pcm == subprocess.check_output(decode, input=origin.fragments[codec + ".mp4"], timeout=10)
+    print("Decoded", codec, "5.1 from generated DASH")
 
 
 def check_splice(cast, origin, chunk, init=None):

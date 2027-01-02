@@ -961,6 +961,15 @@ Additional player capabilities enable FLAC (`flac`), explicitly
 signaled HE-AAC (`heaac`) and MPEG-2 AAC-LC (`aac-mpeg2`) in MP4.
 The browser player probes these formats individually.
 
+For clear AC-3 and E-AC-3 in fragmented MP4, the browser independently
+probes `ac-3` and `ec-3` and reports `ac3` and `eac3` respectively.
+MSE also accepts the aliases `mp4a.A5` and `mp4a.A6`. The initialization
+segment must match a supported sample entry even after a codec change.
+Generated DASH uses the sample entry name and derives the MPEG speaker
+layout from the codec configuration. When no exact layout is known,
+including E-AC-3 with dependent substreams, the manifest omits that
+descriptor. The decoder still receives the original configuration.
+
 For clear IAMF audio, the player reports complete
 [IAMF codec strings](https://aomediacodec.github.io/iamf/#codecsparameter)
 in `audioCodecs`, for example `iamf.000.000.opus`. The two profile

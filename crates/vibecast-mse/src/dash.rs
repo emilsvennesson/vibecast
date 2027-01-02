@@ -120,10 +120,23 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     Some(xml.into_inner().into())
 }
 
-// DASH uses the AAC configuration index, not the sample entry's channel count.
-fn aac_layout(init: &Init) -> Option<u8> {
-    let [mp4_atom::Codec::Mp4a(audio)] = init.description.codecs.as_slice() else {
-        return None;
+// MPEG channel configuration indices describe speaker positions. The MP4
+// sample entry can report stereo even for a multichannel bitstream.
+fn channel_layout(init: &Init) -> Option<u8> {
+    use mp4_atom::Codec;
+    let audio = match init.description.codecs.as_slice() {
+        [Codec::Mp4a(audio)] => audio,
+        [Codec::Ac3(a)] => return ac3_layout(a.dac3.acmod, a.dac3.lfeon),
+        [Codec::Eac3(a)] => {
+            let [stream] = a.dec3.substreams.as_slice() else {
+                return None;
+            };
+            if stream.num_dep_sub != 0 {
+                return None;
+            }
+            return ac3_layout(stream.acmod, stream.lfeon);
+        }
+        _ => return None,
     };
     let config = &audio.esds.es_desc.dec_config;
     let asc = config.dec_specific.as_ref()?;
@@ -131,6 +144,17 @@ fn aac_layout(init: &Init) -> Option<u8> {
         && asc.profile == 2
         && (1..=7).contains(&asc.chan_conf))
     .then_some(asc.chan_conf)
+}
+
+// Only advertise layouts with an exact MPEG equivalent.
+fn ac3_layout(mode: u8, lfe: bool) -> Option<u8> {
+    match (mode, lfe) {
+        (1..=3, false) => Some(mode),
+        (5, false) => Some(4),
+        (7, false) => Some(5),
+        (7, true) => Some(6),
+        _ => None,
+    }
 }
 
 fn write_track(
@@ -233,7 +257,7 @@ fn write_track(
                     .with_attribute(("height", height.to_string().as_str()));
             }
             rep.write_inner_content(|w| {
-                if let Some(layout) = aac_layout(init) {
+                if let Some(layout) = channel_layout(init) {
                     w.create_element("AudioChannelConfiguration")
                         .with_attribute((
                             "schemeIdUri",

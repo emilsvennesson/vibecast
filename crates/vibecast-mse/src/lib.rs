@@ -231,6 +231,8 @@ impl Init {
                     _ => return None,
                 }
             }
+            ("audio", [Codec::Ac3(a)]) if a.dac3.fscod != 3 => "ac-3".into(),
+            ("audio", [Codec::Eac3(a)]) if !a.dec3.substreams.is_empty() => "ec-3".into(),
             ("audio", [Codec::Flac(a)]) => {
                 let mp4_atom::FlacMetadataBlock::StreamInfo { sample_rate, .. } =
                     a.dfla.blocks.first()?
@@ -303,7 +305,7 @@ impl Init {
             Codec::Vp09(v) => v.btrt = None,
             Codec::Opus(a) => a.btrt = None,
             Codec::Unknown(tag, _) if *tag == mp4_atom::FourCC::new(b"iamf") => (),
-            Codec::Flac(_) => (),
+            Codec::Flac(_) | Codec::Ac3(_) | Codec::Eac3(_) => (),
             Codec::Mp4a(a) => {
                 a.btrt = None;
                 let config = &mut a.esds.es_desc.dec_config;
@@ -341,6 +343,11 @@ impl Init {
         let Some(limits) = limits else {
             return Some(());
         };
+        if matches!(self.codec.as_str(), "ac-3" | "ec-3")
+            && !limits.sample_entries.contains(&self.codec)
+        {
+            return None;
+        }
         if self.codec.starts_with("iamf.")
             && !limits
                 .iamf_codecs

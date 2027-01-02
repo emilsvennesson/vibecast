@@ -348,7 +348,27 @@ fn decoded_audio_and_video_survive_reappend_with_original_timestamps() {
     }
 }
 
+fn audio_player(sample_entries: Vec<String>, iamf_codecs: Vec<String>) -> Presentation {
+    Presentation::with_mp4_limits(vibecast_mse::Mp4Limits {
+        sample_entries,
+        iamf_codecs,
+        hevc_profiles: 0,
+        max_avc_level_idc: None,
+        max_hevc_level_idc: None,
+        max_vp9_level: None,
+        max_av1_level_idx: None,
+        max_width: 0,
+        max_height: 0,
+    })
+}
+
 fn audio(encoder: &str, options: &[&str], expected: &str) {
+    // The AC-3 configuration is only known after the first packet.
+    let moov = if matches!(encoder, "ac3" | "eac3") {
+        "delay_moov"
+    } else {
+        "empty_moov"
+    };
     let output = std::process::Command::new("ffmpeg")
         .args([
             "-v",
@@ -367,7 +387,7 @@ fn audio(encoder: &str, options: &[&str], expected: &str) {
         .args(options)
         .args([
             "-movflags",
-            "+empty_moov+default_base_moof+frag_keyframe+skip_trailer",
+            &format!("+{moov}+default_base_moof+frag_keyframe+skip_trailer"),
             "-frag_duration",
             "320000",
             "-f",
@@ -401,6 +421,12 @@ fn audio(encoder: &str, options: &[&str], expected: &str) {
     } else {
         init.extend_from_slice(&output.stdout[..output.stdout.len() - input.len()]);
     }
+    if matches!(expected, "ac-3" | "ec-3") {
+        for entry in ["ac-3", "ec-3"] {
+            let player = audio_player(vec![entry.into()], vec![]);
+            assert_eq!(player.append("audio", &init).is_some(), entry == expected);
+        }
+    }
     let source = Presentation::default();
     source.append("audio", &init).unwrap();
     for chunk in input.chunks(217) {
@@ -425,6 +451,14 @@ fn audio(encoder: &str, options: &[&str], expected: &str) {
     assert!(!decoded.is_empty());
     assert_eq!(original.len(), decoded.len());
     assert!(original == decoded);
+}
+
+#[test]
+#[ignore = "requires ffmpeg"]
+fn ac3_and_eac3() {
+    for (encoder, codec) in [("ac3", "ac-3"), ("eac3", "ec-3")] {
+        audio(encoder, &["-use_editlist", "0"], codec);
+    }
 }
 
 #[test]
@@ -631,17 +665,7 @@ fn iamf_preserves_descriptors_and_decoded_samples() {
         ("iamf.001.001.opus", false),
         ("iamf.000.000.opus", true),
     ] {
-        let player = Presentation::with_mp4_limits(vibecast_mse::Mp4Limits {
-            sample_entries: vec![],
-            iamf_codecs: vec![codec.into()],
-            hevc_profiles: 0,
-            max_avc_level_idc: None,
-            max_hevc_level_idc: None,
-            max_vp9_level: None,
-            max_av1_level_idx: None,
-            max_width: 0,
-            max_height: 0,
-        });
+        let player = audio_player(vec![], vec![codec.into()]);
         assert_eq!(player.append("audio", &clip).is_some(), accepted);
     }
     let pcm = common::pcm("mov", &clip);

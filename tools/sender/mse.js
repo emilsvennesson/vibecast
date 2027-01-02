@@ -132,6 +132,16 @@ context.addCustomMessageListener(namespace,async event=>{
       reply({type:"sizes",sizes});
       return;
     }
+    if (event.data.surround) {
+      step = event.data.surround;
+      const audio = buffers[1];
+      await update(audio,()=>audio.remove(0,Infinity));
+      audio.changeType(`audio/mp4; codecs="${step}"`);
+      audio.timestampOffset = 0;
+      await append(audio,await (await fetch("/"+step+".mp4")).arrayBuffer());
+      reply({type:"surround",end:audio.buffered.end(0)});
+      return;
+    }
     if (event.data.splice) {
       step = "audio splice";
       const audio = buffers[1];
@@ -397,6 +407,10 @@ context.addCustomMessageListener(namespace,async event=>{
           replacement.buffered.end(0) !== 1.524 || replacement.timestampOffset !== 1.524)
         throw Error("ADTS clock");
       if (event.data.extraAudio !== undefined) {
+        for (const codec of ["ac-3","ec-3","mp4a.A5","mp4a.A6"]) {
+          if (MediaSource.isTypeSupported("audio/mp4; codecs="+codec) !== event.data.supportsAc3AndEac3)
+            throw Error("unexpected codec support for "+codec);
+        }
         const types = ["audio/mpeg", ...["mp4a.69","mp4a.6B","mp4a.40.5","mp4a.67","fLaC"]
           .map(c=>`audio/mp4; codecs="${c}"`)];
         for (const type of types)
