@@ -716,6 +716,14 @@ and every track covers its end. Sample timestamps are unchanged. The MSE
 duration and the final buffered intersection still use the longest track end. Apps that supply a manifest URL continue to
 use their original format, including HLS.
 
+Some decoders read large unsigned MP4 timescales as negative. For clocks
+above 2,147,483,647 Hz, the [DASH clock conversion](../crates/vibecast-mse/src/clock.rs)
+uses a common integer divisor of the clock and timing fields. This keeps
+the original MSE timeline and compressed samples intact. Each DASH URL
+identifies the clock used at publication, so a later append can require
+finer timing without invalidating earlier URLs. If no exact reduction
+exists, the original clock remains and some decoders may reject it.
+
 The [timing engine](../crates/vibecast-mse/src/timing.rs) tracks each
 SourceBuffer's `timestampOffset` and coded frame group. In `sequence` mode
 it aligns a new group at the previous group's end or an explicit start.

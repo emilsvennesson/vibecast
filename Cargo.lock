@@ -4207,6 +4207,7 @@ version = "0.2.2"
 dependencies = [
  "bytes",
  "mp4-atom",
+ "num-integer",
  "quick-xml",
  "roxmltree",
  "symphonia-bundle-mp3",

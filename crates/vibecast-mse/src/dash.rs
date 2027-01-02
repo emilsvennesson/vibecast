@@ -1,28 +1,8 @@
 //! One period per decoder configuration. Address fragments by
 //! presentation time so removing a middle segment cannot redirect old URLs.
 use super::{Bytes, Init, State, Track};
-use mp4_atom::{Decode, Encode, Ftyp, Moov};
 use quick_xml::Writer;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
-
-impl Init {
-    // When a period starts after encoder priming, an edit list can make a
-    // fresh decoder discard the first real packet again. Move the edit to
-    // DASH presentationTimeOffset and leave the coded timestamps intact.
-    pub(super) fn unedited_audio(&self) -> Option<Bytes> {
-        if self.dimensions.is_some() || self.media_time == 0 || self.delay != 0 {
-            return None;
-        }
-        let mut input = self.bytes.as_ref();
-        let ftyp = Ftyp::decode(&mut input).ok()?;
-        let mut moov = Moov::decode(&mut input).ok()?;
-        moov.trak.first_mut()?.edts = None;
-        let mut bytes = Vec::new();
-        ftyp.encode(&mut bytes).ok()?;
-        moov.encode(&mut bytes).ok()?;
-        Some(bytes.into())
-    }
-}
 
 pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     let now = OffsetDateTime::now_utc();
@@ -178,6 +158,22 @@ fn write_track(
     } else {
         format!("{key}-init{}", init.id)
     };
+    let factor = if init.divisor == 1 {
+        1
+    } else {
+        track.segments[first..last].iter().fold(
+            num_integer::gcd(init.divisor, presentation_offset),
+            |d, (fragment, _)| num_integer::gcd(d, fragment.divisor),
+        )
+    };
+    // A later append can require finer ticks. Keep previously published
+    // addresses bound to the clock used in their manifest.
+    let prefix = if factor > 1 {
+        format!("clock{factor}-{prefix}")
+    } else {
+        prefix
+    };
+    let presentation_offset = presentation_offset / factor;
     let (init_ext, media_ext, container) = if init.codec == "vorbis" {
         ("init.webm", "webm", "webm")
     } else {
@@ -189,7 +185,7 @@ fn write_track(
     } else {
         format!("{prefix}-$Time$.{media_ext}")
     };
-    let scale = scale.to_string();
+    let scale = (u64::from(scale) / factor).to_string();
     let bandwidth =
         (8.0 * data.len() as f64 * f64::from(init.scale) / (f.end - f.start) as f64).ceil() as u64;
     xml.create_element("AdaptationSet")
@@ -229,7 +225,7 @@ fn write_track(
                                     offset,
                                     limit,
                                     slice_audio,
-                                    shift,
+                                    (shift, factor),
                                 )
                             })?;
                         Ok(())
@@ -248,15 +244,15 @@ fn write_timeline(
     offset: u64,
     limit: u64,
     slice_audio: bool,
-    shift: u64,
+    (shift, factor): (u64, u64),
 ) -> std::io::Result<()> {
     let mut segment = |start: u64, end: u64| {
         let time = start
             .checked_add(shift)
             .ok_or(std::io::ErrorKind::InvalidData)?;
         w.create_element("S")
-            .with_attribute(("t", time.to_string().as_str()))
-            .with_attribute(("d", (end - start).to_string().as_str()))
+            .with_attribute(("t", (time / factor).to_string().as_str()))
+            .with_attribute(("d", ((end - start) / factor).to_string().as_str()))
             .write_empty()
             .map(|_| ())
     };

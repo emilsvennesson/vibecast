@@ -112,6 +112,7 @@ pub(super) fn init(mkv: &MkvReader<'_>, track: &MkvTrack, data: &[u8]) -> Option
         },
         description: Default::default(),
         scale,
+        divisor: 1,
         media_time: delay_ns.checked_div(1_000_000_000 / u64::from(scale))?,
         delay: 0,
         codec: "vorbis".into(),

@@ -1,6 +1,7 @@
 //! fMP4, WebM and MPEG audio SourceBuffers, exposed to players as a growing DASH presentation.
 #![forbid(unsafe_code)]
 
+mod clock;
 mod dash;
 mod mpeg_audio;
 mod mux;
@@ -84,6 +85,7 @@ struct Init {
     defaults: Trex,
     description: Stsd,
     scale: u32,
+    divisor: u64,
     media_time: u64,
     delay: u64,
     codec: String,
@@ -94,6 +96,7 @@ struct Init {
 struct Fragment {
     init_id: u64,
     scale: u32,
+    divisor: u64,
     decode: u64,
     first_pts: u64,
     last_decode: (u64, u32),
@@ -250,6 +253,15 @@ impl Init {
             delay,
             duration,
             bytes: Bytes::new(),
+            divisor: clock::divisor(
+                scale,
+                &[
+                    track.mdia.mdhd.duration.unwrap_or_default(),
+                    media_time,
+                    delay,
+                    defaults.default_sample_duration.into(),
+                ],
+            ),
             defaults,
             scale,
             codec,
@@ -302,6 +314,12 @@ impl Init {
         }
         let mut dts = traf.tfdt.as_ref()?.base_media_decode_time;
         let decode = dts;
+        let mut divisor = self.divisor;
+        if divisor > 1 {
+            divisor = num_integer::gcd(divisor, dts);
+            divisor = num_integer::gcd(divisor, u64::from(h.default_sample_duration.unwrap_or(0)));
+            divisor = num_integer::gcd(divisor, origin);
+        }
         let mut first_pts = 0;
         let mut last_decode = (0, 0);
         let mut start = u64::MAX;
@@ -325,6 +343,10 @@ impl Init {
                     .unwrap_or(self.defaults.default_sample_size);
                 if duration == 0 || len == 0 {
                     return None;
+                }
+                if divisor > 1 {
+                    divisor = num_integer::gcd(divisor, u64::from(duration));
+                    divisor = num_integer::gcd(divisor, sample.cts.unwrap_or(0).unsigned_abs());
                 }
                 let pts = dts
                     .checked_add(self.delay)?
@@ -365,6 +387,7 @@ impl Init {
         (end > start).then_some(Fragment {
             init_id: self.id,
             scale: self.scale,
+            divisor,
             first_pts,
             decode,
             last_decode,
@@ -1027,6 +1050,16 @@ impl Presentation {
         if name == self.entry() {
             return Some((dash::manifest(&mut state)?, "application/dash+xml"));
         }
+        let (factor, name) = if let Some(rest) = name.strip_prefix("clock") {
+            let (factor, name) = rest.split_once('-')?;
+            let factor = factor.parse::<u32>().ok()?;
+            if factor < 2 {
+                return None;
+            }
+            (u64::from(factor), name)
+        } else {
+            (1, name)
+        };
         let (stem, ext) = name.split_once('.')?;
         let (kind, idx) = stem.split_once('-').unwrap_or((stem, ""));
         let track = state.tracks.get(kind)?;
@@ -1041,17 +1074,19 @@ impl Presentation {
         };
         match ext {
             "mp4" | "init.webm" => {
-                if let Some(raw) = idx.strip_suffix("-raw") {
-                    let id = raw.strip_prefix("init")?.parse().ok()?;
-                    return Some((track.config(id)?.unedited_audio()?, mime));
-                }
+                let (idx, raw) = idx
+                    .strip_suffix("-raw")
+                    .map_or((idx, false), |id| (id, true));
                 let id = if stem == kind {
                     0
                 } else {
                     idx.strip_prefix("init")?.parse().ok()?
                 };
                 let init = track.config(id)?;
-                (webm == (init.codec == "vorbis")).then(|| (init.bytes.clone(), mime))
+                if webm != (init.codec == "vorbis") || init.divisor % factor != 0 {
+                    return None;
+                }
+                Some((clock::init(init, raw, factor)?, mime))
             }
             "m4s" | "webm" => {
                 // Resolve the clock before looking up a tick. The same tick may
@@ -1071,6 +1106,8 @@ impl Presentation {
                     Some((
                         if webm {
                             webm::vorbis::cluster(init, &bytes)?
+                        } else if factor > 1 {
+                            clock::fragment(&bytes, factor)?
                         } else {
                             bytes
                         },
@@ -1084,12 +1121,17 @@ impl Presentation {
                     None => (address, 0),
                 };
                 let mut fields = address.split('-');
-                let time = fields.next()?.parse::<u64>().ok()?.checked_sub(shift)?;
+                let time = fields
+                    .next()?
+                    .parse::<u64>()
+                    .ok()?
+                    .checked_mul(factor)?
+                    .checked_sub(shift)?;
                 let index = track.segments.partition_point(|(f, _)| {
                     u128::from(f.end) * scale <= u128::from(time) * u128::from(f.scale)
                 });
                 let (f, bytes) = track.segments.get(index)?;
-                if f.init_id != id {
+                if f.init_id != id || f.divisor % factor != 0 {
                     return None;
                 }
                 let Some(lower) = fields.next() else {
@@ -1133,6 +1175,7 @@ mod tests {
                     ..Default::default()
                 },
                 scale: 48000,
+                divisor: 1,
                 media_time: 1024,
                 delay: 0,
                 bytes: Bytes::from_static(b"init"),

@@ -30,12 +30,13 @@ The MP4 tests use FFmpeg to compare decoded samples before and after DASH
 packaging for FLAC and MPEG-2 AAC-LC. They also switch between two AAC
 tracks and decode the segments referenced by each DASH manifest. On macOS they also require the
 AudioToolbox encoder for HE-AAC with explicit SBR signaling. A separate
-test checks the short-frame WPT timeline and DASH addressing
-directly. FFprobe can interpret its unsigned 4,096,000,000 Hz timescale
-as negative. The test does not substitute for the WPT playback result.
+test checks the short-frame WPT timeline, unchanged media payload, exact
+clock reduction and stable addresses across manifest refreshes. The upstream
+`SourceBuffer-short-frame-endOfStream.html` test also runs through FFprobe.
+It decodes eight frames and verifies the final playback position.
 
 ```sh
-WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
+WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
 ```
 
 Run the elementary audio tests with FFmpeg and libmp3lame. They check
@@ -43,7 +44,7 @@ decoded samples across packet boundaries, variable bitrates, metadata
 and overlapping appends.
 
 ```sh
-WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test adts --test mp3 -- --include-ignored
+WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test adts --test mp3 -- --include-ignored
 ```
 
 To compare the original WebM samples with the receiver's DASH segments,
@@ -60,7 +61,7 @@ clips and FFmpeg's native encoder. A resize test checks period boundaries
 when audio leads video by three milliseconds.
 
 ```sh
-WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test webm -- --ignored
+WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test webm -- --ignored
 ```
 
 The default run discovers HTML testharness pages recursively and generates

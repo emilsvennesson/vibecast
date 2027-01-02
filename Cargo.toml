@@ -57,6 +57,7 @@ symphonia-codec-vorbis = "0.6.1"
 symphonia-core = "0.6.1"
 symphonia-format-mkv = "0.6.1"
 mp4-atom = { version = "0.18", features = ["bytes"] }
+num-integer = "0.1"
 
 # Protobuf (CastV2 wire) — protox is a pure-Rust compiler so no `protoc` binary is needed.
 prost = "0.14"

@@ -5,8 +5,8 @@ use vibecast_mse::Presentation;
 #[test]
 #[ignore = "requires WPT_ROOT"]
 fn end_of_stream_with_sub_microsecond_frames() {
-    // Match SourceBuffer-short-frame-endOfStream.html. Check the timeline
-    // directly because FFprobe treats the 32-bit timescale as signed.
+    // Match SourceBuffer-short-frame-endOfStream.html. The presentation
+    // retains the original timestamps even when the DASH clock is reduced.
     let path = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap())
         .join("media-source/mp4/test-v-128k-320x240-24fps-8kfr.mp4");
     let mut clip = std::fs::read(path).unwrap();
@@ -26,13 +26,78 @@ fn end_of_stream_with_sub_microsecond_frames() {
         .descendants()
         .find(|n| n.has_tag_name("SegmentTemplate"))
         .unwrap();
-    assert_eq!(template.attribute("timescale"), Some("4096000000"));
+    let hz = template
+        .attribute("timescale")
+        .unwrap()
+        .parse::<u32>()
+        .unwrap();
+    assert!(i32::try_from(hz).is_ok());
     let segment = template
         .descendants()
         .find(|n| n.has_tag_name("S"))
         .unwrap();
-    assert_eq!(segment.attribute("t"), Some("1024"));
-    assert_eq!(segment.attribute("d"), Some("4096"));
+    let t = segment.attribute("t").unwrap();
+    let d = segment.attribute("d").unwrap();
+    assert_eq!(t.parse::<f64>().unwrap() / f64::from(hz), 0.00000025);
+    assert_eq!(d.parse::<f64>().unwrap() / f64::from(hz), 0.000001);
+    let init = source
+        .read(template.attribute("initialization").unwrap())
+        .unwrap()
+        .0;
+    let mut input = init.as_ref();
+    Ftyp::decode(&mut input).unwrap();
+    let moov = Moov::decode(&mut input).unwrap();
+    assert_eq!(moov.trak[0].mdia.mdhd.timescale, hz);
+    let name = template.attribute("media").unwrap().replace("$Time$", t);
+    let bytes = source.read(&name).unwrap().0;
+    let mut input = bytes.as_ref();
+    let moof = mp4_atom::Moof::decode(&mut input).unwrap();
+    assert_eq!(moof.traf[0].trun[0].samples.len(), 8);
+    assert!(input.len() > 8 && clip.ends_with(input));
+
+    // A second group starts half a frame later than the previous end.
+    // The finer clock must not reinterpret a URL from the first manifest.
+    let live = Presentation::default();
+    live.append("video", &clip).unwrap();
+    assert_eq!(live.read(&name).unwrap().0, bytes);
+    assert!(live.set_timestamp_offset("video", 4352.0 / f64::from(scale)));
+    live.append("video", &clip).unwrap();
+    let refresh = live.read(live.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&refresh).unwrap()).unwrap();
+    let updated = doc
+        .descendants()
+        .find(|n| n.has_tag_name("SegmentTemplate"))
+        .unwrap();
+    assert_ne!(updated.attribute("media"), template.attribute("media"));
+    assert_eq!(live.read(&name).unwrap().0, bytes);
+    let next_hz = updated
+        .attribute("timescale")
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    let mut starts = Vec::new();
+    for segment in updated.descendants().filter(|n| n.has_tag_name("S")) {
+        let t = segment.attribute("t").unwrap();
+        starts.push(t.parse::<f64>().unwrap() / next_hz);
+        let path = updated.attribute("media").unwrap().replace("$Time$", t);
+        assert!(live.read(&path).is_some());
+    }
+    assert_eq!(starts, [0.00000025, 5376.0 / f64::from(scale)]);
+
+    // When no exact reduction is possible, preserve the original ticks.
+    let odd = scale + 1;
+    for offset in [0x182, 0x353] {
+        clip[offset..offset + 4].copy_from_slice(&odd.to_be_bytes());
+    }
+    let source = Presentation::default();
+    source.append("video", &clip).unwrap();
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let template = doc
+        .descendants()
+        .find(|n| n.has_tag_name("SegmentTemplate"))
+        .unwrap();
+    assert_eq!(template.attribute("timescale"), Some("4096000001"));
     assert!(source.read("video-1024.m4s").is_some());
 }
 

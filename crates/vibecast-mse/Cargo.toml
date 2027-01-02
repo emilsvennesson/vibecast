@@ -13,6 +13,7 @@ bytes.workspace = true
 quick-xml.workspace = true
 time.workspace = true
 mp4-atom.workspace = true
+num-integer.workspace = true
 symphonia-bundle-mp3.workspace = true
 symphonia-common.workspace = true
 symphonia-codec-vorbis.workspace = true
