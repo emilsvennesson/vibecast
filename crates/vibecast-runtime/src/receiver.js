@@ -256,7 +256,7 @@
     if (bytes == null) return null;
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > 16*1024*1024)
       throw TypeError("invalid binary response");
-    return bytes.toBase64();
+    return bytes;
   };
   async function network(event, bytes) {
     const options = networks.get(event.id);

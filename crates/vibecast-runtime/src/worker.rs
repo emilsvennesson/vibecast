@@ -7,6 +7,7 @@ mod eme;
 mod frame;
 mod mse;
 mod policy;
+mod snapshot;
 #[cfg(test)]
 mod wpt;
 mod xhr;
@@ -514,8 +515,6 @@ async fn prepare(
                 let mut loads = std::collections::HashMap::new();
                 let result = page.dispatch(input, body).and_then(|()| {
                     context.with(|ctx| -> Result<Value> {
-                        // rquickjs 0.15 only exposes borrowed byte slices via unsafe APIs.
-                        // QuickJS encodes the exact view natively, outside the JSON budget.
                         let text: String = ctx.eval("__take()")?;
                         if text.len() > MAX {
                             return Err(Error::Limit);
@@ -524,14 +523,14 @@ async fn prepare(
                             serde_json::from_str(&text).map_err(|_| Error::Invalid)?;
                         let take: Function = ctx.globals().get("__takeBinary")?;
                         let mut remaining = 16 * 1024 * 1024usize;
-                        let mut decode = |encoded: String| {
-                            let data = STANDARD.decode(encoded).map_err(|_| Error::Invalid)?;
-                            remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
+                        let mut copy = |view: rquickjs::TypedArray<u8>| {
+                            let data = snapshot::bounded(&view, remaining)?;
+                            remaining -= data.len();
                             Ok::<_, Error>(data)
                         };
                         binary = take
-                            .call::<_, Option<String>>(())?
-                            .map(&mut decode)
+                            .call::<_, Option<rquickjs::TypedArray<u8>>>(())?
+                            .map(&mut copy)
                             .transpose()?;
                         for (i, action) in response["actions"]
                             .as_array()
@@ -557,10 +556,10 @@ async fn prepare(
                                             })),
                                         ),
                                     );
-                                } else if let Some(encoded) =
-                                    take.call::<_, Option<String>>((i,))?
+                                } else if let Some(view) =
+                                    take.call::<_, Option<rquickjs::TypedArray<u8>>>((i,))?
                                 {
-                                    loads.insert(i, super::inline_source(decode(encoded)?));
+                                    loads.insert(i, super::inline_source(copy(view)?));
                                 }
                             }
                         }

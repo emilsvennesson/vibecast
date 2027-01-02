@@ -1,6 +1,5 @@
 //! QuickJS bindings and player resource adapter for the independent MSE engine.
-mod snapshot;
-use super::Host;
+use super::{snapshot, Host};
 
 use rquickjs::{convert::List, function::OnceFn, Ctx, Function, TypedArray};
 use std::{rc::Rc, sync::Arc};

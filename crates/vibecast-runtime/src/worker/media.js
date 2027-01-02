@@ -70,7 +70,7 @@ globalThis.__installWorkerMedia = (host,messages,invoke) => {
     }
     appendBuffer(data) {
       const bytes = mediaBytes(data);
-      call(()=>links.get(this).appendBuffer(new host.destination.Uint8Array(bytes)));
+      call(()=>links.get(this).appendBuffer(bytes));
     }
   }
   for (const key of ["mode","timestampOffset","appendWindowStart","appendWindowEnd"]) {
