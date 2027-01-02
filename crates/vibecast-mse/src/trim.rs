@@ -173,6 +173,9 @@ impl Track {
             return None;
         }
         let init = self.config(f.init_id)?;
+        if init.protection.is_some() {
+            return None;
+        }
         let (moof, payload) = parse(bytes)?;
         let mut first = None;
         let mut stop = None;

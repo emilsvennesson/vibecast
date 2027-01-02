@@ -1,7 +1,22 @@
 # Encrypted Media Extensions in Vibecast
 
-**Status** — Proposed architecture. Full EME and end-to-end Widevine playback
-through generated DASH remain unverified.
+**Status** — Step 1 is in progress. The [CENC tests](crates/vibecast-mse/tests/cenc.rs)
+verify separate protected AAC and AVC tracks from WPT through generated
+DASH. JavaScript EME sessions and licensed playback remain unverified.
+
+## Current MP4 coverage
+
+The [MSE engine](crates/vibecast-mse/src/cenc.rs) retains original `enca`
+and `encv` initialization bytes and intact fragments for the `cenc` scheme.
+DASH identifies each track's default KID and includes the original movie
+PSSH boxes under their system UUIDs. The parser checks inline version 0
+`senc` records with 8- or 16-byte IVs against `saiz`, `saio` and sample
+sizes. The tests verify 8-byte IVs, subsample mappings, distinct audio
+and video KIDs and rejection of corrupt metadata. See the [test command](tools/wpt/README.md).
+
+Protected mux splitting, partial edits, retiming, other encryption schemes,
+key rotation and CDM playback still need work. Unsupported rewrites fail
+without publishing a fragment with stale auxiliary offsets.
 
 ## Decision
 

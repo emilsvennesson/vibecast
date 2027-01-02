@@ -4215,6 +4215,7 @@ dependencies = [
 name = "vibecast-mse"
 version = "0.2.2"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "mp4-atom",
  "num-integer",
@@ -4226,6 +4227,7 @@ dependencies = [
  "symphonia-core",
  "symphonia-format-mkv",
  "time",
+ "uuid",
 ]
 
 [[package]]

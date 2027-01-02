@@ -1,6 +1,7 @@
 //! fMP4, WebM and MPEG audio SourceBuffers, exposed to players as a growing DASH presentation.
 #![forbid(unsafe_code)]
 
+mod cenc;
 mod clock;
 mod dash;
 mod mpeg_audio;
@@ -105,6 +106,7 @@ struct Track {
 
 #[derive(Clone)]
 struct Init {
+    protection: Option<cenc::Protection>,
     language: String,
     id: u64,
     duration: f64,
@@ -268,6 +270,7 @@ impl Init {
             _ => return None,
         }
         Some(Self {
+            protection: None,
             language: track.mdia.mdhd.language.clone(),
             id: 0,
             description,
@@ -324,7 +327,8 @@ impl Init {
             && self.media_time == next.media_time
             && self.delay == next.delay
             && self.description == next.description
-            && (self.codec != "vorbis" || self.bytes == next.bytes)
+            && self.protection.is_some() == next.protection.is_some()
+            && ((self.codec != "vorbis" && self.protection.is_none()) || self.bytes == next.bytes)
     }
 
     fn decoder_pre_skip(&self) -> bool {
@@ -382,7 +386,7 @@ impl Init {
         let h = &traf.tfhd;
         if h.track_id != self.defaults.track_id
             || h.base_data_offset.is_some()
-            || traf.senc.is_some()
+            || traf.senc.is_some() != self.protection.is_some()
         {
             return None;
         }
@@ -548,8 +552,30 @@ impl Track {
             match &<[u8; 4]>::from(header.kind) {
                 b"ftyp" if self.scanned == len => (),
                 b"moov" if self.pending.get(4..8) == Some(b"ftyp") => {
-                    let moov = Moov::decode(&mut atom).ok()?;
+                    let mut moov = Moov::decode(&mut atom).ok()?;
+                    let entry = moov
+                        .trak
+                        .first_mut()?
+                        .mdia
+                        .minf
+                        .stbl
+                        .stsd
+                        .codecs
+                        .first_mut()?;
+                    let protection = if let Codec::Unknown(tag, data) = entry {
+                        let (protection, codec) = cenc::Protection::parse(
+                            kind,
+                            *tag,
+                            data,
+                            &self.pending[..self.scanned],
+                        )?;
+                        *entry = codec;
+                        Some(protection)
+                    } else {
+                        None
+                    };
                     let mut init = Init::parse(kind, moov)?;
+                    init.protection = protection;
                     init.check_video(limits)?;
                     if self.init.as_ref().is_some_and(|old| !old.accepts(&init)) {
                         return None;
@@ -573,7 +599,15 @@ impl Track {
                         && self.pending.get(4..8) != Some(b"ftyp") =>
                 {
                     let init = self.init.as_ref()?;
+                    let raw = atom;
                     let mut moof = Moof::decode(&mut atom).ok()?;
+                    if let Some(protection) = &init.protection {
+                        protection.validate(
+                            moof.traf.first()?,
+                            raw,
+                            init.defaults.default_sample_size,
+                        )?;
+                    }
                     let repaired = init.repair_tail(&mut moof);
                     let payload = payload::Payload::new(self.scanned - len, &moof, |_| {
                         Some(init.defaults.default_sample_size)
@@ -1283,6 +1317,7 @@ mod tests {
     fn track() -> Track {
         Track {
             init: Some(Init {
+                protection: None,
                 language: "eng".into(),
                 id: 0,
                 duration: f64::INFINITY,

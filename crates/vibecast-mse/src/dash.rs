@@ -29,6 +29,13 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
         ("profiles", "urn:mpeg:dash:profile:isoff-live:2011"),
         ("minBufferTime", "PT1S"),
     ]);
+    if state.tracks.values().any(|t| {
+        t.segments
+            .iter()
+            .any(|(f, _)| t.config(f.init_id).is_some_and(|i| i.protection.is_some()))
+    }) {
+        mpd = mpd.with_attribute(("xmlns:cenc", "urn:mpeg:cenc:2013"));
+    }
     // Keep the period's wall-clock origin stable through the final refresh.
     if !state.ended && state.availability_start.is_none() {
         state.availability_start = Some(
@@ -166,6 +173,10 @@ fn write_track(
             |d, (fragment, _)| num_integer::gcd(d, fragment.divisor),
         )
     };
+    // A protected track must keep the original initialization and offsets.
+    if init.protection.is_some() && (shift != 0 || factor != 1) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     // A later append can require finer ticks. Keep previously published
     // addresses bound to the clock used in their manifest.
     let prefix = if factor > 1 {
@@ -195,6 +206,9 @@ fn write_track(
         .with_attribute(("mimeType", format!("{kind}/{container}").as_str()))
         .with_attributes(language)
         .write_inner_content(|w| {
+            if let Some(protection) = &init.protection {
+                protection.write(w, &init.bytes)?;
+            }
             let mut rep = w
                 .create_element("Representation")
                 .with_attribute(("id", key))

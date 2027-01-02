@@ -15,7 +15,8 @@ The first invocation fetches a pinned sparse checkout of the upstream
 into `target/wpt/`. The checkout includes upstream licenses and fixtures.
 Use `--checkout PATH` for a dedicated sparse checkout at the same revision.
 The runner adds missing fixture directories and checks out three shared
-clips from `media/` without downloading the full WPT media collection.
+clips from `media/` and two protected MP4 fixtures from `encrypted-media/content/`
+without downloading the full WPT media collection.
 
 A loopback server supplies upstream scripts and media. Each document runs
 in a fresh QuickJS receiver using the production document loader with
@@ -57,6 +58,16 @@ canvas and Web Audio and are scored separately.
 
 ```sh
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
+```
+
+The CENC integration tests use the pinned encrypted AAC and AVC clips.
+They compare each emitted initialization and all media fragments byte for
+byte with the input, verify DASH key IDs and PSSH boxes and reject invalid
+sample metadata. These tests require no license or content keys and do
+not exercise a CDM.
+
+```sh
+WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test cenc -- --ignored
 ```
 
 Run the elementary audio tests with FFmpeg and libmp3lame. They check

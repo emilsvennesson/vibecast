@@ -9,6 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
+uuid.workspace = true
 bytes.workspace = true
 quick-xml.workspace = true
 time.workspace = true

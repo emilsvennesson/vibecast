@@ -99,6 +99,7 @@ pub(super) fn init(mkv: &MkvReader<'_>, track: &MkvTrack, data: &[u8]) -> Option
     let params = track.codec_params.as_ref()?.audio()?;
     VorbisDecoder::try_new(params, &Default::default()).ok()?;
     Some(Init {
+        protection: None,
         language: track.language.as_deref().unwrap_or("und").into(),
         id: 0,
         duration: mkv

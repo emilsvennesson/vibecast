@@ -33,8 +33,10 @@ def checkout(path):
     if any(not (path / dep).exists() for dep in dependencies):
         subprocess.run(["git", "sparse-checkout", "add", *dependencies], cwd=path, check=True)
     # A few tests use shared clips outside media-source. Avoid downloading
-    # the entire WPT media collection for those three resources.
+    # the entire WPT media collection.
     clips = ["media/white.mp4", "media/white.webm", "media/iamf_alternating_sine_waves_stereo.mp4"]
+    clips += ["encrypted-media/content/audio_aac-lc_128k_enc_dashinit.mp4",
+              "encrypted-media/content/video_512x288_h264-360k_enc_dashinit.mp4"]
     missing = [clip for clip in clips if not (path / clip).exists()]
     if missing:
         subprocess.run(["git", "checkout-index", "--ignore-skip-worktree-bits", "--", *missing],
