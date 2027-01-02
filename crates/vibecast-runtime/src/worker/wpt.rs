@@ -64,6 +64,7 @@ fn media_source() {
             eme_profiles: profiles,
             cookies: Default::default(),
             xhr: Default::default(),
+            sockets: Default::default(),
             scripts: Default::default(),
             presentations: Default::default(),
             client: Client::builder()

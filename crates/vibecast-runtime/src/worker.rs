@@ -8,6 +8,7 @@ mod frame;
 mod mse;
 mod policy;
 mod snapshot;
+mod socket;
 #[cfg(test)]
 mod wpt;
 mod xhr;
@@ -437,6 +438,7 @@ async fn prepare(
                 eme: Default::default(),
                 cookies,
                 xhr: Default::default(),
+                sockets: Default::default(),
                 scripts: Default::default(),
                 presentations: Default::default(),
                 client,
@@ -622,6 +624,7 @@ struct Host {
     eme: eme::Documents,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
+    sockets: socket::Sockets,
     scripts: RefCell<cache::Cache<String>>,
     presentations:
         std::cell::RefCell<std::collections::HashMap<String, Arc<vibecast_mse::Presentation>>>,
@@ -766,6 +769,7 @@ fn navigate(
             eme: Default::default(),
             cookies: host.cookies.clone(),
             xhr: Default::default(),
+            sockets: Default::default(),
             scripts: Default::default(),
             presentations: Default::default(),
             client: host.client.clone(),
@@ -834,6 +838,7 @@ fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
     let wait = ctx.eval::<Option<u64>, _>("__delay()")?;
     if wait.is_none()
         && !host.xhr.active()
+        && !host.sockets.active()
         && !ctx.eval::<bool, _>(
             "globalThis.__emeActive?.() || globalThis.__frameActive?.() || false",
         )?
@@ -1157,6 +1162,7 @@ fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
         ctx.globals().set("__elements", elements)?;
         data.media_policy.clone().install(&ctx)?;
         ctx.eval::<(), _>(include_str!("browser.js"))?;
+        socket::install(&ctx, &host)?;
         ctx.eval::<(), _>(include_str!("timers.js"))?;
         ctx.eval::<(), _>(include_str!("fetch.js"))?;
         ctx.eval::<(), _>(include_str!("messaging.js"))?;
@@ -1273,6 +1279,7 @@ fn initialize(host: Rc<Host>, document: ResourceData) -> Result<Page> {
             Ok(
                 ctx.eval::<bool, _>("__started() || location.href!==document.URL")?
                     || (!host.xhr.active()
+                        && !host.sockets.active()
                         && !ctx.eval::<bool, _>(
                             "globalThis.__emePending?.() || globalThis.__framePending?.() || false",
                         )?

@@ -88,11 +88,10 @@ impl Host {
                 Some(async move { (frame, port, connection.next().await) })
             })
             .collect::<FuturesUnordered<_>>();
-        if replies.is_empty() {
-            return self.xhr.next().await;
-        }
+
         tokio::select! {
             event = self.xhr.next() => event,
+            event = self.sockets.next() => event,
             Some((frame,port,reply)) = replies.next() => {
                 if reply.is_none() {
                     port.disconnected.set(true);

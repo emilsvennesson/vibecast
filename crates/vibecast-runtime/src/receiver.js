@@ -1133,6 +1133,7 @@
       if (event.frame) frames.eme(event.frame);
       else __emeEvent(activeElement);
     }
+    else if (event.type === "socket") __socketEvent(event,bytes);
     else __xhrEvent(input,bytes);
   };
   globalThis.__dispatch = async (input, bytes) => {
@@ -1151,7 +1152,7 @@
       return;
     } else if (event.type === "timer") {
       await __tick();
-    } else if (event.type === "xhr" || event.type === "eme") {
+    } else if (event.type === "xhr" || event.type === "eme" || event.type === "socket") {
       __asyncEvent(input,bytes,event);
     } else if (event.type === "PRELOAD") {
       const current = config;

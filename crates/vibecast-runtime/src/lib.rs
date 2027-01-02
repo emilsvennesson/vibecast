@@ -5007,6 +5007,126 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejected_websocket_emits_error_before_abnormal_close() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c = cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD", r=>new Promise((resolve,reject)=>{
+            const ws = new WebSocket("/no-upgrade");
+            let failed = false;
+            ws.onerror = () => { failed = ws.readyState === WebSocket.CLOSED; };
+            ws.onclose = e => {
+              if (!failed || e.wasClean || e.code !== 1006 || e.reason !== "") return reject();
+              r.media.contentUrl="https://media.example/ok";
+              resolve(r);
+            };
+          }));
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        app.session
+            .resolve_media(&context(), &load("id"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn receiver_websocket_exchanges_text_binary_and_close_during_load() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{
+            handshake::server::{Request, Response},
+            Message,
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (server,resolver) = fixture(&r#"
+          const c = cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD", r=>new Promise((resolve,reject)=>{
+            for (const [url, protocols] of [["ftp://example.org"],["ws://example.org/#x"],
+                ["ws://example.org",["one","one"]]]) {
+              try { new WebSocket(url,protocols); return reject(); }
+              catch (e) { if(e.name !== "SyntaxError") return reject(); }
+            }
+            const socket = new WebSocket("ws://ADDR/echo",["echo","other"]);
+            if (socket.readyState !== WebSocket.CONNECTING) return reject();
+            try { socket.send("early"); return reject(); }
+            catch(e) { if (e.name !== "InvalidStateError") return reject(); }
+            const received = [];
+            socket.onopen = () => {
+              if (socket.protocol !== "echo" || socket.readyState !== socket.OPEN) return reject();
+              socket.send("Å");
+              const data = Uint8Array.of(7,0,255,1);
+              socket.send(data.subarray(1,3));
+              data.fill(0);
+              if (socket.bufferedAmount !== 4) reject();
+            };
+            socket.addEventListener("message", e=>{
+              if (!e.isTrusted || e.origin !== "ws://ADDR" || !(e instanceof MessageEvent)) return reject();
+              if (!received.length) {
+                received.push(e.data);
+                socket.binaryType = "arraybuffer";
+              } else {
+                received.push(...new Uint8Array(e.data));
+                socket.close(4001,"done");
+              }
+            });
+            socket.onerror = reject;
+            socket.onclose = e=>{
+              if (!e.wasClean || e.code !== 4001 || e.reason !== "done" || socket.bufferedAmount ||
+                  socket.readyState !== WebSocket.CLOSED || received.join() !== "Å,0,255") return reject();
+              r.media.contentUrl = "https://media.example/ok";
+              resolve(r);
+            };
+          }));
+          c.start();
+        "#.replace("ADDR",&addr.to_string())).await;
+        let origin = server.uri();
+        let echo = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_hdr_async(
+                stream,
+                move |request: &Request, mut response: Response| {
+                    assert_eq!(request.headers()["origin"], origin);
+                    assert_eq!(request.headers()["sec-websocket-protocol"], "echo, other");
+                    response
+                        .headers_mut()
+                        .insert("sec-websocket-protocol", "echo".parse().unwrap());
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            for expected in [Message::text("Å"), Message::binary(vec![0, 255])] {
+                let message = socket.next().await.unwrap().unwrap();
+                assert_eq!(message, expected);
+                socket.send(message).await.unwrap();
+            }
+            assert!(socket.next().await.unwrap().unwrap().is_close());
+            socket.flush().await.unwrap();
+        });
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let media = app
+            .session
+            .resolve_media(&context(), &load("id"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some("https://media.example/ok")
+        );
+        echo.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn catalog_expands_friendly_name_without_rewriting_other_query_parameters() {
         let server = MockServer::start().await;
         let url = server.uri() + "/app?x=a%2Bb&name=${URL_ENCODED_FRIENDLY_NAME}&x=c+d";

@@ -589,6 +589,7 @@
     if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
     return __encodeUtf8(String(value));
   }
+  globalThis.__socketBytes = bytesOf;
   function join(parts) {
     const data = new Uint8Array(parts.reduce((size,part) => size + part.byteLength,0));
     let offset = 0;
