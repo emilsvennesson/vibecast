@@ -255,3 +255,15 @@ msgstr ""
 msgctxt "#30090"
 msgid "MP3"
 msgstr ""
+
+msgctxt "#30091"
+msgid "FLAC"
+msgstr ""
+
+msgctxt "#30092"
+msgid "HE-AAC"
+msgstr ""
+
+msgctxt "#30093"
+msgid "MPEG-2 AAC-LC"
+msgstr ""

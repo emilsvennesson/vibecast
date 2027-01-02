@@ -144,6 +144,9 @@ AUDIO_CODEC_SETTINGS: tuple[tuple[str, str, bool], ...] = (
     ("opus", "audio_opus", False),
     ("vorbis", "audio_vorbis", False),
     ("mp3", "audio_mp3", False),
+    ("flac", "audio_flac", False),
+    ("heaac", "audio_heaac", False),
+    ("aac-mpeg2", "audio_aac_mpeg2", False),
 )
 
 

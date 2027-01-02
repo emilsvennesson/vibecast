@@ -137,6 +137,21 @@
           <default>false</default>
           <control type="toggle"/>
         </setting>
+        <setting id="audio_flac" type="boolean" label="30091">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="audio_heaac" type="boolean" label="30092">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="audio_aac_mpeg2" type="boolean" label="30093">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
       </group>
       <group id="4">
         <setting id="hdr" type="boolean" label="30026">
