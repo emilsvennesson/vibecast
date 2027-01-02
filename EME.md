@@ -82,7 +82,10 @@ its current MediaKeys attachment and the DASH key ID. If the key is missing
 it reports `waitingforkey` and gives the page a chance to supply it.
 Only decoded frame timestamps advance playback. The [headless tests](tools/wpt/README.md)
 cover initial key acquisition, source replacement, distinct audio and video
-keys and sequential key changes across DASH periods. During a key stall
+keys and sequential key changes across DASH periods. The two-video WPT
+opens two independent MediaKeys sessions in one document. FFprobe decodes
+the two presentations in turn. The test verifies that each video advances
+on its own timeline with its own attachment. During a key stall
 the receiver signals the drop in readiness and holds the last decoded
 position. The browser adapter sends the current key status map before
 acknowledging a successful update, even if the native change event is delayed.

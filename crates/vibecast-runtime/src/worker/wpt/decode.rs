@@ -1,6 +1,7 @@
 //! Test-only player for DASH snapshots. Feed decoded timestamps
 //! through the same player-state events as a connected player.
 use super::*;
+use std::collections::VecDeque;
 use std::io::{Seek, Write};
 use std::process::Command;
 use vibecast_mse::Presentation;
@@ -9,57 +10,57 @@ pub(super) fn play(page: &Page, player: Option<&eme::Player>) -> Result<Option<u
     page.context
         .with(|ctx| ctx.drain_jobs().map_err(|_| Error::Script))?;
     let mut total = 0;
+    let mut pending = VecDeque::new();
     // Allow replay and subsequent loads, bounding work for looping pages.
-    for _ in 0..32 {
+    let mut loads = 0;
+    while loads < 32 && !page.host.expired() {
         if !page
             .context
             .with(|ctx| ctx.eval::<bool, _>("!!globalThis.wptReport && !wptReport.complete"))?
         {
             break;
         }
-        let Some(count) = play_load(page, player)? else {
+        playback_actions(page, &mut pending)?;
+        let Some(load) = pending.pop_front() else {
             break;
         };
-        total += count;
+        if load["type"] == "stop" {
+            page.dispatch(
+                r#"{"type":"state","data":{"playerState":"IDLE","idleReason":"INTERRUPTED"}}"#
+                    .into(),
+                None,
+            )?;
+            settle(page, player)?;
+            continue;
+        }
+        loads += 1;
+        if let Some(count) = play_load(page, player, &load, &mut pending)? {
+            total += count;
+        }
     }
     Ok((total > 0).then_some(total))
 }
 
-fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>> {
+fn play_load(
+    page: &Page,
+    player: Option<&eme::Player>,
+    load: &Value,
+    pending: &mut VecDeque<Value>,
+) -> Result<Option<usize>> {
     let host = &page.host;
-    let mut actions = playback_actions(page)?;
-    // A worker can terminate between loading and the first decoded
-    // frame. Acknowledge the stop and wait for subsequent playback.
-    while actions.last().is_some_and(|a| a["type"] == "stop") && !host.expired() {
-        page.dispatch(
-            r#"{"type":"state","data":{"playerState":"IDLE","idleReason":"INTERRUPTED"}}"#.into(),
-            None,
-        )?;
-        settle(page, player)?;
-        actions = playback_actions(page)?;
-    }
-    let load = match actions.as_slice() {
-        [load] => load,
-        [resume, load] if resume["type"] == "play" && load["refill"].is_number() => load,
-        _ => return Ok(None),
-    };
-    if load["type"] != "load" || load["data"]["data"]["autoplay"] != true {
-        return Ok(None);
-    }
-    let Some(id) = load["presentation"].as_str() else {
+    let Some(presentation) = load["presentation"].as_str() else {
         return Ok(None);
     };
-    let source = host
-        .presentations
-        .borrow()
-        .get(id)
-        .cloned()
-        .ok_or(Error::Invalid)?;
+    // Detach can release a queued presentation before a decoder is available.
+    let Some(source) = host.presentations.borrow().get(presentation).cloned() else {
+        return Ok(None);
+    };
     let start = load["data"]["data"]["currentTime"]
         .as_f64()
         .unwrap_or_default();
     if player.is_some() {
         settle(page, player)?;
+        playback_actions(page, pending)?;
     }
     let resolve = |id, current: Option<f64>| {
         let player = player?;
@@ -69,7 +70,7 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
         }
         // Hold the playhead at the last decoded frame during key acquisition.
         if let Some(time) = current {
-            let input = serde_json::json!({"type":"state","data":{
+            let input = serde_json::json!({"type":"state","presentation":presentation,"data":{
                 "playerState":"BUFFERING","currentTime":time
             }});
             page.dispatch(input.to_string(), None).ok()?;
@@ -107,7 +108,7 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
     let mut next_update = start + 1.;
     // A replacement load transitions through BUFFERING, even when
     // the previous presentation was already playing.
-    let loading = serde_json::json!({"type":"state","data":{
+    let loading = serde_json::json!({"type":"state","presentation":presentation,"data":{
         "playerState":"BUFFERING","currentTime":start
     }})
     .to_string();
@@ -132,7 +133,8 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
             // A dynamic MPD can publish more segments later.
             break;
         };
-        let input = serde_json::json!({"type":"state","data":data}).to_string();
+        let input =
+            serde_json::json!({"type":"state","presentation":presentation,"data":data}).to_string();
         page.dispatch(input, None)?;
         settle(page, player)?;
         if page
@@ -170,15 +172,15 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
             times.sort_by(f64::total_cmp);
             index = times.partition_point(|&t| t <= position);
         }
-        let mut actions = playback_actions(page)?;
+        let mut actions = playback_actions(page, pending)?;
         let paused = matches!(actions.as_slice(), [a] if a["type"] == "pause");
         if paused {
-            let input = serde_json::json!({"type":"state","data":{
+            let input = serde_json::json!({"type":"state","presentation":presentation,"data":{
                 "playerState":"PAUSED","currentTime":data["currentTime"],"duration":sealed.then_some(duration)
             }}).to_string();
             page.dispatch(input, None)?;
             settle(page, player)?;
-            actions = playback_actions(page)?;
+            actions = playback_actions(page, pending)?;
         }
         match actions.as_slice() {
             [] if !paused => continue,
@@ -217,15 +219,15 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
                 seeks += 1;
                 // The hub announces a refill before buffering. An ordinary
                 // seek sends the position first and waits for a player report.
-                let state = serde_json::json!({"type":"state","data":{
+                let state = serde_json::json!({"type":"state","presentation":presentation,"data":{
                     "playerState":if refill {"BUFFERING"} else {"PLAYING"},"currentTime":position,"duration":sealed.then_some(duration)
                 }}).to_string();
-                let seek = serde_json::json!({"type":"seek","position":position,"refill":refill.then_some(seeks)}).to_string();
+                let seek = serde_json::json!({"type":"seek","presentation":presentation,"position":position,"refill":refill.then_some(seeks)}).to_string();
                 let (first, second) = if refill { (seek, state) } else { (state, seek) };
                 page.dispatch(first, None)?;
                 // play() from the seeking handler sets the refill's autoplay
                 // flag. There is no decoder to resume until the next load.
-                match playback_actions(page)?.as_slice() {
+                match playback_actions(page, pending)?.as_slice() {
                     [] => {}
                     [action] if refill && action["type"] == "play" => {}
                     _ => break,
@@ -436,20 +438,26 @@ fn settle(page: &Page, player: Option<&eme::Player>) -> Result<()> {
 }
 
 // Metadata notifications can accompany the next load or seek.
-fn playback_actions(page: &Page) -> Result<Vec<Value>> {
+fn playback_actions(page: &Page, pending: &mut VecDeque<Value>) -> Result<Vec<Value>> {
     let actions: String = page.context.with(|ctx| {
         ctx.eval(
-            "JSON.stringify(JSON.parse(__take()).actions.filter(a => a.type !== 'information'))",
+            "JSON.stringify(JSON.parse(__take(true)).actions.filter(a => a.type !== 'information'))",
         )
     })?;
     let mut actions: Vec<Value> = serde_json::from_str(&actions).map_err(|_| Error::Invalid)?;
-    if let Some(i) = actions.iter().rposition(|a| a["type"] == "stop") {
-        // A stop cancels preceding loads. Keep it until acknowledged
-        // unless a replacement load already superseded it.
-        actions.drain(..i);
-        if actions.get(1).is_some_and(|a| a["type"] == "load") {
-            actions.remove(0);
+    // Keep loads issued by other elements during callbacks and timer ticks.
+    // The WPT document continues running while a decoder services each load.
+    actions.retain_mut(|a| {
+        if a["type"] == "stop" {
+            pending.push_back(a.clone());
         }
-    }
+        if a["type"] != "load" {
+            return true;
+        }
+        if a["data"]["data"]["autoplay"] == true {
+            pending.push_back(a.take());
+        }
+        false
+    });
     Ok(actions)
 }

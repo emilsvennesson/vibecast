@@ -4,7 +4,7 @@ Run from the repository root with Python 3.9+, FFprobe and the workspace Rust to
 
 ```sh
 python3 tools/wpt/mse.py
-python3 tools/wpt/mse.py --serial mediasource-seek-during-pending-seek.html
+python3 tools/wpt/mse.py mediasource-seek-during-pending-seek.html mediasource-seek-unbuffered-readystate.html
 python3 tools/wpt/mse.py --no-decode URL-createObjectURL.html
 python3 tools/wpt/mse.py --decode mediasource-play.html mediasource-config-change-mp4-av-framesize.html
 python3 tools/wpt/mse.py mediasource-closed.html mediasource-remove.html
@@ -107,6 +107,7 @@ with 8.1.2).
 python3 tools/wpt/mse.py --suite encrypted-media --decode \
   clearkey-mp4-setmediakeys-again-after-resetting-src.https.html \
   clearkey-mp4-playback-temporary.https.html \
+  clearkey-mp4-playback-temporary-two-videos.https.html \
   clearkey-mp4-setmediakeys-again-after-playback.https.html \
   clearkey-events-session-closed-event.https.html \
   clearkey-keystatuses.https.html \
@@ -148,9 +149,13 @@ that playback resumes and the readyState case also checks the stall.
 Protected tracks use FFprobe's seekable `fd:` input. The MOV demuxer can
 then follow auxiliary offsets when a track has no inline `senc` box.
 
-Three other Clear Key pages remain incomplete. The runner lacks sandboxed
-iframe origins (`unique-origin`) and concurrent video outputs (`two-videos`).
-To reproduce the remaining key rotation case, run
+The two-video case starts both temporary sessions in the same document.
+Each video reaches its timeupdate threshold using its own decoded frames
+and key attachment. The runner services queued presentations one at a time.
+This does not measure simultaneous hardware decoding or rendering.
+
+Two Clear Key pages remain incomplete. The runner lacks sandboxed iframe
+origins (`unique-origin`). To reproduce the remaining key rotation case, run
 
 ```sh
 python3 tools/wpt/mse.py --suite encrypted-media --decode clearkey-mp4-playback-temporary-multisession.https.html
@@ -223,16 +228,18 @@ HTTPS WPT server are outside this compatibility probe.
 ```sh
 python3 tools/wpt/mse.py idlharness.any.worker.html dedicated-worker/mediasource-worker-play.html
 python3 tools/wpt/mse.py dedicated-worker/mediasource-worker-detach-element.html
-python3 tools/wpt/mse.py --serial dedicated-worker/mediasource-worker-play-terminate-worker.html
+python3 tools/wpt/mse.py dedicated-worker/mediasource-worker-play-terminate-worker.html
 ```
 
-The 15 detachment cases can run concurrently in one document. Use
-`--serial` for all 30 termination cases in one document. The last ten
-wait for a playback end event on each independent media element.
+The default run allows overlapping tests in one document. The decoder
+queues loads issued during callbacks, timer ticks and key acquisition.
+Each state update and seek carries the original presentation ID so a later
+load cannot take over an earlier element's timeline. Detached sources
+release their queued work. The worker termination page exercises 30 cases,
+including ten that wait for an independent playback end event.
 
-Some pages start several independent playback tests concurrently. A Cast
-player has a single playback target. Use `--serial` for a separate diagnostic
-run that queues callback-style async tests until the preceding test finishes.
+Use `--serial` for a separate diagnostic run that queues callback-style
+async tests until the preceding test finishes.
 WPT still registers and scores each test. A stalled test holds up the queue.
 Keep these results separate from the default concurrent run.
 
