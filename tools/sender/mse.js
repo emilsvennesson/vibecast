@@ -64,6 +64,14 @@ context.addCustomMessageListener(namespace,async event=>{
       reply({type:"sizes",sizes});
       return;
     }
+    if (event.data.splice) {
+      step = "audio splice";
+      const audio = buffers[1];
+      audio.timestampOffset = -1.5;
+      await append(audio,await (await fetch("/"+event.data.splice)).arrayBuffer());
+      reply({type:"spliced"});
+      return;
+    }
     if (event.data.clip) {
       step = "append window";
       for (const [i,buffer] of buffers.entries()) {

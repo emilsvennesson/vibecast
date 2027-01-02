@@ -368,6 +368,8 @@ def exercise(cast, origin, player, recover):
             assert after == {"video": before["video"] - 36, "audio": before["audio"] - 23}, after
         finally:
             cast.unregister_handler(channel)
+        if not origin.muxed:
+            check_splice(cast, origin, tracks[1][2])
         window = send(cast, "urn:x-cast:test.fragments", {"clip": [t[2:6] for t in tracks]})
         try:
             wait_for("clipped frames", lambda: bool(window.received))
@@ -390,6 +392,34 @@ def exercise(cast, origin, player, recover):
         mc.stop()
     print("PASS", "multiplexed" if origin.muxed else "separate",
           "fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
+
+
+def check_splice(cast, origin, chunk):
+    channel = send(cast, "urn:x-cast:test.fragments", {"splice": chunk})
+    try:
+        wait_for("audio splice", lambda: bool(channel.received))
+        assert "spliced" in channel.received, channel.received
+    finally:
+        cast.unregister_handler(channel)
+    with urlopen(origin.mpd_url, timeout=5) as response:
+        root = ElementTree.fromstring(response.read())
+    template = root.find(".//{*}Representation[@id='audio']/{*}SegmentTemplate")
+    prefix, silence, replacement = template.findall("{*}SegmentTimeline/{*}S")[:3]
+    start = int(silence.attrib["t"])
+    duration = int(silence.attrib["d"])
+    assert start == int(prefix.attrib["d"]) and start % 1024 == 0
+    assert duration == 1024 - (72000 % 1024)
+    assert start + duration == int(replacement.attrib["t"])
+    # Decode only the filler with the original config. Skip the edit list
+    # because the encoder priming packet is absent from this isolated input.
+    data = bytearray()
+    for name in [template.attrib["initialization"], template.attrib["media"].replace("$Time$", str(start))]:
+        with urlopen(urljoin(origin.mpd_url, name), timeout=5) as reply:
+            data.extend(reply.read())
+    pcm = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-xerror", "-ignore_editlist", "1", "-i", "pipe:0", "-f", "s16le", "-",
+    ], input=data, timeout=10)
+    assert len(pcm) == 2048 and not any(pcm), (len(pcm), sum(pcm))
 
 
 def inspect_switch(origin):

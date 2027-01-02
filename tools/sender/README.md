@@ -61,7 +61,9 @@ done
 The simulated `mse` and `mse-mux` scenarios also exercise track selection.
 The receiver app disables audio, switches to audio only and restores both
 tracks. The sender checks the track lists, active buffers and the DASH
-adaptation sets served over HTTP after each change.
+adaptation sets served over HTTP after each change. The separate-buffer
+test also shifts an AAC fragment back by 1.5 seconds and checks the MPD
+timestamps and decoded silence at the resulting splice.
 
 With `test queue --chrome "$CHROME" --cors`, the origin serves separate
 manifest and segment paths for a DASH to DASH to HLS queue. For each

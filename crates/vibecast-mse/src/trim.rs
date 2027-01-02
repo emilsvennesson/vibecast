@@ -1,7 +1,7 @@
 //! Append windows and coded frame removal for clear fragmented MP4. Only re-encode the boxes at
 //! the cut boundaries. Compressed samples remain byte-for-byte unchanged.
 use super::{Bytes, Fragment, Init, TimeRange, Track, LIMIT, MAX_SEGMENTS};
-use mp4_atom::{Decode, Encode, Header, Mdat, Moof, TrunSamples};
+use mp4_atom::{Codec, Decode, Encode, Header, Mdat, Moof, Tfdt, Tfhd, Traf, Trun, TrunSamples};
 
 #[derive(Clone, Copy)]
 pub(super) struct Sample {
@@ -231,9 +231,19 @@ impl Track {
             let init = self.config(f.init_id)?;
             let (moof, payload) = parse(bytes)?;
             let mut cut = None;
+            let mut splice = None;
             let mut resume = None;
+            let boundary = (start * scale).round() as u64;
             let original = init.fragment(&moof, |sample| {
                 let t = sample.timestamp as f64 / scale;
+                if replacing
+                    && init.dimensions.is_none()
+                    && sample.timestamp < boundary
+                    && sample.timestamp.saturating_add(u64::from(sample.duration)) > boundary
+                {
+                    splice = Some(sample);
+                    cut = Some(sample);
+                }
                 // MSE allows a video frame starting less than a microsecond
                 // after the old timestamp to replace that frame.
                 let same_frame = replacing && init.dimensions.is_some() && start < t + 1e-6;
@@ -254,6 +264,9 @@ impl Track {
             if let Some(cut) = cut {
                 if cut.index != 0 {
                     kept.push(piece(init, &moof, &payload[..cut.offset], None, cut.index)?);
+                }
+                if let Some(sample) = splice {
+                    kept.push(silence(init, &moof, sample, boundary)?);
                 }
             } else {
                 // start falls inside the final sample. Its timestamp precedes start.
@@ -276,6 +289,49 @@ impl Track {
             kept,
         })
     }
+}
+
+// MSE audio splice without crossfading: replace the old overlapping frame
+// with silence up to the new sample. The access units are FFmpeg's second
+// raw AAC-LC packet for anullsrc (mono and stereo, without ADTS headers).
+fn silence(init: &Init, original: &Moof, sample: Sample, end: u64) -> Option<(Fragment, Bytes)> {
+    let [Codec::Mp4a(audio)] = init.description.codecs.as_slice() else {
+        return None;
+    };
+    let config = audio.esds.es_desc.dec_config.dec_specific.as_ref()?;
+    let data: &[u8] = match config.chan_conf {
+        1 => &[0x01, 0x18, 0x20, 0x07],
+        2 => &[0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c],
+        _ => return None,
+    };
+    let moof = Moof {
+        mfhd: original.mfhd.clone(),
+        traf: vec![Traf {
+            tfhd: Tfhd {
+                track_id: init.defaults.track_id,
+                default_base_is_moof: true,
+                default_sample_duration: Some(u32::try_from(end - sample.timestamp).ok()?),
+                default_sample_size: Some(data.len() as u32),
+                ..Default::default()
+            },
+            tfdt: Some(Tfdt {
+                base_media_decode_time: sample.dts,
+            }),
+            trun: vec![Trun {
+                data_offset: None,
+                samples: TrunSamples::Inherited {
+                    count: 1,
+                    first_flags: Some(0x02000000),
+                },
+            }],
+            ..Default::default()
+        }],
+    };
+    let fragment = init.fragment(&moof, |_| {})?;
+    if fragment.start != sample.timestamp || fragment.end != end {
+        return None;
+    }
+    Some((fragment, encode_fragment(moof, data)?))
 }
 
 pub(super) struct AudioSlice<'a> {

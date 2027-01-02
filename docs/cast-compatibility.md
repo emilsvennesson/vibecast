@@ -600,8 +600,13 @@ composition offsets. Output is rounded to each track's timescale. Reported
 ranges coalesce gaps shorter than the previous frame. Overlapping appends
 replace complete samples and drop dependent frames until the next sync
 sample. A multiplexed replacement validates both tracks before publishing
-either edit. Splices inside a sample and arbitrary cuts through reordered
-frames remain unsupported.
+either edit. When a replacement starts inside an existing mono or stereo
+AAC-LC frame, the [non-crossfading splice algorithm](https://www.w3.org/TR/media-source-2/#sourcebuffer-audio-splice-frame-algorithm)
+replaces the overlapping frame with silence up to the new timestamp.
+The MP4 sample duration sets this boundary. The encoded AAC access unit
+still decodes to a full frame, so the exact rendered length depends on
+player handling of timestamps. Other channel layouts and arbitrary cuts
+through reordered video remain unsupported.
 
 [Append windows](https://www.w3.org/TR/media-source-2/#sourcebuffer-coded-frame-processing)
 filter incoming frames on both buffer types. The receiver drops frames
@@ -730,7 +735,7 @@ Android TV.
 - Add streaming response readers and redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on reordered frames, sub-frame audio splices,
+  work on reordered frames, rendered audio splice timing,
   playing through unfilled gaps, track clock and audio configuration changes, WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.
