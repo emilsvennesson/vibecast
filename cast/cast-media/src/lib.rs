@@ -464,8 +464,24 @@ impl MediaSession {
         self.transfer_owner = Some((sender, self.media_session_id));
     }
 
+    /// Request IDs can overlap across connections. Zero is unsolicited.
+    pub fn has_pending_request(&self, sender: &Sender, id: i64) -> bool {
+        id != 0
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|(owner, request)| owner == sender && *request == id)
+    }
+
     /// A reconnect with the same sender ID must not inherit ownership.
     pub fn forget_sender(&mut self, sender: &Sender) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == sender)
+        {
+            self.pending = None;
+        }
         if self
             .transfer_owner
             .as_ref()
@@ -793,6 +809,12 @@ impl MediaSession {
     ) -> Option<Command> {
         let id = extract_request_id(&data);
         let invalid = |reason| MediaInvalidRequestResponse::new(id, reason);
+        if self.has_pending_request(sender, id) {
+            let _ = channel
+                .reply(sender, MEDIA, &invalid("DUPLICATE_REQUESTID"))
+                .await;
+            return None;
+        }
         if data["type"] == "LOAD" && data["queueData"]["items"].is_array() {
             let mut queue = data["queueData"].take();
             queue["type"] = json!("QUEUE_LOAD");

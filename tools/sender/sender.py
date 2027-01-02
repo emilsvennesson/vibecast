@@ -79,12 +79,12 @@ def launch(cast, app):
     wait_for("receiver launch", lambda: cast.app_id == app)
 
 
-def send(cast, namespace, payload):
+def send(cast, namespace, payload, *, preserve_id=False):
     if namespace not in cast.status.namespaces:
         raise ValueError("namespace not advertised")
     channel = Messages(namespace, cast.status.transport_id, payload)
     cast.register_handler(channel)
-    channel.send_message(payload, inc_session_id=True)
+    channel.send_message(payload, inc_session_id=True, no_add_request_id=preserve_id)
     return channel
 
 

@@ -12,7 +12,7 @@ use cast_receiver::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -187,6 +187,16 @@ struct QueueBoundary {
     clipped: bool,
 }
 
+enum Interception {
+    Forward {
+        data: Value,
+        breaks: Option<Vec<String>>,
+        live_offset: Option<f64>,
+    },
+    Reply(Value),
+    Handled,
+}
+
 enum HubEvent {
     Display(DisplayState),
     RefillExpired(String, i64),
@@ -197,12 +207,11 @@ enum HubEvent {
         Result<Vec<cast_messages::QueueItem>, MediaResolveError>,
     ),
     Intercepted {
-        live_offset: Option<f64>,
-        breaks: Option<Vec<String>>,
+        request_id: i64,
+        outcome: Interception,
         queue_epoch: Option<u64>,
         session_id: String,
         sender: Sender,
-        data: Value,
     },
     /// A player report from the player bridge.
     Report(PlayerReport),
@@ -331,7 +340,7 @@ async fn run_app_session(
             AppJob::Display(display) => app.on_display_state(&ctx, display).await,
             AppJob::SystemVolume(level, muted) => app.on_system_volume(&ctx, level, muted).await,
             AppJob::MediaRequest(sender, sender_id, data, queue_epoch) => {
-                let id = data["requestId"].as_i64().unwrap_or_default();
+                let id = cast_messages::extract_request_id(&data);
                 let resume = data["type"] == "RESUME_SESSION";
                 let store = data["type"] == "STORE_SESSION";
                 // LOAD must wait for sender registration too. Its interceptor
@@ -342,10 +351,9 @@ async fn run_app_session(
                     app.intercept_media_with_breaks(&ctx, Some(&sender_id), data)
                         .await
                 };
-                match result {
+                let outcome = match result {
                     Ok(Some((data, _))) if store && data["type"] == "SESSION_STATE" => {
-                        // This response is private even if several senders use the same request ID.
-                        let _ = channel.reply(&sender, ns::MEDIA, &data).await;
+                        Interception::Reply(data)
                     }
                     Ok(Some((mut data, breaks))) => {
                         let live_offset = if resume {
@@ -353,28 +361,31 @@ async fn run_app_session(
                         } else {
                             None
                         };
-                        let _ = hub
-                            .send(HubEvent::Intercepted {
-                                live_offset,
-                                breaks,
-                                queue_epoch,
-                                session_id: channel.id.clone(),
-                                sender,
-                                data,
-                            })
-                            .await;
+                        Interception::Forward {
+                            data,
+                            breaks,
+                            live_offset,
+                        }
                     }
-                    Ok(None) => {}
+                    Ok(None) => Interception::Handled,
                     Err(failure) => {
-                        let error = receiver_error(&failure, id).unwrap_or_else(|| {
+                        Interception::Reply(receiver_error(&failure, id).unwrap_or_else(|| {
                             serde_json::json!(cast_messages::MediaInvalidRequestResponse::new(
                                 id,
                                 "INVALID_PARAMS"
                             ))
-                        });
-                        let _ = channel.reply(&sender, ns::MEDIA, &error).await;
+                        }))
                     }
-                }
+                };
+                let _ = hub
+                    .send(HubEvent::Intercepted {
+                        request_id: id,
+                        outcome,
+                        queue_epoch,
+                        session_id: channel.id.clone(),
+                        sender,
+                    })
+                    .await;
             }
             AppJob::Creatives(data) => app.vast_creatives(&ctx, data).await,
             AppJob::Tracking(urls) => {
@@ -507,9 +518,12 @@ struct Refill {
 /// A running app session registered as a Cast transport (id == transport id).
 struct Session {
     channel: Channel,
+    // Private protocol replies must not wait behind a blocked app interceptor.
+    direct: Channel,
     system_volume: Volume,
     playing: bool,
     sender_ids: HashMap<Sender, String>,
+    intercepting: HashSet<(Sender, i64)>,
     queue_epoch: u64,
     resolving: Option<tokio::task::JoinHandle<()>>,
     preload_id: u64,
@@ -731,18 +745,29 @@ impl Handler for DeviceHub {
                 }
             }
             HubEvent::Intercepted {
-                live_offset,
-                breaks,
+                request_id,
+                outcome,
                 session_id,
                 sender,
-                data,
                 queue_epoch,
             } => {
-                let Some(session) = self.sessions.get(&session_id) else {
+                let Some(session) = self.sessions.get_mut(&session_id) else {
                     return;
                 };
+                session.intercepting.remove(&(sender.clone(), request_id));
+                let (data, breaks, live_offset) = match outcome {
+                    Interception::Handled => return,
+                    Interception::Reply(reply) => {
+                        let _ = session.direct.reply(&sender, ns::MEDIA, &reply).await;
+                        return;
+                    }
+                    Interception::Forward {
+                        data,
+                        breaks,
+                        live_offset,
+                    } => (data, breaks, live_offset),
+                };
                 if queue_epoch.is_some_and(|epoch| epoch != session.queue_epoch) {
-                    let request_id = cast_messages::extract_request_id(&data);
                     let response = if matches!(data["type"].as_str(), Some("LOAD" | "QUEUE_LOAD")) {
                         serde_json::json!({"type":"LOAD_CANCELLED","requestId":request_id})
                     } else {
@@ -914,6 +939,7 @@ impl Handler for DeviceHub {
             callback,
             self.self_tx.clone(),
         ));
+        let direct = channel.clone();
         let channel = if app.intercepts_media() {
             let jobs = jobs_tx.downgrade();
             channel.with_outbox(ns::MEDIA, move |target, data| {
@@ -947,9 +973,11 @@ impl Handler for DeviceHub {
         coordinator.track_control = self.capabilities.track_control;
         let session = Session {
             channel,
+            direct,
             system_volume: volume,
             playing: false,
             sender_ids: HashMap::new(),
+            intercepting: HashSet::new(),
             queue_epoch: 0,
             resolving: None,
             preload_id: 0,
@@ -1042,6 +1070,19 @@ impl Handler for DeviceHub {
                     let Some(sender_id) = session.sender_ids.get(&sender).cloned() else {
                         return;
                     };
+                    // Reject retries before callbacks or queue invalidation can affect the original.
+                    let request_id = cast_messages::extract_request_id(&data);
+                    let key = (sender.clone(), request_id);
+                    if session.coordinator.has_pending_request(&sender, request_id)
+                        || session.intercepting.contains(&key)
+                    {
+                        let error = cast_messages::MediaInvalidRequestResponse::new(
+                            request_id,
+                            "DUPLICATE_REQUESTID",
+                        );
+                        let _ = session.direct.reply(&sender, ns::MEDIA, &error).await;
+                        return;
+                    }
                     let mut data = data;
                     let current = session.coordinator.media_session_id;
                     let scoped =
@@ -1079,10 +1120,15 @@ impl Handler for DeviceHub {
                         && (matches!(kind, "LOAD" | "RESUME_SESSION")
                             || kind.starts_with("QUEUE_")))
                     .then_some(session.queue_epoch);
-                    let _ = session
+                    if session
                         .jobs
                         .send(AppJob::MediaRequest(sender, sender_id, data, queue_epoch))
-                        .await;
+                        .await
+                        .is_ok()
+                        && request_id != 0
+                    {
+                        session.intercepting.insert(key);
+                    }
                 } else {
                     self.handle_media(id, sender, data, None, None).await;
                 }

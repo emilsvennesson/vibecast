@@ -377,9 +377,13 @@ playback without a sender LOAD remain outside this coverage.
   player state, unsupported commands and cancellation. LOAD_FAILED and
   INVALID_REQUEST already exist outside the 39 types. Check structured
   ErrorData, severity and [error codes](https://developers.google.com/cast/docs/web_receiver/error_codes).
-  The public message guide and CAF enums use different spellings for some
-  reasons, including DUPLICATE_REQUESTID and DUPLICATE_REQUEST_ID. Check
-  the actual wire response separately from the JS value.
+  Pending loads and asynchronous media interceptors reserve each nonzero
+  request ID per connection and sender. The cloud fixture blocks a page fetch
+  while testing retries, a second sender with the same ID and reuse after
+  cancellation. Vibecast replies privately with `DUPLICATE_REQUESTID` per the
+  [media message guide](https://developers.google.com/cast/docs/media/messages).
+  CAF uses `DUPLICATE_REQUEST_ID` in JavaScript. The spelling on a physical
+  receiver remains unverified.
 - **State and size.** Complete media status custom data, video information,
   active/loading/preloaded item IDs, extended status and break status.
   Budget for serialized bytes including the envelope. Dropping items above

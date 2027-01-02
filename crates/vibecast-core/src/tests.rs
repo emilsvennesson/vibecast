@@ -1072,6 +1072,16 @@ async fn superseding_unresolved_load_cancels_the_original_request() {
         next_json(client).await["status"][0]["extendedStatus"]["playerState"],
         "LOADING"
     );
+    for duplicate in [
+        r#"{"type":"GET_STATUS","requestId":41}"#,
+        r#"{"type":"LOAD","requestId":41,"media":{"contentId":"duplicate"}}"#,
+    ] {
+        send(client, ns::MEDIA, &transport, duplicate).await;
+        let reply = next_json(client).await;
+        assert_eq!(reply["type"], "INVALID_REQUEST");
+        assert_eq!(reply["reason"], "DUPLICATE_REQUESTID");
+        assert_eq!(reply["requestId"], 41);
+    }
     send(
         client,
         ns::MEDIA,

@@ -79,7 +79,7 @@ class Origin(BaseHTTPRequestHandler):
             ).encode()
         elif self.path == "/page":
             self.server.waiting_page.set()
-            time.sleep(0.5)
+            self.server.release_page.wait(8)
             body = b"[110,130]"
         elif self.path.startswith("/track/"):
             self.server.beacons.append(self.path)
@@ -2040,10 +2040,28 @@ def exercise_cloud(cast, cast_port, origin, player):
             "type":"QUEUE_NEXT", "mediaSessionId":peer.media_controller.status.media_session_id,
         })
         wait_for("receiver waiting for a page", origin.waiting_page.is_set)
-        media_request(cast, "LOAD", queueData={"id": "collection"})
+        request_id = pending.request["requestId"]
+        replacement = {"type":"LOAD", "queueData":{"id":"collection"}, "requestId":request_id}
+        pending.send_message(dict(replacement), inc_session_id=True, no_add_request_id=True)
+        wait_for("duplicate rejection", lambda: "INVALID_REQUEST" in pending.replies)
+        assert pending.replies.pop("INVALID_REQUEST")["reason"] == "DUPLICATE_REQUESTID"
+        # Another sender can replace the queue with the same numeric ID.
+        other = send(cast, MEDIA, replacement, preserve_id=True)
+        # A second rejection proves that the replacement reached the receiver
+        # while the original page was still outstanding.
+        other.send_message(dict(replacement), inc_session_id=True, no_add_request_id=True)
+        wait_for("other sender duplicate", lambda: "INVALID_REQUEST" in other.replies)
+        assert other.replies.pop("INVALID_REQUEST")["reason"] == "DUPLICATE_REQUESTID"
+        origin.release_page.set()
+        wait_for("replacement accepted", lambda: "MEDIA_STATUS" in other.replies)
+        cast.unregister_handler(other)
         check(cast, [30,50], 50, 6)
         check(peer, [30,50], 50, 6)
         assert pending.replies["INVALID_REQUEST"]["reason"] == "INVALID_MEDIA_SESSION_ID"
+        pending.replies.clear()
+        pending.send_message({"type":"GET_STATUS", "requestId":request_id},
+                             inc_session_id=True, no_add_request_id=True)
+        wait_for("ID reuse after cancellation", lambda: "MEDIA_STATUS" in pending.replies)
         peer.unregister_handler(pending)
 
         def edit(action):
@@ -2511,6 +2529,7 @@ def run(
         origin.failed_ad = threading.Event()
         origin.short_ad = threading.Event()
         origin.waiting_page = threading.Event()
+        origin.release_page = threading.Event()
         origin.manifest_hook = threading.Event()
         origin.segment_hook = threading.Event()
         origin.captions = threading.Event()
