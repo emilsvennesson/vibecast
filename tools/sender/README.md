@@ -126,11 +126,29 @@ playing app with a broken script, then verify the original transport survives.
 A second sender joins, reads status and leaves. The first pauses, seeks, resumes
 and stops. A timeout or failed check gives a nonzero exit status.
 
-Use `--live-receiver` with `default`, `queue` or `controls` and a desktop
-player to download and execute Google's Default Media Receiver page. These
-tests use the local test media and an empty provider registry. They require
-internet access and allow the remote receiver script to reach the LAN.
-The regular `--all` runs do not download that page.
+### Google's Default Media Receiver
+
+Use `--live-receiver` to download Google's Default Media Receiver page into
+vibecast's JavaScript runtime. These tests use local media and an empty
+provider registry. They require internet access and allow the remote receiver
+script to reach the LAN. Regular `--all` runs skip this download.
+
+From `tools/sender`, after building the fixture, run the headless checks with
+FFmpeg on PATH.
+
+```sh
+uv run --locked sender.py test default --live-receiver
+uv run --locked sender.py test queue --live-receiver
+uv run --locked sender.py test controls --live-receiver
+```
+
+The simulated player passes the received WAV bytes to FFmpeg and checks the
+entire decoded PCM against the 60-second silent fixture before reporting a
+load. No output device or microphone is used. The playback clock and seeks
+are simulated. The default scenario also asks the downloaded receiver to
+resolve a second item by entity and checks that status hides the stream URL.
+The queue scenario exercises replay and the controls scenario checks captions,
+rate changes and ad skip eligibility. Desktop player options are shown below.
 
 ### Real browser player
 

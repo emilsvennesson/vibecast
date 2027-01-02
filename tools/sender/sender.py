@@ -211,12 +211,10 @@ def main():
         if args.scenario == "reference" and not args.reference:
             parser.error("reference needs --reference CHECKOUT")
         if args.live_receiver and (
-            args.scenario not in ("default", "queue", "controls")
-            or not (args.chrome or args.kodi)
-            or args.android
+            args.scenario not in ("default", "queue", "controls") or args.android
         ):
             parser.error(
-                "--live-receiver requires default, queue or controls with --chrome or --kodi on desktop"
+                "--live-receiver requires default, queue or controls on desktop"
             )
         scenarios = [*IDS, "queue", "controls", "vast", "live", "stitched"]
         if args.dynamic:

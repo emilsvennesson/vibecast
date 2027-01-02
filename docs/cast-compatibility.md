@@ -482,6 +482,13 @@ cover only the virtual sink.
 
 ### Ad breaks
 
+The runtime combines the receiver's static command mask with the active
+break's skip eligibility. This matters when an app starts with basic media
+commands and a clip becomes skippable later. The headless
+`test controls --live-receiver` scenario exercises Google's downloaded
+Default Media Receiver page. It checks rejection before the threshold,
+availability during the clip and removal of the flag after the skip.
+
 The shared media protocol now carries breaks, clips and VMAP descriptors.
 For **expanded embedded** breaks, the decoder clock includes the ad time.
 The host locates the active clip from the break position and clip durations,

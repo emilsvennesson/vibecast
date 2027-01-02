@@ -489,8 +489,18 @@ def respond(ws, origin):
             elif url not in (root + "/audio.wav", root + "/second.wav", root + "/short-ad.wav"):
                 raise ValueError("unexpected audio route")
             with urlopen(url, timeout=5) as response:
-                if origin.page != "/mse" and response.read()[:4] != b"RIFF":
-                    raise ValueError("not audio")
+                if origin.page != "/mse":
+                    audio = response.read()
+                    if audio[:4] != b"RIFF":
+                        raise ValueError("not audio")
+                    if origin.live_receiver:
+                        pcm = subprocess.run(
+                            ["ffmpeg", "-v", "error", "-xerror", "-f", "wav", "-i", "pipe:0",
+                             "-f", "s16le", "pipe:1"],
+                            input=audio, capture_output=True, timeout=10, check=True,
+                        ).stdout
+                        if pcm != bytes(60 * 8000 * 2):
+                            raise ValueError("unexpected decoded fixture audio")
             media = cmd["media"]
             if url == root + "/short-ad.wav":
                 report = {"type": "state", "sessionId": cmd["sessionId"],
@@ -691,6 +701,19 @@ def controls(cast, app, cast_port, player, dynamic):
     wait_for("resume", lambda: mc.status.player_state == "PLAYING")
     if player:
         wait_for("clock after seek", lambda: mc.status.current_time > 15.5)
+
+
+def command(client, kind, error=None, **fields):
+    payload = {"type": kind, **fields}
+    channel = send(client, "urn:x-cast:com.google.cast.cac", payload)
+    try:
+        wait_for(kind, lambda: channel.replies)
+    finally:
+        client.unregister_handler(channel)
+    expected = {"type": "SUCCESS", "requestId": payload["requestId"]}
+    if error:
+        expected.update(type="ERROR", code=error)
+    assert channel.replies == {expected["type"]: expected}
 
 
 def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
@@ -1322,6 +1345,7 @@ def exercise_controls(cast, origin, player, cast_port):
         time.sleep(1)
     skipped = media_request(cast, "SKIP_AD")["status"][0]
     assert skipped["currentTime"] == 48 and "breakStatus" not in skipped
+    assert not skipped["supportedMediaCommands"] & 512
     if player:
         time.sleep(1)
         settled = status()
@@ -2030,18 +2054,6 @@ def exercise_cloud(cast, cast_port, origin, player):
             mc.stop()
             wait_for("stop", lambda: mc.status.player_state == "IDLE")
 
-        def command(client, kind, error=None, **fields):
-            payload = {"type": kind, **fields}
-            channel = send(client, "urn:x-cast:com.google.cast.cac", payload)
-            try:
-                wait_for(kind, lambda: channel.replies)
-            finally:
-                client.unregister_handler(channel)
-            expected = {"type": "SUCCESS", "requestId": payload["requestId"]}
-            if error:
-                expected.update(type="ERROR", code=error)
-            assert channel.replies == {expected["type"]: expected}
-
         command(cast, "LOAD_BY_ENTITY", "INVALID_REQUEST", entity="")
         command(cast, "LOAD_BY_ENTITY", "NOT_AUTHORIZED", entity="blocked")
         command(cast, "SET_CREDENTIALS", credentials="fixture-only")
@@ -2175,6 +2187,14 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
     if player:
         wait_for("player clock", lambda: mc.status.current_time > 1)
     controls(cast, app, cast_port, player, dynamic and not origin.live_receiver)
+    if origin.live_receiver and not player:
+        initial = mc.status.media_session_id
+        origin.reads.clear()
+        command(cast, "LOAD_BY_ENTITY", entity=origin.root + "/second.wav")
+        wait_for("receiver entity transfer", origin.reads.is_set)
+        wait_for("receiver entity playback", lambda: mc.status.media_session_id != initial
+                 and mc.status.player_state == "PLAYING")
+        assert origin.root not in json.dumps(media_request(cast, "GET_STATUS"))
     if name in ("viaplay", "custom"):
         wait_for(
             "Viaplay feedback",
@@ -2356,6 +2376,8 @@ def run(
     force_relay=False,
     live_receiver=False,
 ):
+    if live_receiver and not (chrome or kodi) and not shutil.which("ffmpeg"):
+        raise SystemExit("Headless --live-receiver requires ffmpeg")
     with ExitStack() as stack:
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Origin))
         origin.reference = Path(reference).resolve() if name == "reference" else None
@@ -2494,7 +2516,7 @@ def run(
         stack.callback(origin.shutdown)
         cast, cast_port = start(
             stack,
-            None if live_receiver else origin,
+            origin,
             chrome,
             kodi,
             android,
@@ -2528,7 +2550,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
         ]
     )
     if dynamic:
-        command.append(str(origin.server_port) if origin else "--live")
+        command.append("--live" if origin is None or origin.live_receiver else str(origin.server_port))
     receiver = stack.enter_context(process(*command))
     bridge = port(receiver, "player")
     if android:
