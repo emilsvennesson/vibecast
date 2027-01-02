@@ -1006,7 +1006,10 @@ def exercise_stitched(cast, origin, player, cast_port, dynamic):
         {"id": "short", "contentId": origin.root + "/short-ad.wav", "contentType": "audio/wav"},
     ] if player else []
     if dynamic:
-        extra.insert(0, {"id": "omit", "contentId": origin.root + "/third.wav", "contentType": "audio/wav"})
+        extra[:0] = [
+            {"id": key, "contentId": origin.root + "/third.wav", "contentType": "audio/wav"}
+            for key in ("omit", "rejected")
+        ]
     launch(cast, IDS["default"])
     mc = cast.media_controller
     media_request(
@@ -1045,7 +1048,10 @@ def exercise_stitched(cast, origin, player, cast_port, dynamic):
         assert initial["customData"]["resolved"] == pre
         assert "/second.wav" not in json.dumps(initial)
         events = initial["customData"]["events"]
+        assert [e for e in events if isinstance(e, list)] == [[901, 1]]
+        assert "private clip diagnostic" not in json.dumps(initial)
         assert "BREAK_CLIP_LOADING/omit" not in events
+        assert "BREAK_CLIP_LOADING/rejected" not in events
         assert events[-2:] == ["BREAK_CLIP_LOADING/first", "BREAK_CLIP_STARTED/first"]
     if player:
         assert origin.failed_ad.is_set() and origin.short_ad.is_set()
@@ -1178,6 +1184,15 @@ def exercise_ads(cast, origin, player, cast_port):
         assert end["currentTime"] == 37 and "breakStatus" not in end
         if player:
             wait_for("changed destination", lambda: 37.5 < mc.status.current_time < 41)
+        assert end["customData"]["failures"] == []
+        failed = media_request(peer, "SEEK", currentTime=2)["status"][0]
+        assert failed["currentTime"] == 2 and "breakStatus" not in failed
+        assert failed["customData"]["failures"] == [902]
+        wait_for("recovered seek", lambda: 2 <= mc.status.current_time < 8)
+        media_request(peer, "GET_STATUS", customData={"scriptSeek": True})
+        wait_for("asynchronous player seek", lambda: 39 <= mc.status.current_time < 45)
+        final = media_request(cast, "GET_STATUS")["status"][0]
+        assert final["customData"] == {"decisions": 5, "failures": [902]}
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
     print("PASS receiver-selected breaks, watched replay, seek override and two senders", player or "simulated")

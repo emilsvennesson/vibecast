@@ -564,8 +564,13 @@
     stop: () => enqueue({type: "stop"}),
     seek(data) {
       const message = {type:"SEEK",currentTime:data};
-      const breaks = ads.select(message,player.getCurrentTimeSec());
-      enqueue({type:"seek",data:message.currentTime,breaks});
+      const current = media;
+      const send = breaks => {
+        if (media === current) enqueue({type:"seek",data:message.currentTime,breaks});
+      };
+      const selection = ads.select(message,player.getCurrentTimeSec());
+      if (selection instanceof Promise) selection.then(send);
+      else send(selection);
     },
   };
   const senders = new Map();
@@ -1151,7 +1156,7 @@
       if (message instanceof ErrorData) result = {receiverError:message};
       else {
         const breaks = event.senderId != null && message
-          ? ads.select(message,player.getCurrentTimeSec()) : undefined;
+          ? await ads.select(message,player.getCurrentTimeSec()) : undefined;
         result = {message,breaks};
       }
     } else if (event.type === "message") {

@@ -63,8 +63,9 @@ globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
         for (const clip of Array.isArray(updated) ? updated : [updated]) {
           if (clip && typeof clip.id === "string" && clip.id) result.push(clip);
         }
-      } catch {
-        // A failed clip does not prevent subsequent clips or the main load.
+      } catch (error) {
+        await emit(new events.ErrorEvent(events.DetailedErrorCode.BREAK_CLIP_LOADING_ERROR,
+          error,undefined,events.ErrorSeverity.RECOVERABLE));
       }
     }
     return result;
@@ -154,17 +155,29 @@ globalThis.__breaks = (getMedia, update, emit, events, enqueue) => {
       .sort((a,b) => a.position-b.position);
     if (!crossed.length) return;
     const ids = new Set(crossed.map(b => b.id));
-    const choice = seekInterceptor(new BreakSeekData(from,to,crossed));
-    if (choice == null) return [];
-    if (!Number.isFinite(choice.seekTo) || choice.seekTo < 0 || !Array.isArray(choice.breaks))
-      throw TypeError("invalid break selection");
-    const selected = choice.breaks.map(b => {
-      if (!ids.delete(b.id)) throw TypeError("unknown or duplicate break");
-      return b.id;
-    });
-    message.currentTime = choice.seekTo;
-    delete message.relativeTime;
-    return selected;
+    function apply(choice) {
+      if (choice == null) return [];
+      if (!Number.isFinite(choice.seekTo) || choice.seekTo < 0 || !Array.isArray(choice.breaks))
+        throw TypeError("invalid break selection");
+      const selected = choice.breaks.map(b => {
+        if (!ids.delete(b.id)) throw TypeError("unknown or duplicate break");
+        return b.id;
+      });
+      message.currentTime = choice.seekTo;
+      delete message.relativeTime;
+      return selected;
+    }
+    async function failed(error) {
+      await emit(new events.ErrorEvent(events.DetailedErrorCode.BREAK_SEEK_INTERCEPTOR_ERROR,error));
+      return [];
+    }
+    try {
+      const choice = seekInterceptor(new BreakSeekData(from,to,crossed));
+      return typeof choice?.then === "function"
+        ? Promise.resolve(choice).then(apply).catch(failed) : apply(choice);
+    } catch (error) {
+      return failed(error);
+    }
   }
   function request({type, requestId}) {
     if (active && (type === "SKIP_AD" || type === "SEEK")) {

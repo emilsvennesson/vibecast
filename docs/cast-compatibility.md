@@ -577,6 +577,12 @@ The ordered list travels separately from sender JSON. The `test ads` fixture
 checks explicit replay, skipping every crossed break, playing multiple breaks
 and changing the final destination. It uses two senders and has passed on
 Chrome and Kodi. The host resolves selected IDs against the current schedule.
+The headless fixture also tests promise-based selection from both sender
+seeks and PlayerManager.seek. A rejected selection emits
+BREAK_SEEK_INTERCEPTOR_ERROR (902) and seeks to the original destination
+without selecting a break. A rejected clip callback emits a recoverable
+BREAK_CLIP_LOADING_ERROR (901) and continues to the next clip. Returning
+null deliberately omits the clip without an error.
 Editing individual clip definitions through the seek callback is still pending.
 
 For manual client stitching, vibecast keeps the programme and its proxy
@@ -741,7 +747,8 @@ resumption, URL privacy and duplicate player reports.
 
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
-- Implement detailed receiver error events and additional tracking macros.
+- Extend error events beyond interceptor failures to VAST resolution and
+  exhausted playback retries. Add more tracking macros.
 - Check VP9 and AV1 level constraints when players can report them.
 
 ### Tracks and live media

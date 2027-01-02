@@ -15,6 +15,7 @@ manager.setBreakClipLoadInterceptor(async (clip, info) => {
   if (resolved.filter(key => key === "mid/second").length === 2)
     manager.setPlayWatchedBreak(false);
   if (clip.id === "omit") return null;
+  if (clip.id === "rejected") throw Error("private clip diagnostic");
   if (clip.contentId === "opaque") {
     clip.contentUrl = location.origin + "/second.wav";
     clip.contentType = "audio/wav";
@@ -22,6 +23,8 @@ manager.setBreakClipLoadInterceptor(async (clip, info) => {
   return clip;
 });
 player.addEventListener(cast.framework.events.EventType.ALL, event => {
+  if (event instanceof cast.framework.events.ErrorEvent)
+    events.push([event.detailedErrorCode,event.severity]);
   if (event.type === "BREAK_CLIP_LOADING" || event.type === "BREAK_CLIP_STARTED")
     events.push(event.type + "/" + event.breakClipId);
 });
