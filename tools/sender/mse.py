@@ -60,12 +60,14 @@ def generate(stack, origin, rolling, muxed, switch):
             "ffmpeg", "-v", "error", "-f", "mov", "-i", "pipe:0",
             "-frames:a", "48", "-c:a", "copy", "-f", "adts", "pipe:1",
         ], input=audio, timeout=20)
-        # A second encoding with a different bitrate but the same AAC decoder config.
+        # Vary bitrate independently of the optional decoder changes.
         high = root / "high"
         high.mkdir()
         if switch:
             command = [arg.replace("320x180:rate=24", "640x360:rate=30") for arg in command]
             command[command.index("-g") + 1] = "60"
+        if origin.rate_switch:
+            command.extend(["-ar", "32000", "-ac", "2"])
         if origin.vp9:
             command = command[:command.index("-c:v")] + [
                 "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
@@ -151,6 +153,10 @@ def exercise(cast, origin, player, recover):
                 track.insert(0, tracks[i][0])
                 if (i == 1 and not origin.webm) or (i == 0 and origin.switch):
                     request["tracks"][i] = ["high-" + name for name in track]
+        if origin.rate_switch and not last:
+            # The fourth segment holds the last AAC frame before the common boundary.
+            request["tracks"][1].append(tracks[1][stop])
+            request["audioEnd"] = 6.016
         if origin.webm and last:
             request["tracks"][0] = [n.replace(".m4s", ".webm") for n in request["tracks"][0]]
         request["webm"] = origin.webm
@@ -363,6 +369,9 @@ def exercise(cast, origin, player, recover):
             assert origin.resolutions == [(320, 180), (640, 360)], origin.resolutions
         if origin.rolling:
             assert time.monotonic() - started >= 42
+    elif origin.rate_switch:
+        inspect_rate_switch(origin)
+        mc.stop()
     elif origin.switch:
         inspect_switch(origin)
         sizes = [[320, 180]]
@@ -453,6 +462,50 @@ def check_splice(cast, origin, chunk):
     assert len(pcm) == 2048 and not any(pcm), (len(pcm), sum(pcm))
 
 
+def inspect_rate_switch(origin):
+    with urlopen(origin.mpd_url, timeout=5) as response:
+        periods = ElementTree.fromstring(response.read()).findall("{*}Period")
+    # Both AAC clocks have a frame boundary at 6.016 seconds.
+    assert len(periods) == 2, len(periods)
+    video = []
+    for period, start, end, rate, channels in [
+        (periods[0], 0, 6.016, 48000, 1),
+        (periods[1], 6.016, 12, 32000, 2),
+    ]:
+        assert float(period.attrib["start"][2:-1]) == start
+        assert abs(float(period.attrib["duration"][2:-1]) - (end-start)) < 1e-6
+        reps = {r.attrib["id"]: r for r in period.findall(".//{*}Representation")}
+        assert set(reps) == {"audio", "video"}
+        for kind, rep in reps.items():
+            template = rep.find("{*}SegmentTemplate")
+            scale = int(template.attrib["timescale"])
+            priming = 1024 if kind == "audio" and start else 0
+            assert int(template.attrib["presentationTimeOffset"]) == round(start*scale) + priming
+            data = bytearray()
+            for name in segment_urls(template):
+                with urlopen(urljoin(origin.mpd_url, name), timeout=5) as response:
+                    data.extend(response.read())
+            decoded = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_frames", "-show_entries",
+                "frame=pts,channels:stream=sample_rate", "-of", "json", "pipe:0",
+            ], input=data, timeout=20))
+            frames = decoded["frames"]
+            if kind == "audio":
+                assert int(decoded["streams"][0]["sample_rate"]) == scale == rate
+                assert all(f["channels"] == channels for f in frames)
+                assert [f["pts"] - priming for f in frames] == list(range(round(start*rate), round(end*rate), 1024))
+            else:
+                # Decode the crossing GOP in both periods, present each frame once.
+                video.extend(f["pts"]/scale for f in frames if start <= f["pts"]/scale < end)
+    assert video == [i/24 for i in range(288)]
+
+
+def segment_urls(template):
+    yield template.attrib["initialization"]
+    for segment in template.findall("{*}SegmentTimeline/{*}S"):
+        yield template.attrib["media"].replace("$Time$", segment.attrib["t"])
+
+
 def inspect_switch(origin):
     with urlopen(origin.mpd_url, timeout=5) as response:
         root = ElementTree.fromstring(response.read())
@@ -472,12 +525,13 @@ def inspect_switch(origin):
         for kind, rep in reps.items():
             template = rep.find("{*}SegmentTemplate")
             scale = int(template.attrib["timescale"])
-            assert int(template.attrib["presentationTimeOffset"]) == start * scale
+            priming = 1024 if kind == "audio" and i else 0
+            assert int(template.attrib["presentationTimeOffset"]) == start * scale + priming
             segments = template.findall("{*}SegmentTimeline/{*}S")
-            first = int(segments[0].attrib["t"])
+            first = int(segments[0].attrib["t"]) - priming
             assert first == (282 * 1024 if kind == "audio" and i else start * scale)
-            assert int(segments[-1].attrib["t"]) + int(segments[-1].attrib["d"]) >= (start + 6) * scale
-            urls = [template.attrib["initialization"], *(template.attrib["media"].replace("$Time$", s.attrib["t"]) for s in segments)]
+            assert int(segments[-1].attrib["t"]) + int(segments[-1].attrib["d"]) - priming >= (start + 6) * scale
+            urls = list(segment_urls(template))
             data = bytearray()
             for name in urls:
                 with urlopen(urljoin(origin.mpd_url, name), timeout=5) as response:
@@ -491,7 +545,7 @@ def inspect_switch(origin):
                     "ffprobe", "-v", "error", "-show_packets", "-show_entries",
                     "packet=pts,duration", "-of", "json", "pipe:0",
                 ], input=data, timeout=20))["packets"]
-                audio.append([p["pts"] for p in packets])
+                audio.append([p["pts"] - priming for p in packets])
                 continue
             if origin.vp9 and i:
                 assert rep.attrib["codecs"].startswith("vp09.00."), rep.attrib

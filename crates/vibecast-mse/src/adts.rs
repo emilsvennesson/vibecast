@@ -104,13 +104,13 @@ impl Input {
                 {
                     return None;
                 }
-                if self.config.is_none() {
+                if self.config != Some(config) {
+                    if !samples.is_empty() {
+                        break;
+                    }
                     let init = config.initialization()?;
                     self.config = Some(config);
                     return Some(Some(init));
-                }
-                if self.config != Some(config) {
-                    return None;
                 }
                 if size > b.len() {
                     break;

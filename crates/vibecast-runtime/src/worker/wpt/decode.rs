@@ -142,6 +142,24 @@ fn decode(source: &Presentation) -> Option<(Vec<f64>, f64, bool)> {
         }
         let template = rep.children().find(|n| n.has_tag_name("SegmentTemplate"))?;
         let scale = template.attribute("timescale")?.parse::<f64>().ok()?;
+        let period = rep.ancestors().find(|node| node.has_tag_name("Period"))?;
+        let seconds = |value: &str| {
+            value
+                .strip_prefix("PT")?
+                .strip_suffix('S')?
+                .parse::<f64>()
+                .ok()
+        };
+        let start = seconds(period.attribute("start")?)?;
+        let stop = period
+            .attribute("duration")
+            .and_then(seconds)
+            .map_or(duration, |d| start + d);
+        let offset = template
+            .attribute("presentationTimeOffset")?
+            .parse::<f64>()
+            .ok()?;
+        let shift = offset - (start * scale).round();
         let mut file = tempfile::tempfile().ok()?;
         file.write_all(&source.read(template.attribute("initialization")?)?.0)
             .ok()?;
@@ -202,8 +220,9 @@ fn decode(source: &Presentation) -> Option<(Vec<f64>, f64, bool)> {
                     }
                 }
             }
-            let time = frame["pts"].as_f64()? / scale;
-            if time >= 0. && time < duration {
+            // Decode preroll, then publish only frames belonging to this period.
+            let time = (frame["pts"].as_f64()? - shift) / scale;
+            if time >= start && time < stop && time < duration {
                 times.push(time)
             }
         }

@@ -214,13 +214,10 @@ impl Init {
         })
     }
 
-    // Video can change its decoder configuration and clock at a period boundary.
-    // Audio still shares one initialization segment across the presentation.
+    // A decoder change starts a DASH period without replacing the track.
     fn accepts(&self, next: &Self) -> bool {
-        if self.dimensions.is_some() && next.dimensions.is_some() {
-            return self.defaults.track_id == next.defaults.track_id;
-        }
-        self.same_config(next)
+        self.dimensions.is_some() == next.dimensions.is_some()
+            && self.defaults.track_id == next.defaults.track_id
     }
 
     fn same_config(&self, next: &Self) -> bool {
@@ -936,6 +933,10 @@ impl Presentation {
         };
         match ext {
             "mp4" => {
+                if let Some(raw) = idx.strip_suffix("-raw") {
+                    let id = raw.strip_prefix("init")?.parse().ok()?;
+                    return Some((track.config(id)?.unedited_audio()?, mime));
+                }
                 let id = if stem == kind {
                     0
                 } else {
@@ -944,55 +945,47 @@ impl Presentation {
                 Some((track.config(id)?.bytes.clone(), mime))
             }
             "m4s" => {
-                if kind == "video" {
-                    // The same tick can occur at different times in two periods.
-                    let (id, time) = match idx.strip_prefix("init") {
-                        Some(raw) => {
-                            let (id, time) = raw.split_once('-')?;
-                            (id.parse::<u64>().ok()?, time)
-                        }
-                        None => (0, idx),
-                    };
-                    let scale = u128::from(track.config(id)?.scale);
-                    let time = time.parse::<u64>().ok()?;
-                    let index = track
-                        .segments
-                        .binary_search_by(|(f, _)| {
-                            (u128::from(f.start) * scale)
-                                .cmp(&(u128::from(time) * u128::from(f.scale)))
-                        })
-                        .ok()?;
-                    let (f, bytes) = &track.segments[index];
-                    return (f.init_id == id).then(|| (bytes.clone(), mime));
+                // Resolve the clock before looking up a tick. The same tick may
+                // refer to entirely different times after a configuration change.
+                let (id, address) = match idx.strip_prefix("init") {
+                    Some(raw) => {
+                        let (id, address) = raw.split_once('-')?;
+                        (id.parse::<u64>().ok()?, address)
+                    }
+                    None => (0, idx),
+                };
+                let init = track.config(id)?;
+                let scale = u128::from(init.scale);
+                let (address, shift) = match address.strip_prefix("raw-") {
+                    Some(raw) if kind == "audio" && init.delay == 0 => (raw, init.media_time),
+                    Some(_) => return None,
+                    None => (address, 0),
+                };
+                let mut fields = address.split('-');
+                let time = fields.next()?.parse::<u64>().ok()?.checked_sub(shift)?;
+                let index = track.segments.partition_point(|(f, _)| {
+                    u128::from(f.end) * scale <= u128::from(time) * u128::from(f.scale)
+                });
+                let (f, bytes) = track.segments.get(index)?;
+                if f.init_id != id {
+                    return None;
                 }
-                if let Some((time, bounds)) = idx.split_once('-') {
-                    if kind != "audio" {
-                        return None;
-                    }
-                    let (start, end) = bounds.split_once('-')?;
-                    let time = time.parse::<u64>().ok()?;
-                    let index = track.segments.partition_point(|(f, _)| f.end <= time);
-                    let start = start.parse().ok()?;
-                    let end = end.parse().ok()?;
-                    if time < start || time >= end {
-                        return None;
-                    }
-                    let (f, bytes) = track.segments.get(index)?;
-                    if f.start == time && f.end <= end {
-                        return Some((bytes.clone(), mime));
-                    }
-                    let slice = track.audio_slice(index, time, end)?;
-                    if slice.first.timestamp != time {
-                        return None;
-                    }
-                    return Some((slice.encode()?, mime));
+                let Some(lower) = fields.next() else {
+                    return (f.start == time).then(|| (bytes.clone(), mime));
+                };
+                let start = lower.parse::<u64>().ok()?;
+                let end = fields.next()?.parse::<u64>().ok()?;
+                if kind != "audio" || fields.next().is_some() || time < start || time >= end {
+                    return None;
                 }
-                let time = idx.parse::<u64>().ok()?;
-                let i = track
-                    .segments
-                    .binary_search_by_key(&time, |(f, _)| f.start)
-                    .ok()?;
-                Some((track.segments[i].1.clone(), mime))
+                if f.start == time && f.end <= end {
+                    return Some((bytes.clone(), mime));
+                }
+                let slice = track.audio_slice(index, time, end)?;
+                if slice.first.timestamp != time {
+                    return None;
+                }
+                Some((slice.encode()?, mime))
             }
             _ => None,
         }

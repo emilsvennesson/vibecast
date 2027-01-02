@@ -1688,7 +1688,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
-    if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-mux", "mse-window", "mse-seek"):
+    if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-window", "mse-seek"):
         import mse
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1907,6 +1907,7 @@ def run(
         origin.beacons = []
         origin.meter = {}
         origin.measure_switch = name == "mse-audio"
+        origin.rate_switch = name == "mse-rate"
         origin.webm = name == "mse-webm"
         origin.vp9 = name in ("mse-vp9", "mse-webm")
         origin.gaps = {} if name in ("gap", "gapless", "mse-audio") else None
@@ -1926,7 +1927,7 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-mux", "mse-window", "mse-seek"):
+        if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-window", "mse-seek"):
             import mse
             origin.page = "/mse"
             mse.generate(stack, origin, name in ("mse-window", "mse-seek"),

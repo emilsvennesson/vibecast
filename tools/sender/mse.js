@@ -202,6 +202,7 @@ context.addCustomMessageListener(namespace,async event=>{
         if (buffer.mode !== mode || buffer.buffered.end(0) !== before) throw Error("lost buffered data");
       }
       if (event.data.sequence && i === 0) buffer.timestampOffset = buffer.buffered.end(0);
+      if (i === 1) buffer.appendWindowEnd = event.data.audioEnd ?? Infinity;
       if (event.data.clipEnd) buffer.appendWindowEnd = event.data.clipEnd;
       for (const name of event.data.tracks[i]) {
         step = name;

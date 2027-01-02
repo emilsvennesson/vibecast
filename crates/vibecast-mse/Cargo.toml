@@ -16,3 +16,6 @@ mp4-atom.workspace = true
 symphonia-common.workspace = true
 symphonia-core.workspace = true
 symphonia-format-mkv.workspace = true
+
+[dev-dependencies]
+roxmltree.workspace = true

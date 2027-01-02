@@ -1,8 +1,28 @@
 //! One period per decoder configuration. Address fragments by
 //! presentation time so removing a middle segment cannot redirect old URLs.
-use super::{Bytes, State, Track};
+use super::{Bytes, Init, State, Track};
+use mp4_atom::{Decode, Encode, Ftyp, Moov};
 use quick_xml::Writer;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
+
+impl Init {
+    // When a period starts after encoder priming, an edit list can make a
+    // fresh decoder discard the first real packet again. Move the edit to
+    // DASH presentationTimeOffset and leave the coded timestamps intact.
+    pub(super) fn unedited_audio(&self) -> Option<Bytes> {
+        if self.dimensions.is_some() || self.media_time == 0 || self.delay != 0 {
+            return None;
+        }
+        let mut input = self.bytes.as_ref();
+        let ftyp = Ftyp::decode(&mut input).ok()?;
+        let mut moov = Moov::decode(&mut input).ok()?;
+        moov.trak.first_mut()?.edts = None;
+        let mut bytes = Vec::new();
+        ftyp.encode(&mut bytes).ok()?;
+        moov.encode(&mut bytes).ok()?;
+        Some(bytes.into())
+    }
+}
 
 pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     let now = OffsetDateTime::now_utc();
@@ -58,13 +78,15 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     // Build periods from retained media, not from initialization arrival.
     // Replacing, removing or reappending fragments can change the boundaries.
     let mut starts = vec![0.];
-    if let Some(video) = state.tracks.get("video").filter(|t| !t.disabled) {
-        for pair in video.segments.windows(2) {
+    for track in state.tracks.values().filter(|t| !t.disabled) {
+        for pair in track.segments.windows(2) {
             if pair[0].0.init_id != pair[1].0.init_id {
                 starts.push(pair[1].0.start_seconds());
             }
         }
     }
+    starts.sort_by(f64::total_cmp);
+    starts.dedup();
     mpd.write_inner_content(|w| {
         for (index, &start) in starts.iter().enumerate() {
             let stop = starts.get(index + 1).copied();
@@ -124,18 +146,27 @@ fn write_track(
     }
     let limit = stop.map_or(u64::MAX, ticks);
     let slice_audio = kind == "audio" && (offset > 0 || stop.is_some());
-    let media = if slice_audio {
-        format!("audio-$Time$-{offset}-{limit}.m4s")
-    } else if f.init_id != 0 {
-        format!("{kind}-init{}-$Time$.m4s", f.init_id)
-    } else {
-        format!("{kind}-$Time$.m4s")
-    };
     let init = track.config(f.init_id).unwrap();
-    let initialization = if init.id == 0 {
-        format!("{kind}.mp4")
+    let shift = if kind == "audio" && offset > 0 && init.delay == 0 {
+        init.media_time
     } else {
-        format!("{kind}-init{}.mp4", init.id)
+        0
+    };
+    let presentation_offset = offset
+        .checked_add(shift)
+        .ok_or(std::io::ErrorKind::InvalidData)?;
+    let prefix = if shift != 0 {
+        format!("audio-init{}-raw", init.id)
+    } else if init.id == 0 {
+        kind.to_owned()
+    } else {
+        format!("{kind}-init{}", init.id)
+    };
+    let initialization = format!("{prefix}.mp4");
+    let media = if slice_audio {
+        format!("{prefix}-$Time$-{offset}-{limit}.m4s")
+    } else {
+        format!("{prefix}-$Time$.m4s")
     };
     let scale = scale.to_string();
     let bandwidth =
@@ -161,13 +192,24 @@ fn write_track(
                         "startNumber",
                         (track.sequence + first as u64).to_string().as_str(),
                     ))
-                    .with_attribute(("presentationTimeOffset", offset.to_string().as_str()))
+                    .with_attribute((
+                        "presentationTimeOffset",
+                        presentation_offset.to_string().as_str(),
+                    ))
                     .with_attribute(("initialization", initialization.as_str()))
                     .with_attribute(("media", media.as_str()))
                     .write_inner_content(|w| {
                         w.create_element("SegmentTimeline")
                             .write_inner_content(|w| {
-                                write_timeline(w, track, first..last, offset, limit, slice_audio)
+                                write_timeline(
+                                    w,
+                                    track,
+                                    first..last,
+                                    offset,
+                                    limit,
+                                    slice_audio,
+                                    shift,
+                                )
                             })?;
                         Ok(())
                     })?;
@@ -185,10 +227,14 @@ fn write_timeline(
     offset: u64,
     limit: u64,
     slice_audio: bool,
+    shift: u64,
 ) -> std::io::Result<()> {
     let mut segment = |start: u64, end: u64| {
+        let time = start
+            .checked_add(shift)
+            .ok_or(std::io::ErrorKind::InvalidData)?;
         w.create_element("S")
-            .with_attribute(("t", start.to_string().as_str()))
+            .with_attribute(("t", time.to_string().as_str()))
             .with_attribute(("d", (end - start).to_string().as_str()))
             .write_empty()
             .map(|_| ())

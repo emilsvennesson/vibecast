@@ -519,7 +519,7 @@ On an AVC/AAC player the latter reserves both track slots. Use explicit
 codecs when adding separate video and audio buffers.
 For [MPEG audio byte streams](https://www.w3.org/TR/mse-byte-stream-format-mpeg-audio/),
 `audio/aac` accepts mono or stereo AAC-LC in ADTS with one access unit per
-frame, a fixed sample rate up to 48 kHz and no codecs parameter. It generates
+frame, sample rates up to 48 kHz and no codecs parameter. It generates
 timestamps in sequence mode, skips ID3 and Icecast metadata and uses the
 same fMP4 DASH output. MPEG Layer I/II/III input remains unsupported.
 
@@ -599,23 +599,31 @@ files and complete fragments at opaque bridge URLs without transcoding.
 
 A repeated initialization segment must keep the track ID. Bitrate
 metadata can change. AVC tracks can change resolution, frame rate,
-timescale, edit timing and fragment defaults. AAC tracks must retain
-their decoder configuration, clock, edit timing and fragment defaults.
+timescale, edit timing and fragment defaults. AAC-LC tracks can change
+sample rate, channel configuration, clock and edit timing. A change in an
+ADTS header also starts a new configuration within a single append.
 `SourceBuffer.changeType()` accepts supported fMP4 types with the same track layout, resets incomplete input
 and requires fresh initialization before media. It preserves the append
 window, mode and buffered samples.
 
 The [DASH writer](../crates/vibecast-mse/src/dash.rs) uses
 [quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) to publish one MPD
-with one representation per track in each period. A change of AVC
-configuration or clock starts a new period at the first retained fragment using it. Video segment
-URLs distinguish configurations so equal tick counts in different time
-bases still address distinct fragments.
+with one representation per track in each period. A change of audio or video
+configuration or clock starts a new period at the first retained fragment
+using it. Simultaneous changes share one boundary. Segment URLs distinguish
+configurations so equal tick counts in different time bases still address
+distinct fragments.
 The previous initialization file remains available until its last fragment
 is removed. Each SegmentTimeline uses absolute track timestamps and
 `presentationTimeOffset` maps them to the period. When an AAC frame
 straddles a period boundary, only the period containing the frame's start
 publishes it. The next period begins audio at the following sample.
+Later periods move AAC encoder priming from the initialization edit list
+to the DASH timeline and presentation offset so a fresh decoder does not
+discard a second packet. At an audio switch inside a video fragment, both
+periods reference that fragment for decoding. The period boundaries select
+which frames to present. The headless `mse-rate` scenario checks this at
+6.016 seconds with a switch from 48 kHz mono to 32 kHz stereo.
 The MPD keeps a whole-second availability origin across updates
 so converting between track clocks does not introduce
 fractional ticks. At end of stream the MPD becomes static. When the last
@@ -775,7 +783,7 @@ Android TV.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
-  playing through unfilled gaps, audio clock and configuration changes, WebM audio, multiplexed WebM and error recovery.
+  playing through unfilled gaps, WebM audio, multiplexed WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide
