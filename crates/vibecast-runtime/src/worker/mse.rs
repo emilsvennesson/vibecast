@@ -188,7 +188,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                   data: Option<String>,
                   start: f64,
                   end: f64,
-                  webm: Option<String>| {
+                  input: Option<String>| {
                 let sources = owner.presentations.borrow();
                 let source = sources.get(&id)?;
                 let Some(data) = data else {
@@ -200,7 +200,9 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                 }
                 let bytes = STANDARD.decode(data).ok()?;
                 let window = vibecast_mse::TimeRange { start, end };
-                if let Some(codec) = webm {
+                if input.as_deref() == Some("adts") {
+                    source.append_adts(&bytes, window)?;
+                } else if let Some(codec) = input {
                     let codec = match codec.as_str() {
                         "vp8" => vibecast_mse::WebmVideo::Vp8,
                         "vp9" => vibecast_mse::WebmVideo::Vp9,

@@ -4186,6 +4186,7 @@ dependencies = [
  "bytes",
  "mp4-atom",
  "quick-xml",
+ "symphonia-common",
  "symphonia-core",
  "symphonia-format-mkv",
  "time",

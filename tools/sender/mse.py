@@ -54,6 +54,12 @@ def generate(stack, origin, rolling, muxed, switch):
         return
     origin.fragments = {p.name: p.read_bytes() for p in root.glob("*.m4s")}
     if not rolling:
+        # Remux exactly 48 encoded packets, independent of encoder priming.
+        audio = origin.fragments["init-stream1.m4s"] + origin.fragments["chunk-stream1-00001.m4s"]
+        origin.fragments["audio.aac"] = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-f", "mov", "-i", "pipe:0",
+            "-frames:a", "48", "-c:a", "copy", "-f", "adts", "pipe:1",
+        ], input=audio, timeout=20)
         # A second encoding with a different bitrate but the same AAC decoder config.
         high = root / "high"
         high.mkdir()

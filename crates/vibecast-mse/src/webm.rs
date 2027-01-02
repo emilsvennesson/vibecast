@@ -1,11 +1,8 @@
 //! Frame complete WebM elements across arbitrary appends. Symphonia demuxes
 //! the track and packets. Repackage the compressed video using the same MP4
 //! path as native fMP4 input, including windows, offsets and DASH periods.
-use super::{trim::encode_fragment, Bytes, BytesMut, TimeRange, Timeline, Track, LIMIT};
-use mp4_atom::{
-    Codec, Encode, Ftyp, Mfhd, Moof, Moov, Mvex, Tfdt, Tfhd, Traf, Trak, Trex, Trun, TrunEntry,
-    TrunSamples, Url, Visual, Vp08, Vp09, VpcC,
-};
+use super::{remux, Bytes, BytesMut, TimeRange, Timeline, Track, LIMIT};
+use mp4_atom::{Codec, TrunEntry, Visual, Vp08, Vp09, VpcC};
 use std::io::Cursor;
 use symphonia_core::{
     codecs::video::{
@@ -208,46 +205,14 @@ fn initialization(header: &[u8], expected: WebmVideo) -> Option<(Bytes, VideoCod
         }),
         _ => return None,
     };
-    let mut trak = Trak::default();
-    trak.tkhd.track_id = track.id;
-    trak.tkhd.enabled = true;
-    trak.tkhd.in_movie = true;
-    trak.tkhd.width = params.width?.into();
-    trak.tkhd.height = params.height?.into();
-    trak.mdia.hdlr.handler = b"vide".into();
-    trak.mdia.mdhd.timescale = clock.denom.get();
-    trak.mdia.mdhd.language = "und".into();
-    let minf = &mut trak.mdia.minf;
-    minf.vmhd = Some(Default::default());
-    minf.dinf.dref.entries = vec![Url {
-        location: String::new(),
-    }
-    .into()];
-    minf.stbl.stco = Some(Default::default());
-    minf.stbl.stsd.codecs.push(codec);
-    let mut moov = Moov::default();
-    moov.mvhd.next_track_id = track.id.checked_add(1)?;
-    moov.mvhd.timescale = clock.denom.get();
-    moov.mvhd.duration = mkv.media_info().duration.map(|d| d.get());
-    moov.trak.push(trak);
-    moov.mvex = Some(Mvex {
-        mehd: None,
-        trex: vec![Trex {
-            track_id: track.id,
-            default_sample_description_index: 1,
-            ..Default::default()
-        }],
-    });
-    let mut bytes = vec![];
-    Ftyp {
-        major_brand: b"iso6".into(),
-        minor_version: 0,
-        compatible_brands: vec![b"iso6".into(), b"dash".into()],
-    }
-    .encode(&mut bytes)
-    .ok()?;
-    moov.encode(&mut bytes).ok()?;
-    Some((bytes.into(), params.codec))
+    let bytes = remux::initialization(
+        track.id,
+        clock.denom.get(),
+        mkv.media_info().duration.map(|d| d.get()),
+        codec,
+        Some((params.width?, params.height?)),
+    )?;
+    Some((bytes, params.codec))
 }
 
 fn fragment(
@@ -291,25 +256,7 @@ fn fragment(
         });
         data.extend_from_slice(&packet.data);
     }
-    let moof = Moof {
-        mfhd: Mfhd { sequence_number },
-        traf: vec![Traf {
-            tfhd: Tfhd {
-                track_id,
-                default_base_is_moof: true,
-                ..Default::default()
-            },
-            tfdt: Some(Tfdt {
-                base_media_decode_time: first?,
-            }),
-            trun: vec![Trun {
-                data_offset: None,
-                samples: TrunSamples::Explicit(samples),
-            }],
-            ..Default::default()
-        }],
-    };
-    encode_fragment(moof, &data)
+    remux::fragment(track_id, sequence_number, first?, samples, &data)
 }
 
 impl Track {

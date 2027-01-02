@@ -186,6 +186,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     set mode(value) {
       if (!(#mode in this)) throw TypeError();
       const mode = `${value}`;
+      if (mode === "segments" && this.#input === "adts") throw TypeError();
       if (mode !== "segments" && mode !== "sequence") return;
       this.#check();
       this.#reopen();
@@ -218,13 +219,20 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       if (!(end > this.#start)) throw TypeError();
       this.#end = end;
     }
-    #webm;
+    #input;
     constructor(key = null,source,kind,type) {
       super();
       if (key !== internal) throw TypeError("Illegal constructor");
       this.source = source;
       this.kind = kind;
-      this.#webm = webmCodec(type);
+      this.#setInput(type);
+    }
+    #setInput(type) {
+      this.#input = type.trim().toLowerCase() === "audio/aac" ? "adts" : webmCodec(type);
+      if (this.#input === "adts") {
+        timing(this.source.id,this.kind,true,null);
+        this.#mode = "sequence";
+      }
     }
     changeType(type) {
       if (!arguments.length) throw TypeError();
@@ -235,7 +243,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         throw new DOMException("Unsupported media configuration","NotSupportedError");
       this.#reopen();
       changeType(this.source.id,this.kind);
-      this.#webm = webmCodec(type);
+      this.#setInput(type);
     }
     abort() {
       if (this.source.readyState !== "open" || this.#removing || ![...this.source.sourceBuffers].includes(this)) throw invalidState();
@@ -285,7 +293,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#pending = bytes.byteLength;
       pending += bytes.byteLength;
       this.#update(()=>{
-        const duration = append(source.id,this.kind,encoded,this.#start,this.#end,this.#webm);
+        const duration = append(source.id,this.kind,encoded,this.#start,this.#end,this.#input);
         if (this.#mode === "sequence") this.#offset = timing(source.id,this.kind,null,null);
         if (duration != null && !Number.isNaN(duration) && !initialized(this)) {
           if (Number.isNaN(source.duration)) setDuration(source,duration);
@@ -371,6 +379,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     if (typeof type !== "string") return;
     const mime = type.trim().toLowerCase();
     if (webmCodec(type, allowUnspecified)) return "video";
+    if (mime === "audio/aac") return canDisplayType(mime,"aac") ? "audio" : undefined;
     if (mime === "audio/mp4") return canDisplayType(mime,"mp4a.40.2") ? "audio" : undefined;
     if (mime === "video/mp4") {
       if (!canDisplayType(mime,"avc1")) return;

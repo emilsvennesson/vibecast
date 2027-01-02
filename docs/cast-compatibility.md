@@ -517,6 +517,12 @@ video buffer. Without a codecs parameter, `audio/mp4` uses AAC-LC and
 `video/mp4` accepts AVC with optional AAC according to player capabilities.
 On an AVC/AAC player the latter reserves both track slots. Use explicit
 codecs when adding separate video and audio buffers.
+For [MPEG audio byte streams](https://www.w3.org/TR/mse-byte-stream-format-mpeg-audio/),
+`audio/aac` accepts mono or stereo AAC-LC in ADTS with one access unit per
+frame, a fixed sample rate up to 48 kHz and no codecs parameter. It generates
+timestamps in sequence mode, skips ID3 and Icecast metadata and uses the
+same fMP4 DASH output. MPEG Layer I/II/III input remains unsupported.
+
 Single-track `video/webm` supports VP8 and VP9. Use explicit codecs for
 `isTypeSupported()`. When adding a buffer or calling `changeType()`, the
 codec can be omitted. The receiver checks each initialization against the

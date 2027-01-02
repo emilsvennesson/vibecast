@@ -76,6 +76,13 @@ for scenario in mse mse-switch mse-mux mse-window mse-seek; do
 done
 ```
 
+The separate-track MSE fixtures also append 48 ADTS audio frames across
+arbitrary byte boundaries on a second media element. They check the
+generated clock, sequence mode and switching back to MP4. To compare the
+decoded samples of mono and stereo AAC before and after remuxing, run
+`cargo test --locked -p vibecast-mse --test adts -- --include-ignored`
+from the repository root with FFmpeg on PATH.
+
 The simulated `mse` and `mse-mux` scenarios also exercise track selection.
 The receiver app disables audio, switches to audio only and restores both
 tracks. The sender checks the track lists, active buffers and the DASH

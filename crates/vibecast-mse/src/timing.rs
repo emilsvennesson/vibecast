@@ -95,6 +95,7 @@ impl Presentation {
             "audio" | "video" => state.tracks.get(kind).is_some_and(|t| {
                 t.init.is_some()
                     && (!t.pending.is_empty()
+                        || t.adts.len() != 0
                         || t.webm.as_ref().is_some_and(|input| input.parsing()))
             }),
             _ => return false,

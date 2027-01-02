@@ -267,6 +267,21 @@ context.addCustomMessageListener(namespace,async event=>{
       if (events.join() !== "abort,end,active,removed" || other.activeSourceBuffers.length ||
           other.sourceBuffers[0] !== replacement || replacement.buffered.length)
         throw Error("removeSourceBuffer lifecycle");
+      step = "generated audio timestamps";
+      replacement.changeType("audio/aac");
+      if (replacement.mode !== "sequence" || MediaSource.isTypeSupported('audio/aac; codecs="aac"'))
+        throw Error("ADTS type or mode");
+      expectError("TypeError",()=>{replacement.mode = "segments";});
+      replacement.timestampOffset = 0.5;
+      const adts = new Uint8Array(await (await fetch("/audio.aac")).arrayBuffer());
+      for (let pos = 0; pos < adts.length; pos += 1023)
+        await append(replacement,adts.subarray(pos,pos+1023));
+      if (replacement.buffered.length !== 1 || replacement.buffered.start(0) !== 0.5 ||
+          replacement.buffered.end(0) !== 1.524 || replacement.timestampOffset !== 1.524)
+        throw Error("ADTS clock");
+      replacement.changeType("audio/mp4");
+      if (replacement.mode !== "sequence") throw Error("lost sequence mode");
+      replacement.mode = "segments";
       other.removeSourceBuffer(replacement);
       const picture = other.addSourceBuffer("video/mp4");
       for (const name of event.data.tracks[0].slice(0,2))
