@@ -67,22 +67,24 @@
   }
   globalThis.Event = Event;
   const deliver = Symbol();
+  const subscriptions = new WeakMap();
   class EventTarget {
-    #listeners = new Map();
     addEventListener(type, fn, options) {
       if (!fn) return;
-      if (!this.#listeners.has(type)) this.#listeners.set(type, new Map());
-      const listeners = this.#listeners.get(type);
+      if (!subscriptions.has(this)) subscriptions.set(this,new Map());
+      const types = subscriptions.get(this);
+      if (!types.has(type)) types.set(type,new Map());
+      const listeners = types.get(type);
       if (!listeners.has(fn)) listeners.set(fn, !!options?.once);
     }
-    removeEventListener(type, fn) { this.#listeners.get(type)?.delete(fn); }
+    removeEventListener(type, fn) { subscriptions.get(this)?.get(type)?.delete(fn); }
     dispatchEvent(event) {
       trusted.delete(event);
       return this[deliver](event);
     }
     [deliver](event) {
       if (event instanceof Event) event.target = this;
-      const listeners = this.#listeners.get(event.type);
+      const listeners = subscriptions.get(this)?.get(event.type);
       for (const [fn,once] of [...listeners || []]) {
         if (!listeners.has(fn)) continue;
         if (once) listeners.delete(fn);
@@ -117,6 +119,13 @@
   globalThis.TimeRanges = TimeRanges;
   globalThis.__timeRanges = ranges;
   globalThis.EventTarget = EventTarget;
+  class Window extends EventTarget {
+    constructor() { throw TypeError("Illegal constructor"); }
+    get [Symbol.toStringTag]() { return "Window"; }
+  }
+  globalThis.Window = Window;
+  Object.setPrototypeOf(globalThis,Window.prototype);
+  globalThis.dispatchEvent = EventTarget.prototype.dispatchEvent.bind(globalThis);
   let parsed = false;
   class Element extends EventTarget {
     constructor(name, attrs = {}) {

@@ -1044,6 +1044,15 @@ mod tests {
               r.media.contentUrl=data.base+(++count);
               return r;
             });
+            if (!(self instanceof Window) || !(window instanceof EventTarget)) throw Error("window");
+            let calls = 0;
+            addEventListener("probe", e => {
+              if (e.target !== window || e.isTrusted) throw Error("event");
+              calls++;
+            }, {once:true});
+            window.dispatchEvent(new Event("probe"));
+            dispatchEvent(new Event("probe"));
+            if (calls !== 1) throw Error("listener");
             window.addEventListener("load", () => c.start());
         "#,
         )

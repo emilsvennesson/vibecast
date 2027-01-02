@@ -82,6 +82,10 @@ def main():
         sources.append(script.name)
         name = script.relative_to(root).with_suffix(".html").as_posix()
         tags = "".join(f'<script src="{escape(s)}"></script>' for s in sources)
+        if script.name.endswith(".any.js"):
+            # Match WPT's AnyHtmlHandler for the window variant.
+            tags = ("<script>self.GLOBAL = {isWindow:()=>true, isWorker:()=>false, "
+                    "isShadowRealm:()=>false};</script>" + tags)
         wrappers["/media-source/" + name] = f"<!DOCTYPE html><body>{tags}</body>".encode()
         pages.append(name)
     pages.sort()

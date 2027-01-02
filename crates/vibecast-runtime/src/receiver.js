@@ -641,15 +641,20 @@
   };
   // Browser lifecycle events used to defer initialization until scripts load.
   const lifecycle = [];
-  const addEventListener = (name, fn) => {
+  const addEventListener = (name, fn, options) => {
     if (name === "DOMContentLoaded" || name === "load") lifecycle.push([name, fn]);
+    else EventTarget.prototype.addEventListener.call(window,name,fn,options);
   };
   globalThis.addEventListener = addEventListener;
   globalThis.removeEventListener = (name, fn) => {
     const index = lifecycle.findIndex(([key, listener]) => key === name && listener === fn);
     if (index >= 0) lifecycle.splice(index, 1);
+    else EventTarget.prototype.removeEventListener.call(window,name,fn);
   };
-  document.addEventListener = addEventListener;
+  document.addEventListener = (name,fn,options) => {
+    if (name === "DOMContentLoaded" || name === "load") addEventListener(name,fn);
+    else EventTarget.prototype.addEventListener.call(document,name,fn,options);
+  };
   location.toString = () => location.href;
   globalThis.Headers = class Headers extends Map {
     constructor(init = {}) {
