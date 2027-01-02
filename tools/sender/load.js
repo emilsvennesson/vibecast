@@ -21,7 +21,7 @@ function reject(type) {
     customData:{fixture:true}, privateField:"fixture-secret",
   });
 }
-let app, loadSender;
+let app, loadSender, profile;
 const volumes = [];
 const legacy = cast.receiver.CastReceiverManager.getInstance();
 let initialVolume, initialDisplay;
@@ -72,6 +72,8 @@ context.addEventListener(cast.framework.system.EventType.READY, event => {
   if (DeviceInformation.MODEL_NAME !== "model-name" || !info["model-name"] ||
       !/^[0-9a-f]{32}$/i.test(info["device-id"]) || info["metadata-from-firmware"] !== false ||
       DeviceCapabilities.APP_FOREGROUND !== "app_foreground") throw Error("device information");
+  profile = {model:info["model-name"],manufacturer:info["brand-name"],
+    resolution:[screen.width,screen.height],capabilities:context.getDeviceCapabilities()};
   app = event.data;
   initialDisplay = [context.getVisibilityState(), context.getStandbyState(), document.hidden];
   initialVolume = legacy.getSystemVolume().level;
@@ -223,7 +225,7 @@ function statsSnapshot() {
   return player.getStats();
 }
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
-  ...status, customData:{...status.customData,seeks,beforeStart, transitions,stats:statsSnapshot(),
+  ...status, customData:{...status.customData,seeks,beforeStart, transitions,profile,stats:statsSnapshot(),
     senderCount:connected.size, disconnected, initialVolume, volumes, initialDisplay, displayEvents, visibility,
     clipTime:player.getBreakClipCurrentTimeSec(), clipDuration:player.getBreakClipDurationSec(),
     promo:!!breaks.getBreakClipById("promo"),

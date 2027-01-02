@@ -45,7 +45,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let resolver = if port == "--live" {
             config.web_resolver()
         } else {
-            vibecast_runtime::Resolver::loopback(port.parse()?)
+            let mut local = vibecast_runtime::Resolver::loopback(port.parse()?);
+            local.profile = config.web_resolver().profile;
+            local
         };
         registry.set_resolver(Arc::new(resolver), true);
         vibecast_platform::run_with_registry(config, inputs, observer, registry).await?

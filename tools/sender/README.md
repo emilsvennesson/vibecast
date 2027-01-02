@@ -261,6 +261,17 @@ echo '{"type":"SETUP_INFO","contentRoot":"https://content.viaplay.se","countryCo
     --expect AUTHORIZATION_REQUIRED --chrome "$chrome"
 ```
 
+To verify the reported desktop profile locally, run the load scenario with
+a directory containing a `config.toml`. The two senders check the local
+receiver's model, manufacturer, resolution and device capabilities against
+the fields configured in the file. Omitted fields use platform defaults.
+The test uses the loopback registry and does not request a stream from a
+service.
+
+```sh
+VIBECAST_FIXTURE_CONFIG_DIR="$HOME/.vibecast" uv run --locked sender.py test load
+```
+
 For a desktop profile comparison, set `VIBECAST_FIXTURE_CONFIG_DIR` to a
 directory containing a [config.toml](../../README.md#experimental-web-receivers)
 before running `live`. Change only `cast.receiver_resolution` between runs and

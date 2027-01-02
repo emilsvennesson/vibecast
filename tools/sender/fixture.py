@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tomllib
 import wave
 from contextlib import ExitStack, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1931,6 +1932,17 @@ def exercise_load(cast, origin, cast_port, player):
             )
             status = media_request(peer, "GET_STATUS")
             current = status["status"][0]
+            if getattr(origin, "profile_config", None):
+                profile = current["customData"]["profile"]
+                device = origin.profile_config.get("device", {})
+                for field in ("model", "manufacturer"):
+                    if field in device:
+                        assert profile[field] == device[field]
+                config = origin.profile_config.get("cast", {})
+                if "receiver_resolution" in config:
+                    assert profile["resolution"] == config["receiver_resolution"]
+                for key, value in config.get("device_capabilities", {}).items():
+                    assert profile["capabilities"][key] == value
             assert current["media"]["contentId"] == item
             assert cast.status.status_text == peer.status.status_text == "Opening " + item
             assert cast.status.display_name == peer.status.display_name == app_name
@@ -2821,6 +2833,10 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
     )
     if dynamic:
         command.append("--live" if origin is None or origin.live_receiver else str(origin.server_port))
+    if not android and origin and origin.page == "/load" and not origin.live_receiver:
+        directory = os.getenv("VIBECAST_FIXTURE_CONFIG_DIR")
+        if directory and (path := Path(directory) / "config.toml").is_file():
+            origin.profile_config = tomllib.loads(path.read_text())
     receiver = stack.enter_context(process(*command))
     bridge = port(receiver, "player")
     if android:
