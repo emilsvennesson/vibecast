@@ -559,9 +559,12 @@ def respond(ws, origin):
             "windowRelative": origin.page == "/mse",
             **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
         }
-        if origin.page == "/mse":
+        if origin.page == "/mse" or hasattr(origin, "report_position"):
             def report_position(status, time, base=report):
-                ws.send(json.dumps(dict(base, playerState=status, currentTime=time)))
+                data = dict(base, playerState=status, currentTime=time)
+                if status == "IDLE":
+                    data["idleReason"] = "FINISHED"
+                ws.send(json.dumps(data))
             def report_error(base=report):
                 ws.send(json.dumps({
                     "type": "error", "sessionId": base["sessionId"], "loadId": base["loadId"],
@@ -1042,6 +1045,39 @@ def exercise_stitched(cast, origin, player, cast_port, dynamic):
             assert status(peer)["customData"]["resolved"] == pre + ["mid/second", "post/last", "mid/second"]
         media_request(cast, "SKIP_AD")
         wait_for("end after post-roll", lambda: mc.status.player_state == "IDLE")
+
+        if not player:
+            # One player sample can cross several programme positions. Only
+            # an explicit seek should apply the closest-break policy.
+            for action, expected in (("seek", ["late"]), ("progress", ["early", "late"]),
+                                     ("end", ["early", "late", "outro"])):
+                origin.report_position = None
+                slots = [("late", 12), ("outro", -1), ("early", 10)]
+                media_request(cast, "LOAD", autoplay=True, media={
+                    "contentId": "sparse", "contentUrl": origin.root + origin.media,
+                    "contentType": origin.mime,
+                    "breaks": [{"id": key, "position": pos, "breakClipIds": [key]} for key, pos in slots],
+                    "breakClips": [{"id": key, "contentId": origin.root + "/second.wav",
+                                    "contentType": "audio/wav", "duration": 8, "whenSkippable": 0}
+                                   for key, _ in slots],
+                })
+                wait_for("sparse programme", lambda: origin.report_position and playing(peer, None))
+                if action == "seek":
+                    media_request(peer, "SEEK", currentTime=15)
+                elif action == "progress":
+                    origin.report_position("PLAYING", 15)
+                else:
+                    origin.report_position("IDLE", 60)
+                for key in expected:
+                    wait_for(f"{action} break {key}", lambda: playing(peer, key))
+                    assert status(cast)["currentTime"] == {"early": 10, "late": 12, "outro": 60}[key]
+                    media_request(cast, "SKIP_AD")
+                if action == "end":
+                    wait_for("finished after final breaks", lambda: mc.status.player_state == "IDLE")
+                else:
+                    wait_for("restored programme", lambda: playing(peer, None) and status(peer)["currentTime"] == 15)
+                    watched = {b["id"] for b in status(peer)["media"]["breaks"] if b.get("isWatched")}
+                    assert watched == set(expected)
     print("PASS stitched pre-, mid- and post-roll with two senders", player or "simulated")
 
 

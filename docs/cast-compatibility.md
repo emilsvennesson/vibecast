@@ -470,6 +470,15 @@ a seek across a mid-roll, post-roll and two senders. With a real player it
 also tries a missing clip followed by a two-second clip that ends naturally.
 This approach reloads the main stream and does not guarantee seamless splices.
 
+When a single player update crosses several client-stitched breaks, the
+host plays them in programme order, including any crossed by the final
+update before a post-roll. Even long ads at nearby positions play serially
+because each pauses the programme clock. The simulated sender checks breaks
+at 10 and 12 seconds with eight-second clips. A progress report at 15 seconds
+plays both and resumes at 15. A [seek](https://developers.google.com/cast/docs/web_receiver/ad_breaks)
+to that same point selects only the closest break unless the receiver
+overrides the selection.
+
 Downloaded receivers can resolve opaque IDs with an asynchronous
 `setBreakClipLoadInterceptor`. The receiver can omit a clip, replace it or
 return multiple clips. A rejected callback skips that clip. Resolved media
@@ -579,8 +588,7 @@ resumption, URL privacy and duplicate player reports.
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed receiver error events and additional tracking macros.
-- Handle duration-based overlap between distinct break positions and codec
-  level constraints.
+- Handle codec level constraints during rendition selection.
 
 ### Tracks and live media
 

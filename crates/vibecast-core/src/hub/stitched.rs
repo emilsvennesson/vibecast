@@ -215,7 +215,7 @@ impl Session {
                 }
             } else if (br["isWatched"] != true || self.play_watched_break)
                 && match trigger {
-                    Trigger::End => t == -1.,
+                    Trigger::End if t == -1. => true,
                     Trigger::Load => t >= 0. && t == position,
                     // Exclude the departure point so resuming at the break
                     // boundary cannot immediately trigger the same break.
@@ -223,12 +223,19 @@ impl Session {
                         t >= position && t < c.current_time
                     }
                     Trigger::Seek => t > c.current_time && t <= position,
-                    Trigger::Progress => {
+                    Trigger::Progress | Trigger::End => {
                         t > c.current_time.max(stitched.main.start_time) && t <= position
                     }
                 }
             {
-                choices.push((i, (position - t).abs()));
+                // Only a seek picks the nearest break. A sparse progress or
+                // final report may cross several breaks before the post-roll.
+                let order = match trigger {
+                    Trigger::Seek => (position - t).abs(),
+                    Trigger::End if t == -1. => f64::INFINITY,
+                    _ => t,
+                };
+                choices.push((i, order));
             }
         }
         choices.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -241,7 +248,7 @@ impl Session {
                     .is_some_and(|id| !stitched.omitted.iter().any(|key| key == id))
             })
             .collect();
-        if selection.is_none() {
+        if selection.is_none() && trigger == Trigger::Seek {
             stitched.selected.truncate(1);
         }
         if stitched.selected.is_empty() {
@@ -446,20 +453,18 @@ impl DeviceHub {
             }
             clip.media.autoplay = stitched.main.autoplay;
             clip.status.current_break_time = stitched.elapsed;
-            c.current_time = if stitched.post {
-                stitched.main.start_time
-            } else {
-                c.current_media
-                    .as_ref()
-                    .and_then(|m| {
-                        m.ads
-                            .breaks
-                            .iter()
-                            .find(|br| br["id"] == clip.status.break_id)
-                    })
-                    .and_then(|br| br["position"].as_f64())
-                    .unwrap_or(stitched.main.start_time)
-            };
+            c.current_time = c
+                .current_media
+                .as_ref()
+                .and_then(|m| {
+                    m.ads
+                        .breaks
+                        .iter()
+                        .find(|br| br["id"] == clip.status.break_id)
+                })
+                .and_then(|br| br["position"].as_f64())
+                .filter(|t| *t >= 0.)
+                .unwrap_or(stitched.main.start_time);
             stitched.active_tracking = stitched
                 .generated
                 .get(&clip.status.break_clip_id)
