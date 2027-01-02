@@ -57,8 +57,8 @@ three source states. The core `mediasource-addsourcebuffer.html` test requires
 `NotSupportedError` for the same call on an open MediaSource. Vibecast preserves the
 core behavior. The playback page decodes ten VP9 frames. The Rust test checks
 fragment numbering across separate appends and uses FFmpeg to count decoded
-Opus samples. The encrypted tentative page needs Web Crypto
-`subtle.importKey` and encrypted chunk support.
+Opus samples. The encrypted tentative page imports its own raw AES-CTR test key. It
+also requires an EME player profile for VP9 and encrypted chunk support.
 
 The headless player advertises the Simple profile IAMF Opus codec. Run
 `python3 tools/wpt/mse.py --decode mediasource-iamf-playback.html` with an

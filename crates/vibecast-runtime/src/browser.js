@@ -42,6 +42,11 @@
   }
   const crypto = Object.create(Crypto.prototype);
   Object.assign(globalThis,{Crypto,crypto});
+  if (isSecureContext) {
+    __installSubtle(crypto,viewBytes,__importCtr);
+    delete globalThis.__installSubtle;
+    delete globalThis.__importCtr;
+  }
 
   Object.assign(location, JSON.parse(__url(location.href, "")));
   if (!globalThis.__workerIndex) installWindowStorage();

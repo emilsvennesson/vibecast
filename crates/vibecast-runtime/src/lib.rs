@@ -3211,6 +3211,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn web_crypto_ctr_preserves_nonce_and_key_permissions() {
+        let script = r#"
+          async function check() {
+            async function rejects(promise,name) {
+              try { await promise; } catch(e) { if (e.name===name) return; throw e; }
+              throw Error("unexpected success");
+            }
+            // Reference ciphertext from Node Web Crypto, including a partial final block.
+            for (const [size,length,expected] of [
+              [16,128,"P1uMyeqFWgr6c0fSPo1mTmbpS9Tviiw7iEz6Wco0Ky5Y4vw="],
+              [24,64,"sT202h9xi8aQR5fIK88tMpO6r/s1++c5wXxqwi7s8Y97ifA="],
+              [32,5,"rNrOgHijKxoYK/pJh8oTRykVvkoez9y+PgI4EaErtsdRWQE="]
+            ]) {
+              const raw = new Uint8Array(size+2);
+              raw[0]=1;
+              const key = await crypto.subtle.importKey("raw",new DataView(raw.buffer,1,size),
+                "aes-ctr",false,["decrypt","encrypt"]);
+              raw.fill(42);
+              if (!(key instanceof CryptoKey) || key.type!=="secret" || key.extractable ||
+                  key.algorithm.length!==size*8 || key.algorithm.name!=="AES-CTR") throw Error("key");
+              const params={name:"AES-CTR",counter:new Uint8Array(16).fill(255),length};
+              const data=new Uint8Array(37);
+              data[0]=1;
+              const encrypted=await crypto.subtle.encrypt(params,key,data.subarray(1,36));
+              if (new Uint8Array(encrypted).toBase64()!==expected) throw Error("ciphertext");
+              const clear=await crypto.subtle.decrypt(params,key,encrypted);
+              if (clear.byteLength!==35 || new Uint8Array(clear).some(Boolean)) throw Error("plaintext");
+            }
+            const subtle=crypto.subtle, params={name:"AES-CTR",counter:new Uint8Array(16),length:1};
+            const key=await subtle.importKey("raw",new Uint8Array(16),params,false,["encrypt"]);
+            await rejects(subtle.decrypt(params,key,new Uint8Array(1)),"InvalidAccessError");
+            await rejects(subtle.encrypt(params,key,new Uint8Array(33)),"OperationError");
+            await rejects(subtle.encrypt({...params,counter:new Uint8Array(15)},key,new Uint8Array(1)),"OperationError");
+            await rejects(subtle.importKey("raw",new Uint8Array(15),params,false,["encrypt"]),"DataError");
+            await rejects(subtle.importKey("raw",new Uint8Array(16),params,false,["sign"]),"SyntaxError");
+          }
+          if (typeof window==="undefined") {
+            check().then(()=>postMessage(true),()=>postMessage(false));
+          } else {
+            const c=cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+              await check();
+              const worker=new Worker("/worker.js");
+              await new Promise((resolve,reject)=>{
+                worker.onerror=reject;
+                worker.onmessage=({data})=>data?resolve():reject(Error());
+              });
+              worker.terminate();
+              r.media.contentUrl="https://cdn.example/ok";
+              return r;
+            });
+            c.start();
+          }
+        "#;
+        let (server, resolver) = fixture(script).await;
+        Mock::given(path("/worker.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(script))
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url(),
+            Some("https://cdn.example/ok")
+        );
+    }
+
+    #[tokio::test]
     async fn random_values_fill_only_the_selected_integer_view() {
         let (_server, resolver) = fixture(
             r#"

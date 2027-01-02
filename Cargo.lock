@@ -4349,6 +4349,7 @@ name = "vibecast-runtime"
 version = "0.2.2"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "base64 0.23.1",
  "bytes",
  "cast-receiver",
@@ -4373,6 +4374,7 @@ dependencies = [
  "vibecast-mse",
  "vibecast-sdk",
  "wiremock",
+ "zeroize",
 ]
 
 [[package]]

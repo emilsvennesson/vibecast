@@ -1,6 +1,7 @@
 //! Each web receiver has a dedicated thread and isolated JS runtime. Media bytes travel
 //! separately from JSON. Never propagate script messages or URLs into logs.
 mod cache;
+mod crypto;
 mod dedicated;
 mod eme;
 mod frame;
@@ -877,7 +878,8 @@ fn random_bytes(
     rquickjs::TypedArray::new_copy(ctx, &bytes).map(Some)
 }
 
-fn install_primitives(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+fn install_primitives(ctx: &Ctx<'_>, secure: bool) -> rquickjs::Result<()> {
+    ctx.globals().set("isSecureContext", secure)?;
     ctx.globals()
         .set("__randomBytes", Function::new(ctx.clone(), random_bytes)?)?;
     ctx.globals().set(
@@ -935,11 +937,15 @@ fn install_primitives(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
             )))
         })?,
     )?;
-    ctx.eval::<(), _>(include_str!("media_idl.js"))
+    ctx.eval::<(), _>(include_str!("media_idl.js"))?;
+    if secure {
+        crypto::install(ctx)?;
+    }
+    Ok(())
 }
 
 fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
-    install_primitives(ctx)?;
+    install_primitives(ctx, secure_context(&host.page))?;
     let xhr = host.clone();
     ctx.globals().set(
         "__xhrStart",
@@ -1039,7 +1045,6 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("messaging.js"))?;
         frame::install(&ctx, host.clone())?;
         let secure = secure_context(&host.page);
-        ctx.globals().set("isSecureContext", secure)?;
         if secure {
             let scripts = host.clone();
             ctx.globals().set(

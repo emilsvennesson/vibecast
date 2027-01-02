@@ -598,7 +598,17 @@ Window and worker scripts can call
 [`crypto.getRandomValues`](https://www.w3.org/TR/webcrypto/#Crypto-method-getRandomValues)
 on integer typed arrays up to 65,536 bytes. The Rust host uses the
 operating system random source through `getrandom` and fills only the
-selected byte range. This API does not expose `crypto.subtle`.
+selected byte range.
+
+In secure contexts `crypto.subtle` supports non-extractable raw
+[AES-CTR](https://www.w3.org/TR/webcrypto/#aes-ctr) keys with encrypt and
+decrypt usages. AWS-LC handles 128-, 192- and 256-bit keys. The caller
+supplies a 16-byte counter and a counter length of 1–128 bits. The host
+limits each input to 16 MiB and rejects operations that would reuse a
+counter block within that input. Scripts remain responsible for choosing
+distinct counters across calls. Web Crypto has no access to MediaKeys,
+CDM sessions or license responses held by the player. Other algorithms
+and key export are unsupported.
 
 `test load` requires single-range binary fetch and XHR before playback.
 In windows and dedicated workers, fetch resolves at headers. The bundled

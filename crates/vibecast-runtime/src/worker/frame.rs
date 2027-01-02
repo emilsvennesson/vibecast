@@ -57,12 +57,10 @@ fn open(host: &Rc<Host>, source: &str) -> Result<Context> {
     let frame = Context::full(&rt)?;
     let document = Html::parse_document(source);
     frame.with(|ctx| -> Result<()> {
-        install_primitives(&ctx)?;
+        install_primitives(&ctx, secure_context(&host.page))?;
         ctx.globals().set("__elements", elements(&document)?)?;
         ctx.globals()
             .set("__parentOrigin", host.page.origin().ascii_serialization())?;
-        ctx.globals()
-            .set("isSecureContext", secure_context(&host.page))?;
         ctx.eval::<(), _>("globalThis.location = {href:'about:srcdoc'}")?;
         ctx.eval::<(), _>(include_str!("../browser.js"))?;
         ctx.eval::<(), _>(include_str!("../messaging.js"))?;
