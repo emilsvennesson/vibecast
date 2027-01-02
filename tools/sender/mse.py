@@ -136,6 +136,7 @@ def exercise(cast, origin, player, recover):
                 track.insert(0, tracks[i][0])
                 if i == 1 or origin.switch:
                     request["tracks"][i] = ["high-" + name for name in track]
+        request["managed"] = origin.rolling and not player and not recover
         request["replace"] = not origin.rolling and start == 0
         request["clipEnd"] = clip_end
         request["roundtrip"] = bool(player and not origin.rolling and not origin.muxed and start == 0)
@@ -149,6 +150,14 @@ def exercise(cast, origin, player, recover):
             assert response["state"] == ("ended" if last else "open")
             expected = clip_end if clip_end and last else (stop - 1) * 2
             assert abs(response["end"] - expected) < 0.1, response
+            if request["managed"]:
+                if start == 0:
+                    assert response["streaming"] == [True], response
+                if stop == 11:
+                    assert response["streaming"] == [True, False], response
+                if last:
+                    assert response["evictions"] > 0, response
+                    assert response["streaming"][-1] is False, response
             return response["start"]
         finally:
             cast.unregister_handler(channel)

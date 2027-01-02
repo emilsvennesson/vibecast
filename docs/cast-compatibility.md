@@ -531,6 +531,16 @@ uses the MP4 language and prefixes each track ID with its kind because
 separate files can reuse IDs. Once all buffers have initialized, the
 element enters `HAVE_METADATA` and queues `loadedmetadata`.
 
+[ManagedMediaSource](../crates/vibecast-runtime/src/managed_mse.js) shares
+the same parser, DASH presentation and eviction budget. Managed buffers
+report added and removed ranges through `bufferedchange` after appends,
+removals, eviction and end-of-stream changes. The fetch policy requests
+data on attachment, stops with ten continuous seconds ahead and resumes
+below five seconds. A sealed presentation with a continuous tail to its
+end also stops requesting data. Detachment clears streaming before
+`sourceclose`. These thresholds are receiver policy. They do not measure
+the downstream player's decoder buffer. Dedicated workers remain unsupported.
+
 The current engine supports one audio track and one video track.
 `AudioTrack.enabled` and `VideoTrack.selected` control which tracks appear
 in the next DASH manifest. A multiplexed buffer stays in

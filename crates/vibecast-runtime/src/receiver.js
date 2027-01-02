@@ -549,6 +549,7 @@
     el._time = state.currentTime;
     mediaSource.resize(el);
     if (state.duration != null) el.duration = state.duration;
+    mediaSource.monitor(el);
     const status = state.playerState;
     if (status === "IDLE") {
       mediaSource.awaitingSeek.delete(el);

@@ -2,6 +2,8 @@ const context = cast.framework.CastReceiverContext.getInstance();
 const namespace = "urn:x-cast:test.fragments";
 let source, buffers, video;
 const sizes = [];
+const streaming = [];
+let evictions = 0;
 function update(buffer,action) {
   return new Promise((resolve,reject) => {
     const trace = [];
@@ -145,7 +147,10 @@ context.addCustomMessageListener(namespace,async event=>{
       video = document.createElement("video");
       if (video.videoWidth !== 0 || video.videoHeight !== 0) throw Error("initial dimensions");
       video.onresize = () => sizes.push([video.videoWidth,video.videoHeight]);
-      source = new MediaSource();
+      source = event.data.managed ? new ManagedMediaSource() : new MediaSource();
+      if (event.data.managed) {
+        source.onstartstreaming = source.onendstreaming = () => streaming.push(source.streaming);
+      }
       expectError("TypeError",()=>source.addSourceBuffer(""));
       expectError("NotSupportedError",()=>source.addSourceBuffer("invalid"));
       expectError("InvalidStateError",()=>source.endOfStream());
@@ -160,6 +165,11 @@ context.addCustomMessageListener(namespace,async event=>{
       const types = event.data.tracks.length === 1 ? ['video/mp4; codecs="mp4a.40.2, avc1.42c01e"']
         : ['video/mp4; codecs="avc1.42c01e"','audio/mp4; codecs="mp4a.40.2"'];
       buffers = types.map(t=>source.addSourceBuffer(t));
+      if (event.data.managed) {
+        for (const buffer of buffers) buffer.onbufferedchange = e => {
+          if (e.removedRanges.length) evictions++;
+        };
+      }
       expectError("IndexSizeError",()=>buffers[0].buffered.start(0));
       expectError("QuotaExceededError",()=>source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"'));
       if (Number.isNaN(source.duration)) expectError("TypeError",()=>buffers[0].remove(0,1));
@@ -291,7 +301,7 @@ context.addCustomMessageListener(namespace,async event=>{
         video.seekable.length !== 1 || video.seekable.start(0) !== 0 ||
         video.seekable.end(0) !== (duration === Infinity ? video.buffered.end(0) : duration))
       throw Error("incorrect duration or seek bounds");
-    reply({type:"ready",start:video.buffered.start(0),end:video.buffered.end(0),state:source.readyState,sizes});
+    reply({type:"ready",start:video.buffered.start(0),end:video.buffered.end(0),state:source.readyState,sizes,streaming,evictions});
   } catch(e) {reply({type:"failure",step,reason:e.message});}
 });
 context.start();

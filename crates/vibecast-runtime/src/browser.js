@@ -54,18 +54,68 @@
   globalThis.sessionStorage = new Storage();
   globalThis.localStorage = new Storage();
 
+  const trusted = new WeakSet();
+  class Event {
+    constructor(type, init = {}) {
+      if (!arguments.length) throw TypeError();
+      this.type = String(type);
+      this.bubbles = !!init?.bubbles;
+      this.cancelable = !!init?.cancelable;
+      this.target = null;
+    }
+    get isTrusted() { return trusted.has(this); }
+  }
+  globalThis.Event = Event;
+  const deliver = Symbol();
   class EventTarget {
     #listeners = new Map();
-    addEventListener(type, fn) {
-      if (!this.#listeners.has(type)) this.#listeners.set(type, new Set());
-      this.#listeners.get(type).add(fn);
+    addEventListener(type, fn, options) {
+      if (!fn) return;
+      if (!this.#listeners.has(type)) this.#listeners.set(type, new Map());
+      const listeners = this.#listeners.get(type);
+      if (!listeners.has(fn)) listeners.set(fn, !!options?.once);
     }
     removeEventListener(type, fn) { this.#listeners.get(type)?.delete(fn); }
     dispatchEvent(event) {
-      for (const fn of [...this.#listeners.get(event.type) || []]) fn.call(this,event);
+      trusted.delete(event);
+      return this[deliver](event);
+    }
+    [deliver](event) {
+      if (event instanceof Event) event.target = this;
+      const listeners = this.#listeners.get(event.type);
+      for (const [fn,once] of [...listeners || []]) {
+        if (!listeners.has(fn)) continue;
+        if (once) listeners.delete(fn);
+        if (typeof fn === "function") fn.call(this,event);
+        else fn.handleEvent(event);
+      }
       this["on" + event.type]?.(event);
+      return true;
     }
   }
+  globalThis.__fireEvent = (target,event) => {
+    trusted.add(event);
+    target[deliver](event);
+  };
+  const timeRangeKey = Symbol();
+  class TimeRanges {
+    #data;
+    constructor(key, data) {
+      if (key !== timeRangeKey) throw TypeError("Illegal constructor");
+      this.#data = data;
+    }
+    get length() { return this.#data.length/2; }
+    #at(i,offset) {
+      i = i >>> 0;
+      if (i >= this.length) throw new DOMException("Range index out of bounds","IndexSizeError");
+      return this.#data[2*i+offset];
+    }
+    start(i) { return this.#at(i,0); }
+    end(i) { return this.#at(i,1); }
+  }
+  const ranges = (data=[]) => new TimeRanges(timeRangeKey,data);
+  globalThis.TimeRanges = TimeRanges;
+  globalThis.__timeRanges = ranges;
   globalThis.EventTarget = EventTarget;
   let parsed = false;
   class Element extends EventTarget {
@@ -206,8 +256,8 @@
     muted = false;
     duration = NaN;
     networkState = 0;
-    buffered = {length:0};
-    seekable = {length:0};
+    buffered = ranges();
+    seekable = ranges();
     currentSrc = "";
     getVideoPlaybackQuality() { return {creationTime:performance.now(), totalVideoFrames:0, droppedVideoFrames:0}; }
   };
