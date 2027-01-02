@@ -12,7 +12,6 @@
     get keySystem() { return this.#system; }
     getConfiguration() { return JSON.parse(this.#configuration); }
     async createMediaKeys() {
-      if (!create) throw new DOMException("No frame playback backend","NotSupportedError");
       return create(this.#system,parse(this.#configuration));
     }
     get [Symbol.toStringTag]() { return "MediaKeySystemAccess"; }

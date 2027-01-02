@@ -117,6 +117,8 @@ def decode_tracks(origin, stream, keys):
 
 
 def respond(ws, origin):
+    children = set()
+    released = set()
     document = certificate = keys = None
     persistent = delayed = None
     pending = {}
@@ -128,7 +130,13 @@ def respond(ws, origin):
     for frame in ws:
         cmd = json.loads(frame)
         if cmd["type"] == "emeRelease":
+            if cmd["documentId"] in children:
+                assert cmd["documentId"] not in released
+                released.add(cmd["documentId"])
+                continue
             assert cmd["documentId"] == document
+            assert children == released
+            origin.frame_releases = len(released)
             assert not sessions
             origin.released = True
             return
@@ -163,10 +171,10 @@ def respond(ws, origin):
         if cmd["type"] != "eme":
             continue
         document = document or cmd["documentId"]
-        assert cmd["documentId"] == document and cmd["origin"] == origin.root
+        assert cmd["origin"] == origin.root
         op = cmd["operation"]
 
-        def reply(kind, value=None, request=cmd["requestId"], target=document):
+        def reply(kind, value=None, request=cmd["requestId"], target=cmd["documentId"]):
             result = {"type": kind}
             if value is not None:
                 result["value"] = value
@@ -177,6 +185,24 @@ def respond(ws, origin):
 
         def event(name, target=handle, **data):
             reply("event", {"name": name, "handle": target, **data}, request=0)
+
+        child = cmd["documentId"]
+        if child != document:
+            assert not clear_key and child not in released
+            if op["name"] == "createMediaKeys":
+                assert children == released
+                children.add(child)
+                for stale in released:
+                    reply("error", "AbortError", target=stale)
+                reply("done")
+            elif op["name"] == "generateRequest":
+                assert child in children and op["initData"] == "AQ=="
+                reply("session", f"child{len(children)}")
+                event("message", messageType="license-request", message="QQ==")
+            else:
+                assert op["name"] == "update" and op["response"] == "Ag=="
+                reply("done")
+            continue
 
         if clear_key and op["name"] == "generateRequest":
             assert op["keysId"] == keys and op["initDataType"] == "keyids"
@@ -305,4 +331,5 @@ def exercise(cast, origin):
         cast.unregister_handler(channel)
     cast.quit_app()
     wait_for("CDM document teardown", lambda: getattr(origin, "released", False))
-    print("PASS EME joint robustness, launch, out-of-order replies, license rejection, renewal, rotation, reset isolation, recovery and release")
+    assert origin.frame_releases == 2
+    print("PASS EME frame sessions and navigation, joint robustness, launch, out-of-order replies, license rejection, renewal, rotation, reset isolation, recovery and release")

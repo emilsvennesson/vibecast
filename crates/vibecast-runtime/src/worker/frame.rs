@@ -37,6 +37,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>, policy: MediaPolicy) -> rqu
                     }
                     let frame = open(
                         &host,
+                        id,
                         &body,
                         (op == "navigate").then_some(&url),
                         child_policy,
@@ -49,7 +50,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>, policy: MediaPolicy) -> rqu
                     frames.remove(&id);
                     return Some("[]".into());
                 }
-                "message" | "timer" => (),
+                "message" | "timer" | "eme" => (),
                 _ => return None,
             }
             frames
@@ -58,8 +59,13 @@ pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>, policy: MediaPolicy) -> rqu
                     if op == "message" {
                         let receive: Function = ctx.globals().get("__receive")?;
                         receive.call::<_, ()>((data,))?;
-                    } else if op == "timer" {
-                        let run: Function = ctx.globals().get("__runTimers")?;
+                    } else if op == "timer" || op == "eme" {
+                        let name = if op == "timer" {
+                            "__runTimers"
+                        } else {
+                            "__emeEvent"
+                        };
+                        let run: Function = ctx.globals().get(name)?;
                         run.call::<_, ()>(())?;
                     }
                     ctx.drain_jobs().map_err(|_| Error::Script)?;
@@ -76,6 +82,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>, policy: MediaPolicy) -> rqu
 
 fn open(
     host: &Rc<Host>,
+    id: u32,
     source: &str,
     page: Option<&Url>,
     policy: MediaPolicy,
@@ -104,14 +111,17 @@ fn open(
         } else {
             page.unwrap_or(&host.page).origin().ascii_serialization()
         };
-        ctx.globals().set("origin", origin)?;
+        ctx.globals().set("origin", origin.clone())?;
         ctx.eval::<(), _>(include_str!("../browser.js"))?;
         ctx.eval::<(), _>(include_str!("../timers.js"))?;
         ctx.eval::<(), _>(include_str!("../messaging.js"))?;
         ctx.eval::<(), _>(include_str!("frame.js"))?;
         if secure {
-            eme::install_access(&ctx, host, allowed, None)?;
+            let fire = ctx.globals().get("__fireEvent")?;
+            eme::install(&ctx, host, fire, allowed, Some((id, origin)))?;
         }
+        ctx.globals().remove("__exposeMedia")?;
+        ctx.globals().remove("__mediaBytes")?;
         let selector = Selector::parse("script").map_err(|_| Error::Invalid)?;
         for tag in document.select(&selector) {
             if !matches!(

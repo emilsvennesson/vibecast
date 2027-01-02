@@ -29,6 +29,9 @@
       data:JSON.parse(raw),origin:parentOrigin,source:parent,
     }))},
     __runTimers:{value:timers.run},
-    __flush:{value:()=>`{"due":${timers.deadline()},"messages":[${outbox.splice(0).join(",")}]}`},
+    __flush:{value:()=>{
+      const active = !!globalThis.__emeActive?.(), pending = !!globalThis.__emePending?.();
+      return `{"due":${timers.deadline()},"active":${active},"pending":${pending},"messages":[${outbox.splice(0).join(",")}]}`;
+    }},
   });
 })();

@@ -8,6 +8,8 @@
   delete globalThis.__installMessaging;
   const frames = __installFrames(fn=>mediaTasks.push(fn),messaging);
   delete globalThis.__installFrames;
+  globalThis.__frameActive = frames.active;
+  globalThis.__framePending = frames.pending;
   globalThis.__delay = () => {
     if (mediaTasks.length || launches.size) return 0;
     const due = [timers.deadline(),frames.deadline()].filter(t=>t!==null);
@@ -1073,7 +1075,10 @@
     return response;
   };
   globalThis.__asyncEvent = (input,bytes,event=JSON.parse(input)) => {
-    if (event.type === "eme") __emeEvent(activeElement);
+    if (event.type === "eme") {
+      if (event.frame) frames.eme(event.frame);
+      else __emeEvent(activeElement);
+    }
     else __xhrEvent(input,bytes);
   };
   globalThis.__dispatch = async (input, bytes) => {

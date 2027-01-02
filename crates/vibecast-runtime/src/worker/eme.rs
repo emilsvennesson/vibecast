@@ -1,8 +1,9 @@
 //! One connection per secure document. CDM completions share the worker's
 //! normal event pump, including while a receiver callback awaits a promise.
 use super::{Ctx, Function, Host, Result};
-use std::cell::{Cell, OnceCell};
-use std::rc::Rc;
+use futures_util::{stream::FuturesUnordered, StreamExt};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 use vibecast_eme::backend::{Connection, Operation};
 
 #[derive(Default)]
@@ -35,24 +36,40 @@ impl Port {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Documents {
+    pub(super) root: Rc<Port>,
+    // Only the child heap keeps its connection alive across worker turns.
+    frames: RefCell<Vec<(u32, Weak<Port>)>>,
+}
+
 impl Host {
     pub(super) async fn next_event(&self) -> (String, Option<Vec<u8>>) {
-        let Some(connection) = self
+        let frames = self
             .eme
-            .connection
-            .get()
-            .filter(|_| !self.eme.disconnected.get())
-        else {
+            .frames
+            .borrow()
+            .iter()
+            .filter_map(|(id, weak)| Some((Some(*id), weak.upgrade()?)))
+            .collect::<Vec<_>>();
+        let mut replies = std::iter::once((None, &self.eme.root))
+            .chain(frames.iter().map(|(id, port)| (*id, port)))
+            .filter_map(|(frame, port)| {
+                let connection = port.connection.get().filter(|_| !port.disconnected.get())?;
+                Some(async move { (frame, port, connection.next().await) })
+            })
+            .collect::<FuturesUnordered<_>>();
+        if replies.is_empty() {
             return self.xhr.next().await;
-        };
+        }
         tokio::select! {
             event = self.xhr.next() => event,
-            reply = connection.next() => {
+            Some((frame,port,reply)) = replies.next() => {
                 if reply.is_none() {
-                    self.eme.disconnected.set(true);
+                    port.disconnected.set(true);
                 }
-                self.eme.response.set(serde_json::to_string(&reply).ok());
-                (r#"{"type":"eme"}"#.into(),None)
+                port.response.set(serde_json::to_string(&reply).ok());
+                (serde_json::json!({"type":"eme","frame":frame}).to_string(),None)
             }
         }
     }
@@ -63,15 +80,37 @@ pub(super) fn install<'js>(
     host: &Rc<Host>,
     fire: Function<'js>,
     allowed: bool,
+    frame: Option<(u32, String)>,
 ) -> Result<()> {
+    let child = frame.is_some();
+    let (port, origin) = if let Some((id, origin)) = frame {
+        let port = Rc::new(Port::default());
+        let mut frames = host.eme.frames.borrow_mut();
+        frames.retain(|(_, weak)| weak.strong_count() > 0);
+        frames.push((id, Rc::downgrade(&port)));
+        (port, origin)
+    } else {
+        (
+            host.eme.root.clone(),
+            host.page.origin().ascii_serialization(),
+        )
+    };
+    let receive = Function::new(ctx.clone(), {
+        let port = port.clone();
+        move || port.response.take()
+    })?;
     let owner = host.clone();
     let send = Function::new(ctx.clone(), move |id: u32, data: String| {
-        if !allowed || owner.expired() || owner.eme.disconnected.get() || data.len() > super::MAX {
+        if !allowed || owner.expired() || port.disconnected.get() || data.len() > super::MAX {
             return false;
         }
         let Ok(operation) = serde_json::from_str::<Operation>(&data) else {
             return false;
         };
+        // The player has one playback surface, owned by the receiver.
+        if child && matches!(operation, Operation::SetMediaKeys { .. }) {
+            return false;
+        }
         if let Operation::CreateMediaKeys {
             key_system,
             configuration,
@@ -87,13 +126,9 @@ pub(super) fn install<'js>(
                 return false;
             }
         }
-        let connection = &owner.eme.connection;
+        let connection = &port.connection;
         if connection.get().is_none() {
-            let Some(port) = owner
-                .backend
-                .as_ref()
-                .and_then(|b| b.open(&owner.page.origin().ascii_serialization()))
-            else {
+            let Some(port) = owner.backend.as_ref().and_then(|b| b.open(&origin)) else {
                 return false;
             };
             if connection.set(port).is_err() {
@@ -105,8 +140,7 @@ pub(super) fn install<'js>(
             .is_some_and(|port| port.send(id, operation))
     })?;
     let install: Function = ctx.eval(include_str!("../eme.js"))?;
-    let owner = host.clone();
-    let receive = Function::new(ctx.clone(), move || owner.eme.response.take())?;
+
     let sessions: Function = ctx.eval(include_str!("../eme-session.js"))?;
     let create: Function = install.call((
         send,
@@ -115,15 +149,6 @@ pub(super) fn install<'js>(
         fire,
         allowed && host.backend.is_some(),
     ))?;
-    install_access(ctx, host, allowed, Some(create))
-}
-
-pub(super) fn install_access<'js>(
-    ctx: &Ctx<'js>,
-    host: &Host,
-    allowed: bool,
-    create: Option<Function<'js>>,
-) -> Result<()> {
     let profiles = host.eme_profiles.clone();
     let select = Function::new(ctx.clone(), move |system: String, json: String| {
         let candidates: Vec<vibecast_eme::Configuration> = serde_json::from_str(&json).ok()?;

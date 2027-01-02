@@ -229,7 +229,19 @@ class Origin(BaseHTTPRequestHandler):
                   const access = await navigator.requestMediaKeySystemAccess("example.fixture", [{
                     videoCapabilities:[{contentType:'video/mp4; codecs="avc1.4d401e"'}]
                   }]);
-                  parent.postMessage(access.keySystem, "*");
+                  const keys = await access.createMediaKeys();
+                  try {
+                    await document.createElement("video").setMediaKeys(keys);
+                    throw Error("unexpected attachment");
+                  } catch (e) {
+                    if (e.name !== "NotSupportedError") throw e;
+                  }
+                  const session = keys.createSession();
+                  const challenge = new Promise(resolve => session.addEventListener("message",resolve));
+                  await session.generateRequest("cenc",Uint8Array.of(1));
+                  if (new Uint8Array((await challenge).message)[0] !== 65) throw Error();
+                  await session.update(Uint8Array.of(2));
+                  parent.postMessage(session.sessionId, "*");
                 } catch (error) {
                   parent.postMessage(error.name, "*");
                 }

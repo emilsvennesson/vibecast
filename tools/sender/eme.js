@@ -46,12 +46,12 @@ async function exerciseFrames() {
   const proxy = frame.contentWindow;
   const remote = location.origin.replace("127.0.0.1","localhost");
   frame.allow = "encrypted-media *";
-  for (const origin of [location.origin, remote, location.origin]) {
+  for (const [origin,expected] of [[location.origin,"child1"],[remote,"SecurityError"],[location.origin,"child2"]]) {
     const message = new Promise(resolve=>addEventListener("message",resolve,{once:true}));
     frame.src = origin + "/eme-frame";
     const e = await message;
     if (e.origin !== origin || e.source !== proxy ||
-        e.data !== (origin === remote ? "SecurityError" : "example.fixture"))
+        e.data !== expected)
       throw Error("frame policy");
   }
   frame.remove();

@@ -177,10 +177,13 @@ header before negotiating a configuration. A denied request in a secure
 context rejects with `SecurityError`.
 
 Permitted frames can use the [same configuration selection](crates/vibecast-runtime/src/eme-access.js)
-as the receiver to check the selected player's profiles. Only the top-level
-document owns a playback connection. Calling `createMediaKeys()` in a frame
-rejects with `NotSupportedError`. No frame can send commands on the parent
-CDM connection.
+as the receiver to check the selected player's profiles. Each permitted
+document opens its own player connection on the first `createMediaKeys()`.
+The host supplies the document origin and routes replies to its heap.
+Navigation and removal release that document's sessions. Late replies
+cannot reach the replacement document, even when request IDs repeat.
+Only the top-level receiver controls the playback surface. Attaching keys
+to a child media element rejects with `NotSupportedError`.
 
 Remote frames require HTML. Cross-origin loads require HTTPS or trustworthy
 loopback. The loader accepts inline classic scripts and same-origin external

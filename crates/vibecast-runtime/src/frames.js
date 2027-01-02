@@ -4,7 +4,7 @@ globalThis.__installFrames = (enqueue, messages) => {
   const channel = __frameChannel;
   delete globalThis.__frameChannel;
   const active = new WeakMap();
-  const wakeups = new Map();
+  const documents = new Map();
   const parentOrigin = location.origin;
   let next = 1;
   function connect(node) {
@@ -18,7 +18,7 @@ globalThis.__installFrames = (enqueue, messages) => {
     navigate(node);
   }
   function close(slot) {
-    wakeups.delete(slot);
+    documents.delete(slot.id);
     if (slot.id) channel(slot.id,"close","","",false);
     slot.id = slot.send = null;
   }
@@ -64,10 +64,8 @@ globalThis.__installFrames = (enqueue, messages) => {
         const batch = JSON.parse(result);
         replies = batch.messages;
         if (!Array.isArray(replies) || replies.length > 256) throw Error();
-        if (batch.due === null) wakeups.delete(slot);
-        else if (Number.isFinite(batch.due))
-          wakeups.set(slot,{due:batch.due,run:()=>exchange("timer","")});
-        else throw Error();
+        if (batch.due !== null && !Number.isFinite(batch.due)) throw Error();
+        documents.set(id,{due:batch.due,active:batch.active,pending:batch.pending,exchange});
       } catch {
         messages.dispatch(node,new Event("error"));
         return;
@@ -97,13 +95,19 @@ globalThis.__installFrames = (enqueue, messages) => {
   delete globalThis.__bindFrames;
   connect(document);
   return {
-    deadline:()=>wakeups.size ? Math.min(...[...wakeups.values()].map(item=>item.due)) : null,
+    eme:id=>documents.get(id)?.exchange("eme",""),
+    active:()=>[...documents.values()].some(item=>item.active),
+    pending:()=>[...documents.values()].some(item=>item.pending),
+    deadline() {
+      const due = [...documents.values()].map(item=>item.due).filter(Number.isFinite);
+      return due.length ? Math.min(...due) : null;
+    },
     run() {
       const now = Date.now();
-      for (const [slot,item] of [...wakeups]) {
-        if (item.due > now || wakeups.get(slot) !== item) continue;
-        wakeups.delete(slot);
-        item.run();
+      for (const [id,item] of [...documents]) {
+        if (item.due === null || item.due > now || documents.get(id) !== item) continue;
+        item.due = null;
+        item.exchange("timer","");
       }
     },
   };

@@ -2519,14 +2519,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn frame_negotiation_respects_response_policy_and_never_opens_parent_keys() {
-        struct Profiles(Vec<vibecast_eme::Profile>);
+    async fn frame_keys_use_only_the_permitted_child_origin() {
+        struct Profiles(Vec<vibecast_eme::Profile>, std::sync::Mutex<Vec<String>>);
         impl vibecast_eme::backend::Backend for Profiles {
             fn profiles(&self) -> &[vibecast_eme::Profile] {
                 &self.0
             }
-            fn open(&self, _: &str) -> Option<Box<dyn vibecast_eme::backend::Connection>> {
-                panic!("frame must not open the parent playback connection")
+            fn open(&self, origin: &str) -> Option<Box<dyn vibecast_eme::backend::Connection>> {
+                self.1.lock().unwrap().push(origin.to_owned());
+                None
             }
         }
         let profile = serde_json::from_value(json!({
@@ -2546,11 +2547,12 @@ mod tests {
             const proxy=f.contentWindow;
             if (!proxy) throw Error("missing initial window");
             for(const path of ["/allowed","/denied","/blocked"]) {
-              f.src=path;
+              f.allow="encrypted-media";
+              f.src=location.origin.replace("127.0.0.1","localhost")+path;
               const response=new Promise(resolve=>{
                 f.onerror=()=>resolve("blocked");
                 if (path!=="/blocked") addEventListener("message",e=>{
-                  if(e.origin===location.origin && e.source===f.contentWindow) resolve(e.data);
+                  if(e.origin===new URL(f.src).origin && e.source===f.contentWindow) resolve(e.data);
                 },{once:true});
               });
               if(!f.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("container");
@@ -2574,7 +2576,7 @@ mod tests {
               if(access.keySystem!=="org.w3.clearkey") return;
               await access.createMediaKeys();
             } catch(e) {
-              parent.postMessage([document.permissionsPolicy.allowsFeature("encrypted-media"),e.name].join("."));
+              parent.postMessage([document.permissionsPolicy.allowsFeature("encrypted-media"),e.name].join("."),"*");
             }
           })();
         </script>"#, "text/html");
@@ -2593,12 +2595,13 @@ mod tests {
                 .mount(&server)
                 .await;
         }
+        let backend = Arc::new(Profiles(vec![profile], Default::default()));
         let app = resolver
             .prepare_launch(
                 "ABCDEF01",
                 &Default::default(),
                 &Default::default(),
-                Some(Arc::new(Profiles(vec![profile]))),
+                Some(backend.clone()),
             )
             .await
             .unwrap();
@@ -2607,6 +2610,10 @@ mod tests {
             .resolve_media(&context(), &load("logical"))
             .await
             .unwrap();
+        assert_eq!(
+            *backend.1.lock().unwrap(),
+            [server.uri().replace("127.0.0.1", "localhost")]
+        );
         assert_eq!(
             media.streams[0].source.as_url().unwrap(),
             "https://cdn.example/true.NotSupportedError-false.SecurityError-blocked"

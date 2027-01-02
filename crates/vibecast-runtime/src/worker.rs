@@ -540,7 +540,10 @@ async fn prepare(
                                             vibecast_sdk::MediaFiles(Arc::new(mse::Files {
                                                 id: id.to_owned(),
                                                 source: source.clone(),
-                                                attachment: host.eme.attachment(&action["eme"])?,
+                                                attachment: host
+                                                    .eme
+                                                    .root
+                                                    .attachment(&action["eme"])?,
                                             })),
                                         ),
                                     );
@@ -598,7 +601,7 @@ struct Host {
     decoder: Rc<PlayerCapabilities>,
     eme_profiles: Vec<vibecast_eme::Profile>,
     backend: Option<Arc<dyn vibecast_eme::backend::Backend>>,
-    eme: eme::Port,
+    eme: eme::Documents,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
     scripts: RefCell<cache::Cache<String>>,
@@ -813,7 +816,9 @@ fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
     let wait = ctx.eval::<Option<u64>, _>("__delay()")?;
     if wait.is_none()
         && !host.xhr.active()
-        && !ctx.eval::<bool, _>("globalThis.__emeActive?.() ?? false")?
+        && !ctx.eval::<bool, _>(
+            "globalThis.__emeActive?.() || globalThis.__frameActive?.() || false",
+        )?
     {
         return Err(Error::Script);
     }
@@ -1170,7 +1175,7 @@ fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
         )?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;
         if secure {
-            eme::install(&ctx, &host, fire, allowed)?;
+            eme::install(&ctx, &host, fire, allowed, None)?;
         }
         ctx.globals().remove("__exposeMedia")?;
         ctx.globals().remove("__mediaBytes")?;
@@ -1246,7 +1251,9 @@ fn initialize(host: Rc<Host>, document: ResourceData) -> Result<Page> {
             Ok(
                 ctx.eval::<bool, _>("__started() || location.href!==document.URL")?
                     || (!host.xhr.active()
-                        && !ctx.eval::<bool, _>("globalThis.__emePending?.() ?? false")?
+                        && !ctx.eval::<bool, _>(
+                            "globalThis.__emePending?.() || globalThis.__framePending?.() || false",
+                        )?
                         && ctx
                             .eval::<Option<u64>, _>("__delay()")?
                             .is_none_or(|ms| ms > 2000)),
