@@ -80,19 +80,40 @@ python3 tools/wpt/mse.py --suite encrypted-media --no-decode \
   clearkey-mp4-reset-src-after-setmediakeys.https.html
 ```
 
-The WPT player declares a synthetic Clear Key profile for temporary CENC
-with AAC and AVC. Its test endpoint handles key ID requests and session
-closure. It models an output without HDCP. These tests check how the
-receiver handles policy replies. They cannot assess a physical display.
-License installation is unsupported. The encryption scheme page permits
-rejection of unsupported schemes, so a pass does not imply support for CBCS. The runner accepts
-other upstream pages by filename. It uses
-loopback HTTP and does not provide a CDM, external license service,
-WPT server substitutions or a full permissions policy environment.
-The runner provisions the two encrypted clips below and the clear AAC
-track used by the upstream MP4 attachment tests. A separate playback case,
-`clearkey-mp4-setmediakeys-again-after-resetting-src.https.html`, remains
-incomplete because it waits for encrypted playback to advance before reset.
+Run the additional temporary session and playback cases with FFprobe
+support for the MOV demuxer's `-/decryption_key` file option (tested
+with 8.1.2).
+
+```sh
+python3 tools/wpt/mse.py --suite encrypted-media --decode \
+  clearkey-mp4-setmediakeys-again-after-resetting-src.https.html \
+  clearkey-mp4-playback-temporary.https.html \
+  clearkey-mp4-setmediakeys-again-after-playback.https.html \
+  clearkey-events-session-closed-event.https.html \
+  clearkey-keystatuses.https.html \
+  clearkey-invalid-license.https.html \
+  clearkey-keystatuses-multiple-sessions.https.html \
+  clearkey-mp4-update-disallowed-input.https.html \
+  clearkey-update-non-ascii-input.https.html \
+  clearkey-mp4-playback-temporary-events.https.html \
+  clearkey-mp4-playback-temporary-setMediaKeys-after-src.https.html \
+  clearkey-mp4-playback-temporary-setMediaKeys-after-update.https.html \
+  clearkey-mp4-playback-temporary-setMediaKeys-immediately.https.html \
+  clearkey-mp4-playback-temporary-setMediaKeys-onencrypted.https.html \
+  clearkey-mp4-playback-temporary-waitingforkey.https.html
+```
+
+The test player models temporary Clear Key sessions with CENC, AAC and
+AVC and an output without HDCP. It limits license responses to 64 KiB.
+The upstream scripts supply public test keys. FFprobe reads each matching
+key from a temporary file outside the command arguments. It decodes the
+generated DASH tracks, including the clear AAC track used by attachment
+tests. FFprobe and license parsing are confined to tests.
+
+The runner uses loopback HTTP. It has no hardware CDM, external license
+service, WPT server substitutions or full permissions policy environment.
+The encryption scheme page permits rejection of unsupported schemes, so a
+pass does not imply support for CBCS.
 
 The CENC integration tests use the pinned encrypted AAC and AVC clips.
 They compare each emitted initialization and all media fragments byte for

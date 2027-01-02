@@ -4313,6 +4313,7 @@ dependencies = [
  "cast-receiver",
  "http",
  "http-cache-semantics",
+ "mp4-atom",
  "reqwest",
  "roxmltree",
  "rquickjs",

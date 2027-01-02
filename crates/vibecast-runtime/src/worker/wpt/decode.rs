@@ -5,7 +5,7 @@ use std::io::{Seek, Write};
 use std::process::Command;
 use vibecast_mse::Presentation;
 
-pub(super) fn play(page: &Page) -> Result<Option<usize>> {
+pub(super) fn play(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>> {
     page.context
         .with(|ctx| ctx.drain_jobs().map_err(|_| Error::Script))?;
     let mut total = 0;
@@ -17,7 +17,7 @@ pub(super) fn play(page: &Page) -> Result<Option<usize>> {
         {
             break;
         }
-        let Some(count) = play_load(page)? else {
+        let Some(count) = play_load(page, player)? else {
             break;
         };
         total += count;
@@ -25,7 +25,7 @@ pub(super) fn play(page: &Page) -> Result<Option<usize>> {
     Ok((total > 0).then_some(total))
 }
 
-fn play_load(page: &Page) -> Result<Option<usize>> {
+fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>> {
     let host = &page.host;
     let mut actions = playback_actions(page)?;
     // A worker can terminate between loading and the first decoded
@@ -35,7 +35,7 @@ fn play_load(page: &Page) -> Result<Option<usize>> {
             r#"{"type":"state","data":{"playerState":"IDLE","idleReason":"INTERRUPTED"}}"#.into(),
             None,
         )?;
-        settle(page)?;
+        settle(page, player)?;
         actions = playback_actions(page)?;
     }
     let load = match actions.as_slice() {
@@ -58,6 +58,24 @@ fn play_load(page: &Page) -> Result<Option<usize>> {
     let start = load["data"]["data"]["currentTime"]
         .as_f64()
         .unwrap_or_default();
+    if player.is_some() {
+        settle(page, player)?;
+    }
+    let resolve = |id| {
+        let player = player?;
+        let attachment = &load["eme"];
+        if let Some(key) = player.key(attachment, id) {
+            return Some(key);
+        }
+        // A missing key stalls the decoder before its first frame. Deliver
+        // the player event even if no session has been created yet.
+        player.waiting(attachment)?;
+        let (event, body) = host.handle.block_on(host.next_event());
+        page.dispatch(event, body).ok()?;
+        settle(page, Some(player)).ok()?;
+        player.key(attachment, id)
+    };
+    let decode = |source: &Presentation, position| decode(source, position, &resolve);
     let Some((mut times, mut duration, mut sealed)) = decode(&source, start) else {
         return Ok(None);
     };
@@ -92,7 +110,7 @@ fn play_load(page: &Page) -> Result<Option<usize>> {
         };
         let input = serde_json::json!({"type":"state","data":data}).to_string();
         page.dispatch(input, None)?;
-        settle(page)?;
+        settle(page, player)?;
         if page
             .context
             .with(|ctx| ctx.eval::<bool, _>("wptReport.complete"))?
@@ -124,7 +142,7 @@ fn play_load(page: &Page) -> Result<Option<usize>> {
                 "playerState":"PAUSED","currentTime":data["currentTime"],"duration":sealed.then_some(duration)
             }}).to_string();
             page.dispatch(input, None)?;
-            settle(page)?;
+            settle(page, player)?;
             actions = playback_actions(page)?;
         }
         match actions.as_slice() {
@@ -181,7 +199,7 @@ fn play_load(page: &Page) -> Result<Option<usize>> {
                 if refill {
                     // The coordinator stops this load. Let receiver callbacks
                     // append at the new position and issue a replacement load.
-                    settle(page)?;
+                    settle(page, player)?;
                     break;
                 }
             }
@@ -191,7 +209,11 @@ fn play_load(page: &Page) -> Result<Option<usize>> {
     Ok(Some(count))
 }
 
-fn decode(source: &Presentation, position: f64) -> Option<(Vec<f64>, f64, bool)> {
+fn decode(
+    source: &Presentation,
+    position: f64,
+    resolve: &impl Fn(uuid::Uuid) -> Option<[u8; 16]>,
+) -> Option<(Vec<f64>, f64, bool)> {
     let ranges = source.buffered()?;
     // Decode preroll across gaps only when the requested start points
     // into the final continuous range. Never advance playback across holes.
@@ -247,7 +269,20 @@ fn decode(source: &Presentation, position: f64) -> Option<(Vec<f64>, f64, bool)>
         }
         file.rewind().ok()?;
         let webm = rep.attribute("codecs") == Some("vorbis");
-        let output = Command::new("ffprobe")
+        let mut probe = Command::new("ffprobe");
+        // Keep the public test key off argv. Only the media uses stdin.
+        let mut option;
+        if let Some(kid) = rep
+            .parent_element()?
+            .children()
+            .find_map(|n| n.attribute(("urn:mpeg:cenc:2013", "default_KID")))
+        {
+            let key = resolve(uuid::Uuid::parse_str(kid).ok()?)?;
+            option = tempfile::NamedTempFile::new().ok()?;
+            write!(option, "{}", uuid::Uuid::from_bytes(key).simple()).ok()?;
+            probe.arg("-/decryption_key").arg(option.path());
+        }
+        let output = probe
             .args([
                 "-v",
                 "error",
@@ -308,13 +343,14 @@ fn decode(source: &Presentation, position: f64) -> Option<(Vec<f64>, f64, bool)>
     (times.iter().copied().max_by(f64::total_cmp)? == last_pts).then_some((times, duration, sealed))
 }
 
-fn settle(page: &Page) -> Result<()> {
+fn settle(page: &Page, player: Option<&eme::Player>) -> Result<()> {
     let host = &page.host;
     while !host.expired()
         && !page
             .context
             .with(|ctx| ctx.eval::<bool, _>("wptReport.complete"))?
         && (host.xhr.active()
+            || player.is_some_and(eme::Player::ready)
             || page
                 .context
                 .with(|ctx| ctx.eval::<Option<u64>, _>("__delay()"))?

@@ -7,7 +7,8 @@ player-backed MediaKeys and MediaKeySession operations. Step 4 has
 headless coverage using a simulated player and a loopback license service.
 Step 2 needs a player CDM and remains unverified under headless testing.
 The browser adapter implements temporary sessions for generated DASH.
-Native decryption and playback on a real device remain unverified.
+The headless WPT player decodes public Clear Key fixtures with FFprobe.
+Widevine and playback on a real device remain unverified.
 
 ## Current MP4 coverage
 
@@ -69,11 +70,16 @@ the [WHATWG MIME parser](https://github.com/servo/rust-url/tree/main/data-url)
 and preserves the caller's original content type in `getConfiguration()`.
 Only single-codec capability entries are currently supported.
 
-The WPT player supplies a synthetic Clear Key negotiation profile for
-temporary CENC sessions with AVC and AAC. Players that advertise only
-license forwarding reject direct access with `NotSupportedError`. The [WPT player](crates/vibecast-runtime/src/worker/wpt/eme.rs)
-simulates temporary session creation and key ID requests. It cannot install
-a license or decrypt samples.
+Players that advertise only license forwarding reject direct access with
+`NotSupportedError`. The [test player](crates/vibecast-runtime/src/worker/wpt/eme.rs)
+accepts temporary Clear Key sessions for AVC and AAC. The upstream page
+answers a `keyids` or Common PSSH request with a public fixture license.
+Before decoding each representation, the test player checks the element,
+its current MediaKeys attachment and the DASH key ID. If the key is missing
+it reports `waitingforkey` and gives the page a chance to supply it.
+Only decoded frame timestamps advance playback. This covers initial key
+acquisition and source replacement. It cannot verify rotation within a
+fragment or hardware output protection.
 
 ## Direct MediaKeys transport
 

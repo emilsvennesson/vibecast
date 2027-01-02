@@ -23,6 +23,8 @@ fn media_source() {
                     "persistentState":"not-allowed","distinctiveIdentifier":"not-allowed"
                 }
             })).unwrap()];
+        let player =
+            (suite == "encrypted-media").then(|| Arc::new(eme::Player::new(profiles.clone())));
         let host = Rc::new(Host {
             page: base.join(name).unwrap(),
             capabilities: serde_json::json!({
@@ -30,7 +32,7 @@ fn media_source() {
                 "width":1920, "height":1080, "frameRates":[60], "language":"en"
             })
             .to_string(),
-            backend: (suite == "encrypted-media").then(|| Arc::new(eme::Player(profiles.clone())) as Arc<dyn vibecast_eme::backend::Backend>),
+            backend: player.clone().map(|p| p as Arc<dyn vibecast_eme::backend::Backend>),
             eme: Default::default(),
             eme_profiles: profiles,
             cookies: Default::default(),
@@ -43,8 +45,8 @@ fn media_source() {
             deadline: Cell::new(Instant::now() + TIME),
             requests: Default::default(),
         });
-        let result =
-            run_page(host).unwrap_or_else(|e| serde_json::json!({"error":format!("{e:?}")}));
+        let result = run_page(host, player.as_deref())
+            .unwrap_or_else(|e| serde_json::json!({"error":format!("{e:?}")}));
         if result["ok"] != true {
             failed += 1;
         }
@@ -53,7 +55,7 @@ fn media_source() {
     assert_eq!(failed, 0, "WPT pages with failures or incomplete results");
 }
 
-fn run_page(host: Rc<Host>) -> Result<Value> {
+fn run_page(host: Rc<Host>, player: Option<&eme::Player>) -> Result<Value> {
     let html = host.read(host.page.clone(), Resource::Document)?;
     // WPT documents do not start CAF. Service the first player command
     // directly instead of accumulating loads while waiting for CAF startup.
@@ -66,7 +68,7 @@ fn run_page(host: Rc<Host>) -> Result<Value> {
             )? {
                 return Ok(None);
             }
-            if host.xhr.active() {
+            if host.xhr.active() || player.is_some_and(eme::Player::ready) {
                 return Ok(Some(0));
             }
             Ok(ctx.eval("__delay()")?)
@@ -84,7 +86,7 @@ fn run_page(host: Rc<Host>) -> Result<Value> {
         page.tick()?;
     }
     let frames = if std::env::var("WPT_DECODE").as_deref() == Ok("1") {
-        decode::play(&page)?
+        decode::play(&page, player)?
     } else {
         None
     };
