@@ -246,6 +246,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   class SourceBuffer extends EventTarget {
     #removing = false;
     #pending = 0;
+    #transfer = null;
     #generation = 0;
     #updating = false;
     get updating() { return this.#updating; }
@@ -339,7 +340,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     }
     [cancel]() {
       this.#removing = false;
-      append(this.source.id,this.kind,null,0,Infinity,null);
+      this.#transfer = null;
+      append(this.source.id,this.kind,null);
       this.#generation++;
       pending -= this.#pending;
       this.#pending = 0;
@@ -399,21 +401,26 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
         throw new QuotaExceededError("Insufficient space for media");
       }
       if (evicted) updateRanges(source);
-      const encoded = this.#config ? data : data.toBase64();
+      // Keep just the native one-shot snapshot until the update task runs.
+      // Abort releases it even when the stale task is still queued.
+      this.#transfer = this.#config ? data : append(source.id,this.kind,data);
+      if (!this.#transfer) throw new QuotaExceededError("Cannot snapshot media");
       this.#completion = completion;
       this.#pending = size;
       pending += size;
       this.#update(()=>{
+        const transfer = this.#transfer;
+        this.#transfer = null;
         const result = this.#config
-          ? appendChunks(source.id,this.kind,this.#config.parameter,encoded,this.#start,this.#end)
-          : append(source.id,this.kind,encoded,this.#start,this.#end,this.#input);
+          ? appendChunks(source.id,this.kind,this.#config.parameter,transfer,this.#start,this.#end)
+          : transfer(this.#start,this.#end,this.#input);
         if (!result) return false;
         const [duration,groups] = result;
         const element = source.element;
         // The script supplied these bytes directly through appendBuffer.
         for (const [initDataType,group] of groups) {
           const event = new MediaEncryptedEvent("encrypted",{
-            initDataType,initData:Uint8Array.fromBase64(group).buffer,
+            initDataType,initData:group.buffer,
           });
           scheduleMedia(()=>{
             if (attached.get(element) === source) dispatch(element,event);
@@ -463,7 +470,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
           start(this.source);
         }
         if (appendFailed) {
-          append(source.id,this.kind,null,0,Infinity,null);
+          append(source.id,this.kind,null);
           if (completion) completion.reject(new DOMException("Invalid encoded data","SyntaxError"));
           else {
             queue(this,"error");

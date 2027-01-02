@@ -74,7 +74,7 @@ globalThis.__installChunks = (bytes,supportsOpusHeader) => {
       if (encrypted !== (value.cenc !== null)) throw TypeError("Mixed encryption schemes");
       size += value.payload.length;
       if (size > 16*1024*1024) throw new QuotaExceededError("Append too large");
-      return [value.type === "key",value.timestamp,value.duration,value.payload.toBase64(),value.cenc];
+      return [value.type === "key",value.timestamp,value.duration,value.payload,value.cenc];
     });
     return {size,records,encrypted};
   }

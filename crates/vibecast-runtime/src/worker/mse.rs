@@ -1,13 +1,20 @@
 //! QuickJS bindings and player resource adapter for the independent MSE engine.
+mod snapshot;
 use super::Host;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-use rquickjs::{convert::List, Ctx, Function};
+
+use rquickjs::{convert::List, function::OnceFn, Ctx, Function, TypedArray};
 use std::{rc::Rc, sync::Arc};
 use vibecast_sdk::{MediaBuffer, MediaResources};
 
 type ChunkParameters = List<(u8, Option<List<(u16, u16)>>, Option<Vec<u8>>)>;
 type SampleProtection = List<(Vec<u8>, Vec<u8>, Vec<List<(u16, u32)>>)>;
-type ChunkRecord = List<(bool, u64, u32, String, Option<SampleProtection>)>;
+type ChunkRecord<'js> = List<(
+    bool,
+    u64,
+    u32,
+    TypedArray<'js, u8>,
+    Option<SampleProtection>,
+)>;
 
 pub(super) struct Files {
     pub id: String,
@@ -51,7 +58,7 @@ impl MediaResources for Files {
 // Bound empty attachments too, even before an app allocates any buffers.
 const MEDIA_SLOTS: usize = 64;
 
-pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
+pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<()> {
     ctx.globals().set("__mediaSlots", MEDIA_SLOTS)?;
     ctx.globals()
         .set("__audioSlots", vibecast_mse::AUDIO_SLOTS.to_vec())?;
@@ -290,7 +297,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                         key,
                         timestamp_us,
                         duration_us,
-                        data: STANDARD.decode(data).ok()?,
+                        data: snapshot::copy(&data)?,
                     });
                 }
                 source.append_encoded(config, &chunks, TimeRange { start, end })?;
@@ -306,42 +313,56 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         "__appendMedia",
         Function::new(
             ctx.clone(),
-            move |id: String,
-                  kind: String,
-                  data: Option<String>,
-                  start: f64,
-                  end: f64,
-                  input: Option<String>| {
-                let sources = owner.presentations.borrow();
-                let source = sources.get(&id)?;
+            move |ctx: Ctx<'js>, id: String, kind: String, data: Option<TypedArray<'js, u8>>| {
                 let Some(data) = data else {
-                    source.abort(&kind);
-                    return Some(List((f64::NAN, Vec::new())));
+                    if let Some(source) = owner.presentations.borrow().get(&id) {
+                        source.abort(&kind);
+                    }
+                    return Ok(None);
                 };
-                if data.len() > (16 * 1024 * 1024usize).div_ceil(3) * 4 || owner.expired() {
-                    return None;
-                }
-                let bytes = STANDARD.decode(data).ok()?;
-                let window = vibecast_mse::TimeRange { start, end };
-                let mut events = Vec::new();
-                if input.as_deref() == Some("adts") {
-                    source.append_adts(&bytes, window)?;
-                } else if input.as_deref() == Some("mp3") {
-                    source.append_mp3(&bytes, window)?;
-                } else if let Some(codec) = input {
-                    let codec = vibecast_mse::WebmCodecs::from_tokens(&codec)?;
-                    for kid in source.append_webm_to(&kind, codec, &bytes, window)? {
-                        events.push(List(("webm", STANDARD.encode(kid))));
-                    }
-                } else {
-                    for group in source.append_mp4(&kind, &bytes, window)? {
-                        events.push(List(("cenc", STANDARD.encode(group))));
-                    }
-                }
-                Some(List((
-                    source.initial_duration(&kind).unwrap_or(f64::NAN),
-                    events,
-                )))
+                let Some(bytes) = snapshot::copy(&data) else {
+                    return Ok(None);
+                };
+                let owner = owner.clone();
+                Function::new(
+                    ctx,
+                    OnceFn::new(
+                        move |ctx: Ctx<'js>, start: f64, end: f64, input: Option<String>| {
+                            if owner.expired() {
+                                return None;
+                            }
+                            let sources = owner.presentations.borrow();
+                            let source = sources.get(&id)?;
+                            let window = vibecast_mse::TimeRange { start, end };
+                            let mut events = Vec::new();
+                            if input.as_deref() == Some("adts") {
+                                source.append_adts(&bytes, window)?;
+                            } else if input.as_deref() == Some("mp3") {
+                                source.append_mp3(&bytes, window)?;
+                            } else if let Some(codec) = input {
+                                let codec = vibecast_mse::WebmCodecs::from_tokens(&codec)?;
+                                for kid in source.append_webm_to(&kind, codec, &bytes, window)? {
+                                    events.push(List((
+                                        "webm",
+                                        TypedArray::new_copy(ctx.clone(), kid).ok()?,
+                                    )));
+                                }
+                            } else {
+                                for group in source.append_mp4(&kind, &bytes, window)? {
+                                    events.push(List((
+                                        "cenc",
+                                        TypedArray::new_copy(ctx.clone(), group).ok()?,
+                                    )));
+                                }
+                            }
+                            Some(List((
+                                source.initial_duration(&kind).unwrap_or(f64::NAN),
+                                events,
+                            )))
+                        },
+                    ),
+                )
+                .map(Some)
             },
         )?,
     )?;
