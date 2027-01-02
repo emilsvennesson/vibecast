@@ -1,4 +1,4 @@
-//! ISO Common Encryption metadata for intact, independently fragmented tracks.
+//! ISO Common Encryption metadata for fragmented MP4.
 //! The decoder receives the original protected sample entry and ciphertext.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mp4_atom::{Audio, Codec, Decode, Encode, FourCC, Header, SencBoxVersion, Traf, Visual};
@@ -58,6 +58,38 @@ fn headers(init: &[u8]) -> Option<Vec<(Uuid, Range<usize>)>> {
         headers.push((system, start..init.len() - boxes.len()));
     }
     Some(headers)
+}
+
+// mp4-atom cannot encode opaque sample entries. Copy the selected trak
+// and movie PSSH boxes verbatim, using the filtered defaults from the muxer.
+pub(super) fn write_movie(
+    bytes: &mut Vec<u8>,
+    movie: &[u8],
+    index: usize,
+    defaults: &mp4_atom::Mvex,
+) -> Option<()> {
+    let mut boxes = child(movie, b"moov")?;
+    let start = bytes.len();
+    bytes.extend_from_slice(b"\0\0\0\0moov");
+    let mut track = 0;
+    while !boxes.is_empty() {
+        let before = boxes;
+        let (tag, _) = next(&mut boxes)?;
+        if &tag == b"trak" {
+            track += 1;
+            if track != index + 1 {
+                continue;
+            }
+        }
+        if &tag == b"mvex" {
+            defaults.encode(bytes).ok()?;
+        } else {
+            bytes.extend_from_slice(&before[..before.len() - boxes.len()]);
+        }
+    }
+    let size = u32::try_from(bytes.len() - start).ok()?;
+    bytes[start..start + 4].copy_from_slice(&size.to_be_bytes());
+    Some(())
 }
 
 impl Protection {
@@ -142,7 +174,13 @@ impl Protection {
         ))
     }
 
-    pub fn validate(&self, traf: &Traf, moof: &[u8], default_size: u32) -> Option<()> {
+    pub fn validate(
+        &self,
+        traf: &Traf,
+        moof: &[u8],
+        track_index: usize,
+        default_size: u32,
+    ) -> Option<()> {
         let senc = traf.senc.as_ref()?;
         let [sizes] = traf.saiz.as_slice() else {
             return None;
@@ -150,10 +188,10 @@ impl Protection {
         let [offsets] = traf.saio.as_slice() else {
             return None;
         };
-        let raw = child(child(child(moof, b"moof")?, b"traf")?, b"senc")?;
+        let raw = encryption_box(moof, track_index)?;
         if senc.version != SencBoxVersion::V0
             || raw.get(..4)? != [0, 0, 0, if senc.use_subsamples { 2 } else { 0 }]
-            || offsets.offsets != [records_offset(moof)?]
+            || offsets.offsets != [records_offset(moof, raw)?]
             || sizes.aux_info != offsets.aux_info
             || sizes.aux_info.as_ref().is_some_and(|a| {
                 a.aux_info_type != FourCC::new(b"cenc") || a.aux_info_type_parameter != 0
@@ -253,8 +291,25 @@ pub(super) fn editable(mut moof: &[u8]) -> Option<()> {
 
 // The first IV follows the full box header and sample count. Use the
 // encoded layout because box order and offset widths can change on write.
-pub(super) fn records_offset(moof: &[u8]) -> Option<u64> {
-    let raw = child(child(child(moof, b"moof")?, b"traf")?, b"senc")?;
+pub(super) fn first_offset(moof: &[u8]) -> Option<u64> {
+    records_offset(moof, encryption_box(moof, 0)?)
+}
+
+fn encryption_box(moof: &[u8], mut index: usize) -> Option<&[u8]> {
+    let mut boxes = child(moof, b"moof")?;
+    while !boxes.is_empty() {
+        let (tag, body) = next(&mut boxes)?;
+        if &tag == b"traf" {
+            if index == 0 {
+                return child(body, b"senc");
+            }
+            index -= 1;
+        }
+    }
+    None
+}
+
+fn records_offset(moof: &[u8], raw: &[u8]) -> Option<u64> {
     let records = raw.get(8..)?;
     Some((records.as_ptr() as usize - moof.as_ptr() as usize) as u64)
 }

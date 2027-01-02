@@ -320,3 +320,106 @@ fn separate_tracks_keep_distinct_key_ids_across_manifest_refreshes() {
         }
     }
 }
+
+// Combine one fragment from each pinned stream. Both use track 1, version
+// zero tkhd and a single run. Preserve each track's original media bytes.
+fn multiplexed() -> (Vec<u8>, Vec<u8>) {
+    let video = clip("video");
+    let mut audio = clip("audio");
+    for (tag, field) in [(b"tkhd", 20), (b"trex", 12), (b"tfhd", 12)] {
+        let start = offset(&audio, tag) + field;
+        audio[start..start + 4].copy_from_slice(&2u32.to_be_bytes());
+    }
+    let mut init = video[..offset(&video, b"sidx")].to_vec();
+    let trex = box_bytes(&audio, b"trex");
+    let trak = box_bytes(&audio, b"trak");
+    let mvex = offset(&init, b"mvex");
+    let end = mvex + box_bytes(&init, b"mvex").len();
+    init.splice(end..end, trex.iter().copied());
+    init[mvex..mvex + 4].copy_from_slice(&((end - mvex + trex.len()) as u32).to_be_bytes());
+    init.extend_from_slice(trak);
+    let movie = offset(&init, b"moov");
+    let size = (init.len() - movie) as u32;
+    init[movie..movie + 4].copy_from_slice(&size.to_be_bytes());
+
+    let mut fragment = box_bytes(&video, b"moof").to_vec();
+    let audio_start = fragment.len();
+    fragment.extend_from_slice(box_bytes(&audio, b"traf"));
+    let size = fragment.len() as u32;
+    fragment[..4].copy_from_slice(&size.to_be_bytes());
+    // Version 1 saio with auxiliary type and one 64-bit offset.
+    let aux = audio_start + offset(&fragment[audio_start..], b"saio") + 24;
+    let iv = audio_start + offset(&fragment[audio_start..], b"senc") + 16;
+    fragment[aux..aux + 8].copy_from_slice(&(iv as u64).to_be_bytes());
+    for (start, clip) in [(0, &video), (audio_start, &audio)] {
+        let run = start + offset(&fragment[start..], b"trun") + 16;
+        let pos = fragment.len() as u32 + 8;
+        fragment[run..run + 4].copy_from_slice(&pos.to_be_bytes());
+        fragment.extend_from_slice(box_bytes(clip, b"mdat"));
+    }
+    (init, fragment)
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn muxed_tracks_rebase_auxiliary_offsets_independently() {
+    let (init, fragment) = multiplexed();
+    let source = Presentation::default();
+    source
+        .append("mux", &init)
+        .expect("protected initialization");
+    let mut invalid = fragment.clone();
+    let second = offset(&fragment, b"traf") + box_bytes(&fragment, b"traf").len();
+    let aux = second + offset(&fragment[second..], b"saio") + 31;
+    invalid[aux] ^= 1;
+    assert!(source.append("mux", &invalid).is_none());
+    assert!(source.read(source.entry()).is_none());
+    for chunk in fragment.chunks(701) {
+        source.append("mux", chunk).expect("protected fragment");
+    }
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    for kind in ["audio", "video"] {
+        let set = doc
+            .descendants()
+            .find(|n| n.attribute("contentType") == Some(kind))
+            .unwrap();
+        let template = set
+            .descendants()
+            .find(|n| n.has_tag_name("SegmentTemplate"))
+            .unwrap();
+        let single = source
+            .read(template.attribute("initialization").unwrap())
+            .unwrap()
+            .0;
+        assert!(box_bytes(&single, b"pssh") == box_bytes(&init, b"pssh"));
+        let time = template
+            .descendants()
+            .find(|n| n.has_tag_name("S"))
+            .unwrap()
+            .attribute("t")
+            .unwrap();
+        let output = source
+            .read(&template.attribute("media").unwrap().replace("$Time$", time))
+            .unwrap()
+            .0;
+        let original = clip(kind);
+        assert!(box_bytes(&single, b"sinf") == box_bytes(&original, b"sinf"));
+        assert!(records(&output) == records(&original[offset(&original, b"moof")..]));
+        let replay = Presentation::default();
+        replay.append(kind, &single).unwrap();
+        replay.append(kind, &output).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn video_only_mux_keeps_encrypted_samples() {
+    let source = Presentation::default();
+    let input = clip("video");
+    source.append("mux", &input).unwrap();
+    let output = first_segment(&source);
+    assert!(records(&output) == records(&input[offset(&input, b"moof")..]));
+    source.remove_track("mux");
+    assert_eq!(source.retained_bytes(), 0);
+}

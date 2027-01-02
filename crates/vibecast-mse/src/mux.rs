@@ -1,10 +1,10 @@
 //! Split a multiplexed MP4 SourceBuffer into the same elementary track
 //! storage used for separate buffers. All byte offsets refer to the input moof.
 use super::{
-    payload::Payload, trim::encode_fragment, Bytes, BytesMut, Fragment, Init, State, TimeRange,
-    AUDIO_SLOTS, LIMIT,
+    cenc, payload::Payload, trim::encode_fragment, Bytes, BytesMut, Fragment, Init, State,
+    TimeRange, AUDIO_SLOTS, LIMIT,
 };
-use mp4_atom::{Decode, Encode, Header, Moof, Moov};
+use mp4_atom::{Codec, Decode, Encode, FourCC, Header, Moof, Moov};
 
 #[derive(Default)]
 pub(super) struct Input {
@@ -60,12 +60,16 @@ impl State {
                     let mut tracks = std::collections::BTreeMap::new();
                     let count = moov.trak.len();
                     let mut remaining = LIMIT.checked_sub(self.used + pending.len() - end)?;
-                    for trak in std::mem::take(&mut moov.trak) {
-                        let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
+                    for (index, trak) in std::mem::take(&mut moov.trak).into_iter().enumerate() {
+                        let codecs = trak.mdia.minf.stbl.stsd.codecs.as_slice();
+                        let kind = match codecs {
+                            [Codec::Unknown(tag, _)] if *tag == FourCC::new(b"enca") => "audio",
+                            [Codec::Unknown(tag, _)] if *tag == FourCC::new(b"encv") => "video",
                             [entry] if entry.audio().is_some() => "audio",
                             [entry] if entry.visual().is_some() => "video",
                             _ => return None,
                         };
+                        let protected = matches!(codecs, [Codec::Unknown(..)]);
                         let mut single = moov.clone();
                         let track_id = trak.tkhd.track_id;
                         single.trak.push(trak);
@@ -78,9 +82,18 @@ impl State {
                             return None;
                         }
                         let mut bytes = pending[..pos].to_vec();
-                        single.encode(&mut bytes).ok()?;
+                        if protected {
+                            cenc::write_movie(
+                                &mut bytes,
+                                &pending[pos..end],
+                                index,
+                                single.mvex.as_ref()?,
+                            )?;
+                        } else {
+                            single.encode(&mut bytes).ok()?;
+                        }
                         remaining = remaining.checked_sub(bytes.len())?;
-                        let mut init = Init::parse(kind, single)?;
+                        let mut init = Init::parse_mp4(kind, single, &bytes)?;
                         init.check_video(self.video_limits.as_ref())?;
                         init.bytes = bytes.into();
                         let id = init.defaults.track_id;
@@ -122,12 +135,29 @@ impl State {
                     if !(1..=self.tracks.len()).contains(&moof.traf.len()) {
                         return None;
                     }
+                    let lookup = |id| {
+                        self.tracks
+                            .values()
+                            .filter_map(|t| t.init.as_ref())
+                            .find(|i| i.defaults.track_id == id)
+                    };
                     let payload = Payload::new(pos, &moof, |id| {
-                        self.tracks.values().find_map(|track| {
-                            let defaults = &track.init.as_ref()?.defaults;
-                            (defaults.track_id == id).then_some(defaults.default_sample_size)
-                        })
+                        Some(lookup(id)?.defaults.default_sample_size)
                     })?;
+                    if moof.traf.iter().any(|t| t.senc.is_some()) {
+                        cenc::editable(&pending[pos + header..end])?;
+                        for (index, traf) in moof.traf.iter().enumerate() {
+                            let init = lookup(traf.tfhd.track_id)?;
+                            if let Some(protection) = &init.protection {
+                                protection.validate(
+                                    traf,
+                                    &pending[pos..end],
+                                    index,
+                                    init.defaults.default_sample_size,
+                                )?;
+                            }
+                        }
+                    }
                     parser.fragment = Some((moof, payload));
                 }
                 b"mdat" => {
@@ -176,7 +206,9 @@ impl State {
                 let init = t.init.as_ref()?;
                 (init.defaults.track_id == h.track_id).then_some((kind.clone(), init))
             })?;
-            if inputs.iter().any(|(k, _, _)| k == &kind) || !traf.saio.is_empty() {
+            if inputs.iter().any(|(k, _, _)| k == &kind)
+                || (!traf.saio.is_empty() && init.protection.is_none())
+            {
                 return None;
             }
             let data = payload.collect(index, body);

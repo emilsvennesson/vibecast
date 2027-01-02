@@ -1,8 +1,8 @@
 # Encrypted Media Extensions in Vibecast
 
-**Status** — Step 1 is in progress. The [CENC tests](crates/vibecast-mse/tests/cenc.rs)
-verify separate protected AAC and AVC tracks from WPT through generated
-DASH. JavaScript EME sessions and licensed playback remain unverified.
+**Status** — The [CENC tests](crates/vibecast-mse/tests/cenc.rs) cover step 1
+for separate and multiplexed AAC and AVC from WPT through generated DASH.
+JavaScript EME sessions and licensed playback remain unverified.
 
 ## Current MP4 coverage
 
@@ -20,8 +20,14 @@ offsets and cuts rebuild media and auxiliary offsets. A cut that would lose
 fragment-local PSSH data or require clear AAC silence fails without
 replacing the buffered media.
 
-Protected mux splitting, other encryption schemes, key rotation and CDM
-playback still need work.
+The multiplexed path validates each track against the original movie
+fragment before splitting. It retains the protected track and movie PSSH
+boxes, filters track defaults and recalculates both offsets in each output.
+Tests combine two WPT tracks with separate media data boxes and reappend
+both generated streams independently. Invalid offsets on either track
+prevent publication of the entire fragment.
+
+Other encryption schemes, key rotation and CDM playback still need work.
 
 ## Decision
 

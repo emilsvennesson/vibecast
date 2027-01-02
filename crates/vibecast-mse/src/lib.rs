@@ -159,6 +159,26 @@ impl Fragment {
 }
 
 impl Init {
+    fn parse_mp4(kind: &str, mut moov: Moov, bytes: &[u8]) -> Option<Self> {
+        let entry = moov
+            .trak
+            .first_mut()?
+            .mdia
+            .minf
+            .stbl
+            .stsd
+            .codecs
+            .first_mut()?;
+        let Codec::Unknown(tag, data) = entry else {
+            return Self::parse(kind, moov);
+        };
+        let (protection, codec) = cenc::Protection::parse(kind, *tag, data, bytes)?;
+        *entry = codec;
+        let mut init = Self::parse(kind, moov)?;
+        init.protection = Some(protection);
+        Some(init)
+    }
+
     fn parse(kind: &str, moov: Moov) -> Option<Self> {
         let [track] = moov.trak.as_slice() else {
             return None;
@@ -552,30 +572,9 @@ impl Track {
             match &<[u8; 4]>::from(header.kind) {
                 b"ftyp" if self.scanned == len => (),
                 b"moov" if self.pending.get(4..8) == Some(b"ftyp") => {
-                    let mut moov = Moov::decode(&mut atom).ok()?;
-                    let entry = moov
-                        .trak
-                        .first_mut()?
-                        .mdia
-                        .minf
-                        .stbl
-                        .stsd
-                        .codecs
-                        .first_mut()?;
-                    let protection = if let Codec::Unknown(tag, data) = entry {
-                        let (protection, codec) = cenc::Protection::parse(
-                            kind,
-                            *tag,
-                            data,
-                            &self.pending[..self.scanned],
-                        )?;
-                        *entry = codec;
-                        Some(protection)
-                    } else {
-                        None
-                    };
-                    let mut init = Init::parse(kind, moov)?;
-                    init.protection = protection;
+                    let moov = Moov::decode(&mut atom).ok()?;
+                    let init_bytes = &self.pending[..self.scanned];
+                    let mut init = Init::parse_mp4(kind, moov, init_bytes)?;
                     init.check_video(limits)?;
                     if self.init.as_ref().is_some_and(|old| !old.accepts(&init)) {
                         return None;
@@ -605,6 +604,7 @@ impl Track {
                         protection.validate(
                             moof.traf.first()?,
                             raw,
+                            0,
                             init.defaults.default_sample_size,
                         )?;
                     }

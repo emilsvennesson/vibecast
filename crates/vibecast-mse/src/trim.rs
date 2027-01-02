@@ -567,7 +567,7 @@ pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
         let [saio] = moof.traf[0].saio.as_mut_slice() else {
             return None;
         };
-        saio.offsets = vec![cenc::records_offset(&bytes)?];
+        saio.offsets = vec![cenc::first_offset(&bytes)?];
     }
     let size = bytes.len();
     bytes.clear();
