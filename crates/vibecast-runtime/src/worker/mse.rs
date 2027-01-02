@@ -57,6 +57,28 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     )?;
     let owner = host.clone();
     ctx.globals().set(
+        "__mediaTrackInfo",
+        Function::new(ctx.clone(), move |id: String, kind: String| {
+            let sources = owner.presentations.borrow();
+            let (number, language) = sources.get(&id)?.track_info(&kind)?;
+            // Separate MP4 files can both use track ID 1.
+            Some(vec![format!("{kind}-{number}"), language])
+        })?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
+        "__selectMediaTrack",
+        Function::new(
+            ctx.clone(),
+            move |id: String, kind: String, selected: bool| {
+                if let Some(source) = owner.presentations.borrow().get(&id) {
+                    source.select_track(&kind, selected);
+                }
+            },
+        )?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
         "__videoDimensions",
         Function::new(ctx.clone(), move |id: String, position: f64| {
             let sources = owner.presentations.borrow();

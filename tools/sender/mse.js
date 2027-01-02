@@ -48,6 +48,18 @@ context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if (event.data.selection) {
+      step = "track selection";
+      const audio = video.audioTracks[0], picture = video.videoTracks[0];
+      if (audio !== buffers.at(-1).audioTracks.getTrackById(audio.id) ||
+          picture !== buffers[0].videoTracks.getTrackById(picture.id) ||
+          audio.id === picture.id) throw Error("track identity");
+      audio.enabled = event.data.selection.includes("audio");
+      picture.selected = event.data.selection.includes("video");
+      reply({type:"selection",active:source.activeSourceBuffers.length,
+        selected:video.videoTracks.selectedIndex});
+      return;
+    }
     if (event.data.sizes) {
       reply({type:"sizes",sizes});
       return;

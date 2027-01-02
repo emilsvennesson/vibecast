@@ -502,6 +502,7 @@
     },
   });
   proto.load = function() {
+    mediaSource.reload(this);
     this.readyState = 0;
     if (activeElement === this && !this.getAttribute("src")) {
       activeElement = null;

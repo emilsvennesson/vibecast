@@ -58,6 +58,11 @@ for scenario in mse mse-switch mse-mux mse-window mse-seek; do
 done
 ```
 
+The simulated `mse` and `mse-mux` scenarios also exercise track selection.
+The receiver app disables audio, switches to audio only and restores both
+tracks. The sender checks the track lists, active buffers and the DASH
+adaptation sets served over HTTP after each change.
+
 With `test queue --chrome "$CHROME" --cors`, the origin serves separate
 manifest and segment paths for a DASH to DASH to HLS queue. For each
 transition, the test requires a segment request during playback of the prior

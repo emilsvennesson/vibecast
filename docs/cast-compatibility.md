@@ -520,12 +520,21 @@ A new attachment using a revoked URL or an already attached source
 reports `NETWORK_NO_SOURCE` and `MEDIA_ERR_SRC_NOT_SUPPORTED` on the
 requesting element. The original element can continue playback.
 
-`sourceBuffers` lists all attached buffers. Each track joins
-`activeSourceBuffers` when its initialization segment arrives. Once all
-tracks have initialized, the element enters `HAVE_METADATA` and queues
-`loadedmetadata` before player startup. Removing a buffer cancels pending
-updates and releases that track's cached bytes. Track selection changes
-within a buffer remain unsupported.
+`sourceBuffers` lists all attached buffers. An initialization segment
+populates `audioTracks` and `videoTracks` on both the source buffer and
+the media element. Both lists reference the same track objects. The runtime
+uses the MP4 language and prefixes each track ID with its kind because
+separate files can reuse IDs. Once all buffers have initialized, the
+element enters `HAVE_METADATA` and queues `loadedmetadata`.
+
+The current engine supports one audio track and one video track.
+`AudioTrack.enabled` and `VideoTrack.selected` control which tracks appear
+in the next DASH manifest. A multiplexed buffer stays in
+`activeSourceBuffers` while either track is active. Disabling tracks keeps
+their stored samples available for reactivation. Removing a buffer cancels
+pending updates, detaches its tracks and releases cached bytes. Changes
+cannot recall media already fetched by a player. A player that has stopped
+refreshing a static manifest may retain its previous selection.
 
 For an infinite duration, `setLiveSeekableRange()` extends the element's
 seekable interval to cover both the requested range and any buffered data.

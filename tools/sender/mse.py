@@ -245,6 +245,20 @@ def exercise(cast, origin, player, recover):
             print("PASS rolling MSE, stable URLs, evicted segments and retained playback")
             return
     else:
+        if not player and not origin.switch:
+            for selection in (["video"], ["audio"], ["audio", "video"]):
+                channel = send(cast, "urn:x-cast:test.fragments", {"selection": selection})
+                try:
+                    wait_for("receiver track selection", lambda: bool(channel.received))
+                    result = channel.received["selection"]
+                    assert result["active"] == (1 if origin.muxed else len(selection))
+                    assert result["selected"] == (0 if "video" in selection else -1)
+                    with urlopen(origin.mpd_url, timeout=5) as reply:
+                        periods = ElementTree.fromstring(reply.read())
+                    kinds = [t.attrib["contentType"] for t in periods.findall(".//{*}AdaptationSet")]
+                    assert sorted(kinds) == selection, kinds
+                finally:
+                    cast.unregister_handler(channel)
         if not player and not origin.muxed:
             original = inspect_mpd(origin, 6, False)
             # Compare the actual compressed packets delivered over the bridge.

@@ -828,6 +828,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("tracks.js"))?;
         ctx.eval::<(), _>(include_str!("breaks.js"))?;
         ctx.eval::<(), _>(include_str!("queue.js"))?;
+        ctx.eval::<(), _>(include_str!("media_tracks.js"))?;
         ctx.eval::<(), _>(include_str!("mse.js"))?;
         ctx.eval::<(), _>(include_str!("receiver.js"))?;
         let selector = Selector::parse("script").map_err(|_| Error::Invalid)?;

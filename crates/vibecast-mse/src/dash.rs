@@ -9,7 +9,7 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     let mut end = 0.0_f64;
     let mut common_end = f64::INFINITY;
     let mut last_start = 0.0_f64;
-    for track in state.tracks.values() {
+    for track in state.tracks.values().filter(|t| !t.disabled) {
         let tail = &track.segments.last()?.0;
         let scale = f64::from(track.init.as_ref()?.scale);
         last_start = last_start.max(tail.last_pts as f64 / scale);
@@ -59,7 +59,7 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     // Build periods from retained media, not from initialization arrival.
     // Replacing, removing or reappending fragments can change the boundaries.
     let mut starts = vec![0.];
-    if let Some(video) = state.tracks.get("video") {
+    if let Some(video) = state.tracks.get("video").filter(|t| !t.disabled) {
         let scale = f64::from(video.init.as_ref()?.scale);
         for pair in video.segments.windows(2) {
             if pair[0].0.init_id != pair[1].0.init_id {
@@ -81,7 +81,9 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
             }
             period.write_inner_content(|w| {
                 for (kind, track) in &state.tracks {
-                    write_track(w, kind, track, start, stop)?;
+                    if !track.disabled {
+                        write_track(w, kind, track, start, stop)?;
+                    }
                 }
                 Ok(())
             })?;

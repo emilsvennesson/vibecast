@@ -35,6 +35,7 @@ struct State {
 
 #[derive(Clone, Default)]
 struct Track {
+    disabled: bool,
     decode_bias: i64,
     last_decode: Option<(u64, u32)>,
     pending: BytesMut,
@@ -50,6 +51,7 @@ struct Track {
 
 #[derive(Clone)]
 struct Init {
+    language: String,
     id: u64,
     duration: f64,
     bytes: Bytes,
@@ -153,6 +155,7 @@ impl Init {
             _ => return None,
         }
         Some(Self {
+            language: track.mdia.mdhd.language.clone(),
             id: 0,
             description,
             media_time,
@@ -461,8 +464,12 @@ impl Track {
 }
 
 impl State {
-    fn buffered(&self) -> Vec<TimeRange> {
-        let mut tracks = self.tracks.values().map(Track::ranges);
+    fn buffered(&self, include_disabled: bool) -> Vec<TimeRange> {
+        let mut tracks = self
+            .tracks
+            .values()
+            .filter(|track| include_disabled || !track.disabled)
+            .map(Track::ranges);
         let mut first = tracks.next().unwrap_or_default();
         let Some(mut second) = tracks.next() else {
             return first;
@@ -496,11 +503,30 @@ impl State {
 }
 
 impl Presentation {
+    /// MP4 track ID and language from the initialization segment.
+    pub fn track_info(&self, kind: &str) -> Option<(u32, String)> {
+        let state = self.0.lock().ok()?;
+        let init = state.tracks.get(kind)?.init.as_ref()?;
+        Some((init.defaults.track_id, init.language.clone()))
+    }
+
+    /// Keep disabled tracks buffered so they can be enabled again without a new append.
+    pub fn select_track(&self, kind: &str, selected: bool) {
+        if let Ok(mut state) = self.0.lock() {
+            if let Some(track) = state.tracks.get_mut(kind) {
+                track.disabled = !selected;
+            }
+        }
+    }
+
     /// Dimensions of the video at the playhead. Keep the last frame in a
     /// gap or at EOF and use initialization metadata before the first frame.
     pub fn video_dimensions(&self, position: f64) -> Option<(u16, u16)> {
         let state = self.0.lock().ok()?;
         let track = state.tracks.get("video")?;
+        if track.disabled {
+            return None;
+        }
         let init = track.init.as_ref()?;
         let next = track
             .segments
@@ -516,7 +542,7 @@ impl Presentation {
             return Vec::new();
         };
         let ranges = if kind.is_empty() || kind == "mux" {
-            state.buffered()
+            state.buffered(kind == "mux")
         } else {
             state
                 .tracks
@@ -737,6 +763,7 @@ impl Presentation {
             used += init.as_ref().map_or(0, |i| i.bytes.len());
             *track = Track {
                 init,
+                disabled: track.disabled,
                 ..Default::default()
             };
         }
@@ -773,7 +800,7 @@ impl Presentation {
     }
 
     pub fn buffered(&self) -> Option<Vec<TimeRange>> {
-        Some(self.0.lock().ok()?.buffered())
+        Some(self.0.lock().ok()?.buffered(false))
     }
 
     pub fn read(&self, name: &str) -> Option<(Bytes, &'static str)> {
@@ -841,6 +868,7 @@ mod tests {
     fn track() -> Track {
         Track {
             init: Some(Init {
+                language: "eng".into(),
                 id: 0,
                 duration: f64::INFINITY,
                 description: Stsd::default(),
@@ -1005,6 +1033,42 @@ mod tests {
         assert!(source.append("audio", &next).is_none());
         assert!(source.read("audio.m3u8").is_none());
         assert!(source.read("index.m3u8").is_none());
+    }
+
+    #[test]
+    fn selection_filters_playback_without_discarding_buffered_samples() {
+        let source = Presentation::default();
+        for kind in ["audio", "video"] {
+            let mut t = track();
+            let init = t.init.as_mut().unwrap();
+            init.media_time = 0;
+            init.scale = 1024;
+            source.0.lock().unwrap().tracks.insert(kind.into(), t);
+            source.append(kind, &fragment(0)).unwrap();
+        }
+        source.append("video", &fragment(3072)).unwrap();
+        let manifest =
+            || String::from_utf8(source.read(source.entry()).unwrap().0.to_vec()).unwrap();
+        assert_eq!(source.ranges(""), [0., 3.]);
+        let bytes = source.retained_bytes();
+        source.select_track("audio", false);
+        assert_eq!(source.ranges("audio"), [0., 3.]);
+        assert_eq!(source.ranges(""), [0., 6.]);
+        assert!(!manifest().contains("audio/mp4"));
+        assert!(manifest().contains("video/mp4"));
+        source.select_track("video", false);
+        assert!(source.buffered().unwrap().is_empty());
+        assert!(source.read(source.entry()).is_none());
+        source.select_track("audio", true);
+        assert_eq!(source.ranges(""), [0., 3.]);
+        assert!(manifest().contains("audio/mp4"));
+        assert!(!manifest().contains("video/mp4"));
+        assert_eq!(source.retained_bytes(), bytes);
+        assert!(source.reset());
+        for kind in ["audio", "video"] {
+            source.append(kind, &fragment(0)).unwrap();
+        }
+        assert!(!manifest().contains("video/mp4"));
     }
 
     #[test]

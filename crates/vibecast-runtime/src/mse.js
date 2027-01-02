@@ -49,7 +49,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   }
   function start(source) {
     const el = source.element;
-    if (el.error || !source.requested || source.sent || !el.buffered.length) return;
+    if (el.error || !source.requested || source.sent || !el.buffered.length ||
+        ![...source.sourceBuffers].every(initialized)) return;
     if (source.refill != null) {
       let i = 0;
       while (i < el.buffered.length && el.buffered.end(i) <= el.currentTime) i++;
@@ -88,8 +89,10 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     resize(source.element);
     const tracks = [...source.sourceBuffers];
     for (const b of tracks) b[snapshot] = ranges(mediaRanges(source.id,b.kind));
-    source.element.buffered = tracks.every(b => b.buffered.length)
-      ? ranges(mediaRanges(source.id,"")) : ranges();
+    const active = source.activeSourceBuffers;
+    // A muxed buffer contributes its full range while either track is active.
+    source.element.buffered = active.length > 1 ? ranges(mediaRanges(source.id,""))
+      : active[0]?.buffered ?? ranges();
     if (finalDuration != null) {
       setDuration(source,finalDuration);
     } else if (source.element.buffered.length || !Number.isNaN(source.duration)) {
@@ -211,13 +214,11 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#update(()=>{
         const duration = append(source.id,this.kind,encoded,this.#start,this.#end);
         if (this.#mode === "sequence") this.#offset = timing(source.id,this.kind,null,null);
-        const active = source.activeSourceBuffers;
-        if (duration != null && !Number.isNaN(duration) && ![...active].includes(this)) {
+        if (duration != null && !Number.isNaN(duration) && !initialized(this)) {
           if (Number.isNaN(source.duration)) setDuration(source,duration);
-          const order = [...source.sourceBuffers];
-          const index = [...active].filter(b=>order.indexOf(b)<order.indexOf(this)).length;
-          changeList(active,index,0,this);
-          if (active.length === order.length && source.element.readyState === HTMLMediaElement.HAVE_NOTHING) {
+          tracks.add(this);
+          updateActive(this);
+          if ([...source.sourceBuffers].every(initialized) && source.element.readyState === HTMLMediaElement.HAVE_NOTHING) {
             source.element.readyState = HTMLMediaElement.HAVE_METADATA;
             queue(source.element,"loadedmetadata");
           }
@@ -262,6 +263,25 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       });
     }
   }
+  const initialized = b => b.audioTracks.length || b.videoTracks.length;
+  function updateActive(buffer) {
+    const active = buffer.source.activeSourceBuffers;
+    const index = [...active].indexOf(buffer);
+    if (buffer.audioTracks[0]?.enabled || buffer.videoTracks[0]?.selected) {
+      if (index >= 0) return;
+      const order = [...buffer.source.sourceBuffers];
+      const before = [...active].filter(b=>order.indexOf(b)<order.indexOf(buffer)).length;
+      changeList(active,before,0,buffer);
+    } else if (index >= 0) {
+      changeList(active,index,1);
+    }
+  }
+  const tracks = __installMediaTracks(SourceBuffer,buffer => {
+    updateActive(buffer);
+    updateRanges(buffer.source);
+    start(buffer.source);
+  });
+  delete globalThis.__installMediaTracks;
   function bufferKind(type) {
     if (typeof type !== "string") return;
     const match = /^(video|audio)\/mp4\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))$/.exec(type.trim().toLowerCase());
@@ -317,6 +337,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       const index = [...this.sourceBuffers].indexOf(buffer);
       if (index < 0) throw new DOMException("Buffer is not attached","NotFoundError");
       buffer[cancel]();
+      tracks.remove(buffer);
       removeTrack(this.id,buffer.kind);
       const active = [...this.activeSourceBuffers].indexOf(buffer);
       if (active >= 0) changeList(this.activeSourceBuffers,active,1);
@@ -373,7 +394,10 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       attached.delete(el);
       sizes.delete(el);
       old.readyState = "closed";
-      for (const buffer of old.sourceBuffers) buffer[cancel]();
+      for (const buffer of old.sourceBuffers) {
+        buffer[cancel]();
+        tracks.remove(buffer);
+      }
       changeList(old.activeSourceBuffers,0,old.activeSourceBuffers.length);
       changeList(old.sourceBuffers,0,old.sourceBuffers.length);
       end(old.id,true);
@@ -461,5 +485,10 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     start(active);
     return true;
   }
-  return {play,seek,resize};
+  function reload(el) {
+    if (!attached.has(el)) return;
+    stop(el);
+    attach(el);
+  }
+  return {play,seek,resize,reload};
 };
