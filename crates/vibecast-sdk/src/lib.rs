@@ -122,6 +122,15 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
+/// A client-stitched clip failed, but the programme can continue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakClipError {
+    /// The VAST request yielded no playable creative.
+    Resolution,
+    /// The player exhausted the clip's available renditions.
+    Playback,
+}
+
 /// Outcome of an app custom-namespace message handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageDisposition {
@@ -228,6 +237,9 @@ pub trait AppSession: Send + Sync {
 
     /// Associate creative information with generated VAST clip IDs.
     async fn vast_creatives(&self, _ctx: &AppContext, _data: Value) {}
+
+    /// Report a failed clip independently of any VAST tracking URLs.
+    async fn on_break_clip_error(&self, _ctx: &AppContext, _error: BreakClipError) {}
 
     /// Return the tracking URLs the host should send for this event.
     async fn vast_tracking(&self, _ctx: &AppContext, urls: Vec<String>) -> Vec<String> {

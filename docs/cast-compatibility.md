@@ -745,10 +745,18 @@ rendition retry suppresses a terminal playback error. The simulated
 sender tests exercise both empty and failed ads and check programme
 resumption, URL privacy and duplicate player reports.
 
-Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
+The runtime reports recoverable [CAF errors](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.events#.DetailedErrorCode)
+independently of beacon delivery. A VAST request that yields no playable
+creative emits BREAK_CLIP_LOADING_ERROR, even without an error URL. An
+individual clip that exhausts its renditions emits MEDIA_UNKNOWN before a
+reserve ad or programme resumes. These mappings are Vibecast policy.
+No error object or player diagnostic crosses into the app. A successful
+rendition retry or a wrapper fallback inside a playable VAST response
+produces no extra receiver error.
 
-- Extend error events beyond interceptor failures to VAST resolution and
-  exhausted playback retries. Add more tracking macros.
+Remaining [ad support](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
+
+- Add more tracking macros.
 - Check VP9 and AV1 level constraints when players can report them.
 
 ### Tracks and live media

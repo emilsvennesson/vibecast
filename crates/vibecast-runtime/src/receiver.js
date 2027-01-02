@@ -1141,6 +1141,9 @@
       result = await command(event.data,event.senderId);
     } else if (event.type === "vastCreatives") {
       ads.setCreatives(event.data);
+    } else if (event.type === "breakClipError") {
+      await emit(new events.ErrorEvent(events.DetailedErrorCode[event.code],
+        undefined,undefined,events.ErrorSeverity.RECOVERABLE));
     } else if (event.type === "vastTracking") {
       result = await ads.tracking(event.urls);
     } else if (event.type === "resolveBreak") {

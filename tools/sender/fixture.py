@@ -154,6 +154,9 @@ class Origin(BaseHTTPRequestHandler):
                   <Error>{root}/track/wrapper-failed-[ERRORCODE]</Error>
                   <VASTAdTagURI>{root}/failed.xml</VASTAdTagURI>
                 </Wrapper></Ad></VAST></v:VASTAdData></v:AdSource>
+              </v:AdBreak>
+              <v:AdBreak timeOffset="00:00:55" breakId="unplayable" breakType="linear">
+                <v:AdSource><v:VASTAdData><VAST><Ad><InLine><Creatives/></InLine></Ad></VAST></v:VASTAdData></v:AdSource>
               </v:AdBreak></v:VMAP>""".encode()
         elif self.path == "/reserve.xml?at=00%3A00%3A45.000":
             self.server.reserve_requests += 1
@@ -935,9 +938,9 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
         assert status(peer)["mediaSessionId"] == entry["mediaSessionId"]
         expected = ["inline", "start", "wrapper-start", "pause", "resume", "skip"] + ([] if dynamic else ["wrapper"])
         schedule = status(peer)["media"]["breaks"]
-        assert [br["position"] for br in schedule] == [0, 12, 36, 45, 50], schedule
+        assert [br["position"] for br in schedule] == [0, 12, 36, 45, 50, 55], schedule
         assert schedule[0]["isWatched"] and schedule[1]["id"] == "middle"
-        assert len({br["id"] for br in schedule}) == 5
+        assert len({br["id"] for br in schedule}) == 6
         for index, target in enumerate((15, 40), 1):
             origin.short_ad.clear()
             origin.failed_ad.clear()
@@ -970,6 +973,10 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
             assert entry["mediaSessionId"] == session_id == status(cast)["mediaSessionId"]
             assert entry["breakStatus"]["breakId"] == "pod"
             assert origin.reserve_requests == int(index >= 2)
+            if dynamic:
+                # The earlier rendition retry and wrapper fallback recovered.
+                expected_errors = [[100, 1, True]] if index >= 2 else []
+                assert entry["customData"].get("failures", []) == expected_errors
             if index == 2 and not player:
                 assert origin.pod_attempts == ["ad-error.wav", "terminal-error.wav"]
             assert entry["media"]["breaks"][3]["breakClipIds"] == pod
@@ -981,6 +988,7 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
                 if dynamic:
                     assert entry["customData"] == {
                         "title": title, "creative": f"part-{part}", "ad": f"campaign-{part}",
+                        "failures": expected_errors,
                     }
             assert "/track/" not in json.dumps(entry)
             media_request(peer, "SKIP_AD")
@@ -993,6 +1001,15 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
                  52 <= status(cast)["currentTime"] < 56)
         assert "/track/" not in json.dumps(status(peer))
         expected.extend(["failed-405", "wrapper-failed-405"])
+        if dynamic:
+            # One failed clip can send multiple beacons and duplicate player reports.
+            assert status(peer)["customData"]["failures"] == [[100, 1, True]] * 2
+        media_request(peer, "SEEK", currentTime=56)
+        wait_for("programme after unresolved VAST", lambda: playing(None) and
+                 56 <= status(cast)["currentTime"] < 60)
+        if dynamic:
+            # A failed VAST request without any Error URL still reaches the app.
+            assert status(peer)["customData"]["failures"] == [[100, 1, True]] * 2 + [[901, 1, True]]
         urls = sorted("/track/" + key + ("?ok" if dynamic else "") for key in expected)
         wait_for("VAST tracking", lambda: len(origin.beacons) >= len(urls))
         assert sorted(origin.beacons) == urls, origin.beacons

@@ -290,6 +290,7 @@ enum AppJob {
     Display(DisplayState),
     SystemVolume(f64, bool),
     ResolveBreak(stitched::Resolution),
+    BreakClipErrors(vibecast_sdk::BreakClipError, usize),
     Tracking(Vec<String>),
     Creatives(Value),
     Prepare(u64, Box<LoadRequest>),
@@ -388,6 +389,11 @@ async fn run_app_session(
                     .await;
             }
             AppJob::Creatives(data) => app.vast_creatives(&ctx, data).await,
+            AppJob::BreakClipErrors(error, count) => {
+                for _ in 0..count {
+                    app.on_break_clip_error(&ctx, error).await;
+                }
+            }
             AppJob::Tracking(urls) => {
                 let urls = app.vast_tracking(&ctx, urls).await;
                 if !urls.is_empty() {

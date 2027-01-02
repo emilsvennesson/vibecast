@@ -5,7 +5,7 @@ use cast_messages::{AdSchedule, IdleReason, PlayerState, StreamType};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use vibecast_player_api::{PlaybackMediaPayload, PlayerCommand, PlayerReport};
-use vibecast_sdk::{PlaybackMedia, PlaybackStream};
+use vibecast_sdk::{BreakClipError, PlaybackMedia, PlaybackStream};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Trigger {
@@ -284,6 +284,19 @@ impl Session {
             let _ = self.jobs.try_send(AppJob::Tracking(resolution.failures));
         }
         if !resolution.generated.is_empty() {
+            // A wrapper chain can emit several error beacons even when a fallback
+            // succeeds. Count only requests that yielded no playable creative.
+            let failed = resolution
+                .generated
+                .iter()
+                .filter(|(_, _, ads)| ads.is_empty())
+                .count();
+            if failed > 0 {
+                let _ = self.jobs.try_send(AppJob::BreakClipErrors(
+                    BreakClipError::Resolution,
+                    failed.min(vast::MAX_ADS),
+                ));
+            }
             let ads = &mut self.coordinator.current_media.as_mut()?.ads;
             let mut creatives = serde_json::Map::new();
             for (id, key, generated) in resolution.generated {
@@ -545,7 +558,13 @@ impl DeviceHub {
                 status.current_break_clip_time = 0.;
                 stitched.clips.push_front(Clip { media, status });
             }
-        } else if let Some(tracking) = stitched.active_tracking.take() {
+            self.next_clip(id, 0).await;
+            return;
+        }
+        let _ = session
+            .jobs
+            .try_send(AppJob::BreakClipErrors(BreakClipError::Playback, 1));
+        if let Some(tracking) = stitched.active_tracking.take() {
             let urls = tracking.playback_failed();
             if !urls.is_empty() {
                 let _ = session.jobs.try_send(AppJob::Tracking(urls));

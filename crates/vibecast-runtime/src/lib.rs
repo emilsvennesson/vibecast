@@ -561,6 +561,16 @@ impl AppSession for Session {
             .await;
     }
 
+    async fn on_break_clip_error(&self, ctx: &AppContext, error: vibecast_sdk::BreakClipError) {
+        let code = match error {
+            vibecast_sdk::BreakClipError::Resolution => "BREAK_CLIP_LOADING_ERROR",
+            vibecast_sdk::BreakClipError::Playback => "MEDIA_UNKNOWN",
+        };
+        let _ = self
+            .dispatch(ctx, json!({"type":"breakClipError","code":code}))
+            .await;
+    }
+
     async fn vast_tracking(&self, ctx: &AppContext, urls: Vec<String>) -> Vec<String> {
         self.dispatch(ctx, json!({"type":"vastTracking","urls":urls}))
             .await
