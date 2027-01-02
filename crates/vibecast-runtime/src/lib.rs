@@ -2528,6 +2528,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn text_decoder_preserves_split_sequences_and_view_boundaries() {
+        let (_server, resolver) = fixture(
+            r#"
+          const decoder = new TextDecoder("utf8");
+          const bytes = new Uint8Array([0,239,187,191,195,165,255]);
+          if (decoder.decode(new DataView(bytes.buffer,1,4),{stream:true}) !== "" ||
+              decoder.decode(bytes.subarray(5)) !== "å�") throw Error();
+          if (new TextDecoder("utf-8",{ignoreBOM:true}).decode(bytes.subarray(1,4)) !== "\ufeff") throw Error();
+          const strict = new TextDecoder("utf-8",{fatal:true});
+          strict.decode(bytes.subarray(4,5),{stream:true});
+          try { strict.decode(); throw Error(); } catch (e) { if (!(e instanceof TypeError)) throw e; }
+          if (atob(" AP8 ") !== "\x00\xff" || btoa("\x00\xff") !== "AP8=") throw Error();
+          cast.framework.CastReceiverContext.getInstance().start();
+        "#,
+        )
+        .await;
+        resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn text_encoder_writes_only_complete_utf8_sequences() {
         let (_server, resolver) = fixture(
             r#"

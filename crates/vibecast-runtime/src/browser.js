@@ -420,6 +420,57 @@
       return {read,written:bytes.length};
     }
   };
+  globalThis.btoa ??= function btoa(input) {
+    if (!arguments.length) throw TypeError();
+    const text = `${input}`;
+    if (/[^\x00-\xff]/.test(text)) throw new DOMException("Invalid byte", "InvalidCharacterError");
+    return Uint8Array.from(text,c => c.charCodeAt(0)).toBase64();
+  };
+  globalThis.atob ??= function atob(input) {
+    if (!arguments.length) throw TypeError();
+    const text = `${input}`.replace(/[\t\n\f\r ]/g,"");
+    if (text.includes("=") && text.length % 4) throw new DOMException("Invalid base64","InvalidCharacterError");
+    let bytes;
+    try { bytes = Uint8Array.fromBase64(text); }
+    catch { throw new DOMException("Invalid base64","InvalidCharacterError"); }
+    let result = "";
+    for (let i=0;i<bytes.length;i+=8192) result += String.fromCharCode(...bytes.subarray(i,i+8192));
+    return result;
+  };
+  globalThis.TextDecoder = class TextDecoder {
+    #tail;
+    #seen = false;
+    #fatal;
+    #ignoreBOM;
+    constructor(label = "utf-8", options) {
+      if (!["utf-8","utf8","unicode-1-1-utf-8","unicode11utf8","unicode20utf8","x-unicode20utf8"]
+          .includes(`${label}`.trim().toLowerCase())) throw RangeError("Unsupported encoding");
+      this.#fatal = !!options?.fatal;
+      this.#ignoreBOM = !!options?.ignoreBOM;
+    }
+    get encoding() { return "utf-8"; }
+    get fatal() { return this.#fatal; }
+    get ignoreBOM() { return this.#ignoreBOM; }
+    get [Symbol.toStringTag]() { return "TextDecoder"; }
+    decode(input = new Uint8Array(), options) {
+      if (!(input instanceof ArrayBuffer || ArrayBuffer.isView(input))) throw TypeError();
+      const stream = !!options?.stream;
+      let bytes = bytesOf(input);
+      if (this.#tail) bytes = join([this.#tail,bytes]);
+      const result = __decodeChunk(bytes.toBase64(),stream,this.#fatal);
+      this.#tail = undefined;
+      if (result == null) {
+        this.#seen = false;
+        throw TypeError("Invalid UTF-8");
+      }
+      // A UTF-8 sequence can leave at most three bytes pending.
+      const [pending,text] = result;
+      if (pending) this.#tail = bytes.slice(-pending);
+      const strip = !this.#seen && !this.#ignoreBOM && text.startsWith("\ufeff");
+      this.#seen = stream && (this.#seen || text.length > 0);
+      return strip ? text.slice(1) : text;
+    }
+  };
   function bytesOf(value) {
     if (blobs.has(value)) return blobs.get(value);
     if (value instanceof ArrayBuffer) return new Uint8Array(value);

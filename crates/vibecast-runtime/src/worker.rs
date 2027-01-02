@@ -878,6 +878,29 @@ fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         })?,
     )?;
+    ctx.globals().set(
+        "__decodeChunk",
+        Function::new(ctx.clone(), |data: String, stream: bool, fatal: bool| {
+            let bytes = STANDARD.decode(data).ok()?;
+            let mut rest = bytes.as_slice();
+            let mut end = bytes.len();
+            while let Err(error) = std::str::from_utf8(rest) {
+                rest = &rest[error.valid_up_to()..];
+                if stream && error.error_len().is_none() {
+                    end -= rest.len();
+                    break;
+                }
+                if fatal {
+                    return None;
+                }
+                rest = &rest[error.error_len().unwrap_or(rest.len())..];
+            }
+            Some(rquickjs::prelude::List((
+                bytes.len() - end,
+                String::from_utf8_lossy(&bytes[..end]).into_owned(),
+            )))
+        })?,
+    )?;
     let xhr = host.clone();
     ctx.globals().set(
         "__xhrStart",
