@@ -100,6 +100,24 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     }
     return false;
   }
+  // At an open end a new append can start with one track before the
+  // other. Allow the same startup skew as the initial load, but only
+  // when one track covers the entire interval to the first common frame.
+  function nextCommonPosition(source) {
+    const {buffered,currentTime} = source.element;
+    for (let i = 0; i < buffered.length; i++) {
+      const next = buffered.start(i);
+      if (next <= currentTime) continue;
+      if (next - currentTime > 1) break;
+      for (const kind of ["audio","video"]) {
+        const track = mediaRanges(source.id,kind);
+        for (let j = 0; j < track.length; j += 2)
+          if (track[j] <= currentTime && track[j+1] > next) return next;
+      }
+      break;
+    }
+    return currentTime;
+  }
   function updateReadiness(source) {
     const el = source.element;
     if (!el.readyState || el.error) return;
@@ -179,6 +197,8 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     // A seek at the open end waits for another append or endOfStream.
     // The final sample can end earlier than the declared movie duration.
     const el = source.element, send = endSeeks.get(el);
+    if (send && finalDuration == null && !bufferedAtPlayhead(el))
+      el._time = nextCommonPosition(source);
     if (send && (finalDuration != null || bufferedAtPlayhead(el))) {
       el._time = Math.min(el.currentTime,source.duration);
       endSeeks.set(el,null);
@@ -462,6 +482,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
       const [start,end] = durationBounds(this.id);
       if (value < start) throw invalidState();
       setDuration(this,Math.max(value,end));
+      if (this.element.currentTime > this.duration) this.element.currentTime = this.duration;
     }
     addSourceBuffer(type) {
       if (!(#buffers in this)) throw TypeError();

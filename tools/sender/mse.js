@@ -313,6 +313,17 @@ context.addCustomMessageListener(namespace,async event=>{
       await Promise.resolve();
       if (audio.seeking || audio.readyState < audio.HAVE_CURRENT_DATA)
         throw Error("rounded seek missed range");
+      step = "duration below playhead";
+      await update(opus,()=>opus.remove(next,Infinity));
+      other.duration = opus.buffered.end(0);
+      if (!audio.seeking || audio.currentTime !== other.duration)
+        throw Error("duration did not start seek");
+      await Promise.resolve();
+      if (!audio.seeking) throw Error("seek finished without data");
+      opus.timestampOffset = other.duration;
+      await append(opus,bytes);
+      if (audio.seeking || audio.currentTime !== 1.231 || audio.readyState < audio.HAVE_CURRENT_DATA)
+        throw Error("append did not complete seek");
       other.removeSourceBuffer(opus);
       const picture = other.addSourceBuffer("video/mp4");
       for (const name of event.data.tracks[0].slice(0,2))

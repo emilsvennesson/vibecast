@@ -526,6 +526,8 @@ same fMP4 DASH output. MPEG Layer I/II/III input remains unsupported.
 Single-track WebM supports VP8, VP9 and mono or stereo Opus. Opus uses
 `audio/webm` or an explicit Opus codec on `video/webm`. Its 48 kHz sample
 clock accounts for encoder delay and positive final packet discard padding.
+A new Opus clip with encoder delay starts a fresh DASH period so that
+the decoder can apply its own pre-skip at the clip boundary.
 The MPD bounds playback. Decoding the raw MP4 without the presentation
 end can expose trailing padding from the last compressed packet.
 Use explicit codecs for
@@ -584,10 +586,13 @@ page's `seekable` property. It does not declare the Cast stream live.
 A duration assignment before the last coded frame's start throws
 `InvalidStateError`. A duration inside that frame rounds up to its end.
 The calculation includes every buffered track, even disabled tracks.
+Reducing the duration below the playhead starts a seek to the adjusted end.
 A seek to the declared end of an open presentation waits for an append
 covering the target or for `endOfStream()` to establish the final position.
 This preserves the buffered media when audio and video end at different
-times. A seek within one microsecond before a range start can land on
+times. If only one track starts at the old end, the pending seek can land
+on the first common frame up to one second later when that track covers
+the whole interval. A seek within one microsecond before a range start can land on
 that start. Calling `play()` while waiting for an unbuffered seek to refill
 keeps its promise pending until playback resumes. Pausing cancels the
 pending request with `AbortError`.
