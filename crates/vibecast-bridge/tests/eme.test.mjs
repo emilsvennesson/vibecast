@@ -107,6 +107,19 @@ test("DASH binds only to the same CDM and stops on stale attachments",async()=>{
   assert.equal(duplicate,1);
 });
 
+test("update publishes key statuses before a delayed native change event",async()=>{
+  const {attach,command,frames,sessions} = fixture();
+  await attach();
+  await command("generateRequest",{handle:5,keysId:2,sessionType:"temporary",initDataType:"cenc",initData:"AQI="});
+  sessions[0].update = async function() {
+    this.keyStatuses.set(Uint8Array.of(7).buffer,"usable");
+  };
+  await command("update",{handle:5,response:"AQ=="});
+  assert.equal(frames.at(-1).result.type,"done");
+  const statuses = frames.find(f=>f.result.value?.name==="statuses");
+  assert.equal(statuses?.result.value.entries[0][1],"usable");
+});
+
 test("native session events, rejected updates and release use the attached keys",async()=>{
   const {adapter,attach,command,frames,sessions,video} = fixture();
   await attach();

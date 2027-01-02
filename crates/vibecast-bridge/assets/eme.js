@@ -79,6 +79,12 @@ class BrowserEme {
     this.external = Boolean(target);
   }
 
+  static publishStatus(session,emit) {
+    const entries = Array.from(session.keyStatuses, ([id,status]) => [BrowserEme.encode(id),status]);
+    emit({name:"expiration",expiration:Number.isFinite(session.expiration) ? session.expiration : null});
+    emit({name:"statuses",entries});
+  }
+
   static encode(data) {
     const bytes = new Uint8Array(data);
     if (bytes.toBase64) return bytes.toBase64();
@@ -196,11 +202,7 @@ class BrowserEme {
         native.addEventListener("message", e => {
           emit({name:"message",messageType:e.messageType,message:BrowserEme.encode(e.message)});
         });
-        native.addEventListener("keystatuseschange", () => {
-          const entries = Array.from(native.keyStatuses, ([id,status]) => [BrowserEme.encode(id),status]);
-          emit({name:"expiration",expiration:Number.isFinite(native.expiration) ? native.expiration : null});
-          emit({name:"statuses",entries});
-        });
+        native.addEventListener("keystatuseschange", () => BrowserEme.publishStatus(native,emit));
         native.closed.then(reason => {
           // Older implementations resolve closed without a reason.
           const fallback = this.closing.has(native) ? "closed-by-application" : "internal-error";
@@ -219,9 +221,9 @@ class BrowserEme {
       case "update":
         if (!session) throw invalid();
         await session.update(BrowserEme.decode(op.response));
-        if (doc.sessions.has(handle)) {
-          event({name:"expiration",expiration:Number.isFinite(session.expiration) ? session.expiration : null});
-        }
+        // The native change event may run in a later task. Publish the
+        // current map before acknowledging update. The receiver deduplicates it.
+        if (doc.sessions.get(handle) === session) BrowserEme.publishStatus(session,event);
         break;
       case "remove":
         if (!session) throw invalid();
