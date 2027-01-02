@@ -4,9 +4,7 @@ globalThis.__installTextTracks = (expose,enqueue,dispatch) => {
   const internal = Symbol(), refresh = Symbol(), owner = new WeakMap();
   const elements = new WeakMap();
   const queue = (target,type,track) => enqueue(()=>{
-    const event = new Event(type);
-    if (track) event.track = track;
-    dispatch(target,event);
+    dispatch(target,track ? new TrackEvent(type,{track}) : new Event(type));
   });
   const timestamp = value => {
     const n = +value;

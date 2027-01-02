@@ -4,6 +4,11 @@ if (typeof window !== "undefined") {
   const namespace = "urn:x-cast:test.fragments";
   const video = document.createElement("video");
   const worker = new Worker("/mse-worker.js");
+  const added = [];
+  for (const list of [video.audioTracks,video.videoTracks])
+    list.onaddtrack = e=>{
+      if (e instanceof TrackEvent && e.isTrusted && e.target === list) added.push(e.track);
+    };
   const attached = new Promise((resolve,reject)=>{
     worker.onerror = reject;
     worker.onmessage = ({data})=>{
@@ -34,7 +39,8 @@ if (typeof window !== "undefined") {
       } else if (result.type === "ready") {
         if (video.buffered.length !== 1 || video.duration !== result.duration)
           throw Error("worker and window timelines differ");
-        if ([...video.audioTracks,...video.videoTracks].some(t=>t.sourceBuffer !== null))
+        if (added.length !== 4 || [...video.audioTracks,...video.videoTracks].some(t=>
+            !added.includes(t) || t.sourceBuffer !== null))
           return reply({type:"failure",step:"worker buffer visible in window"});
         if (video.paused) await video.play();
         result.start = video.buffered.start(0);

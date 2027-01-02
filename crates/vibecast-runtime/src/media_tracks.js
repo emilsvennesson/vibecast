@@ -1,13 +1,26 @@
 // A SourceBuffer and its media element share track objects, but not lists.
-globalThis.__installMediaTracks = (SourceBuffer, scheduleMedia, changed) => {
+globalThis.__installMediaTracks = (SourceBuffer, scheduleMedia, dispatch, expose, changed) => {
   const audioSlots = __audioSlots;
   delete globalThis.__audioSlots;
   const info = __mediaTrackInfo, select = __selectMediaTrack;
   delete globalThis.__mediaTrackInfo;
   delete globalThis.__selectMediaTrack;
   const owners = new WeakMap(), active = Symbol(), slot = Symbol();
+  class TrackEvent extends Event {
+    #track;
+    constructor(type, init = {}) {
+      if (!arguments.length || (init != null && typeof init !== "object" && typeof init !== "function"))
+        throw TypeError();
+      super(type,init);
+      const track = init?.track ?? null;
+      if (track !== null && !(track instanceof AudioTrack) &&
+          !(track instanceof VideoTrack) && !(track instanceof TextTrack)) throw TypeError();
+      this.#track = track;
+    }
+    get track() { return this.#track; }
+  }
   const notify = (target,type,track) => Promise.resolve().then(() =>
-    target.dispatchEvent({type,target,track}));
+    dispatch(target,track ? new TrackEvent(type,{track}) : new Event(type)));
   class Track {
     constructor(buffer,key,id,language,enabled) {
       owners.set(this,{buffer,enabled});
@@ -65,6 +78,7 @@ globalThis.__installMediaTracks = (SourceBuffer, scheduleMedia, changed) => {
     get selectedIndex() { return this[0]?.selected ? 0 : -1; }
   }
   Object.assign(globalThis,{AudioTrack,VideoTrack,AudioTrackList,VideoTrackList,TextTrackList});
+  expose(TrackEvent);
   for (const Type of [AudioTrack,VideoTrack]) {
     const slot = {get sourceBuffer() {
       if (!(this instanceof Type)) throw TypeError();

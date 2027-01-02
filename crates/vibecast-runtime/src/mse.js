@@ -383,7 +383,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       changeList(active,index,1);
     }
   }
-  const tracks = __installMediaTracks(SourceBuffer,scheduleMedia,buffer => {
+  const tracks = __installMediaTracks(SourceBuffer,scheduleMedia,dispatch,expose,buffer => {
     updateActive(buffer);
     updateRanges(buffer.source);
     start(buffer.source);

@@ -331,6 +331,9 @@ context.addCustomMessageListener(namespace,async event=>{
         other.removeSourceBuffer(lossless);
         step = "alternate MP4 audio";
         const dual = other.addSourceBuffer('audio/mp4; codecs="mp4a.40.2,mp4a.40.2"');
+        const added = [], removed = [];
+        dual.audioTracks.onaddtrack = e=>added.push(e);
+        dual.audioTracks.onremovetrack = e=>removed.push(e);
         const pair = await (await fetch("/dual.mp4")).arrayBuffer();
         await append(dual,pair);
         const [main,alt] = dual.audioTracks;
@@ -345,6 +348,12 @@ context.addCustomMessageListener(namespace,async event=>{
             dual.audioTracks[1] !== alt || !alt.enabled || main.enabled)
           throw Error("alternate selection lost on reappend");
         other.removeSourceBuffer(dual);
+        await Promise.resolve();
+        for (const events of [added,removed]) {
+          if (events.length !== 2 || events[0].track !== main || events[1].track !== alt ||
+              events.some(e=>!(e instanceof TrackEvent) || !e.isTrusted || e.target !== dual.audioTracks))
+            throw Error("track events");
+        }
         if (audio.audioTracks.length || dual.audioTracks.length || main.sourceBuffer || alt.sourceBuffer)
           throw Error("stale audio tracks");
       }

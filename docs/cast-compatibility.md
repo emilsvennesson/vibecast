@@ -589,10 +589,12 @@ A new attachment using a revoked URL or an already attached source
 reports `NETWORK_NO_SOURCE` and `MEDIA_ERR_SRC_NOT_SUPPORTED` on the
 requesting element. The original element can continue playback.
 
-`sourceBuffers` lists all attached buffers. An initialization segment
-populates `audioTracks` and `videoTracks` on both the source buffer and
-the media element. Both lists reference the same track objects. The runtime
-uses the MP4 language and prefixes each track ID with its kind because
+`sourceBuffers` lists all attached buffers. In the window, an initialization
+segment populates `audioTracks` and `videoTracks` on the source buffer and
+the media element. Both lists reference the same track objects. The
+`addtrack` and `removetrack` events carry the affected object in
+`TrackEvent.track`. Selection changes fire ordinary `change` events.
+The runtime uses the MP4 language and prefixes each track ID with its kind because
 separate files can reuse IDs. Once all buffers have initialized, the
 element enters `HAVE_METADATA` and queues `loadedmetadata`.
 

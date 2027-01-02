@@ -1495,12 +1495,25 @@ mod tests {
           const c=cast.framework.CastReceiverContext.getInstance();
           c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
             const v = document.createElement("video"), added = [];
-            v.textTracks.onaddtrack = e=>added.push(e.track.label);
+            v.textTracks.onaddtrack = e=>{
+              if (e instanceof TrackEvent && e instanceof Event && e.isTrusted &&
+                  e.target === v.textTracks && e.track === v.textTracks[added.length])
+                added.push(e.track.label);
+            };
             const t = v.addTextTrack("metadata","markers","en");
             const subs = v.addTextTrack("subtitles","subs","sv");
             v.addTextTrack("chapters","parts");
             if (!(t instanceof TextTrack) || t.sourceBuffer !== null || t.mode !== "hidden" ||
                 t.language !== "en" || v.textTracks.length !== 3) throw Error("metadata");
+            const event = new TrackEvent("addtrack",{track:t,bubbles:true});
+            if (event.track !== t || event.isTrusted || !event.bubbles ||
+                new TrackEvent("removetrack").track !== null ||
+                Reflect.set(event,"track",subs)) throw Error("track event");
+            for (const invalid of [()=>new TrackEvent(),()=>new TrackEvent("addtrack",true),
+                                   ()=>new TrackEvent("addtrack",{track:v})]) {
+              try { invalid(); throw Error("invalid track event"); }
+              catch(e) { if (!(e instanceof TypeError)) throw e; }
+            }
             const a = new VTTCue(1,3,"a"), b = new VTTCue(2,4,"b");
             a.id = "marker";
             const active = t.activeCues, cues = t.cues, events = [];
