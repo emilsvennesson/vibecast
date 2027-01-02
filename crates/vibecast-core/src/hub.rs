@@ -1095,25 +1095,34 @@ impl Handler for DeviceHub {
                     }
                     let mut data = data;
                     let current = session.coordinator.media_session_id;
-                    let scoped =
-                        matches!(data["type"].as_str(), Some("STORE_SESSION" | "USER_ACTION"));
-                    let stale = scoped
-                        && data
-                            .get("mediaSessionId")
-                            .is_some_and(|id| id.as_i64() != Some(current));
-                    let store = data["type"] == "STORE_SESSION";
+                    // Validate before queue invalidation or application callbacks. A stale
+                    // STOP must not cancel a page fetch, even while the worker is blocked.
+                    // The coordinator checks again after asynchronous interception.
+                    let kind = data["type"].as_str().unwrap_or_default();
+                    let session_id = data["mediaSessionId"].as_i64();
+                    let stale = match kind {
+                        "LOAD" | "QUEUE_LOAD" | "RESUME_SESSION" => false,
+                        "STORE_SESSION" | "USER_ACTION" => {
+                            data.get("mediaSessionId").is_some() && session_id != Some(current)
+                        }
+                        _ => session_id.is_some_and(|id| id != current),
+                    };
+                    let store = kind == "STORE_SESSION";
                     let snapshot = if store && !stale {
                         session.coordinator.transfer_load(&sender)
                     } else {
                         None
                     };
-                    // Reject stale actions before any receiver callback can change account state.
-                    if stale || (store && snapshot.is_none()) {
-                        let error = cast_messages::MediaInvalidRequestResponse::new(
-                            cast_messages::extract_request_id(&data),
-                            "INVALID_MEDIA_SESSION_ID",
-                        );
-                        let _ = session.channel.reply(&sender, ns::MEDIA, &error).await;
+                    let malformed_stop = kind == "STOP" && session_id.is_none();
+                    if stale || (store && snapshot.is_none()) || malformed_stop {
+                        let reason = if malformed_stop {
+                            "INVALID_PARAMS"
+                        } else {
+                            "INVALID_MEDIA_SESSION_ID"
+                        };
+                        let error =
+                            cast_messages::MediaInvalidRequestResponse::new(request_id, reason);
+                        let _ = session.direct.reply(&sender, ns::MEDIA, &error).await;
                         return;
                     }
                     if let Some(load) = snapshot {

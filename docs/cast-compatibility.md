@@ -435,6 +435,12 @@ listeners do not generate recursive events.
   [media message guide](https://developers.google.com/cast/docs/media/messages).
   CAF uses `DUPLICATE_REQUEST_ID` in JavaScript. The spelling on a physical
   receiver remains unverified.
+  The hub checks explicit media session IDs before handing controls to
+  the receiver app. During a blocked queue fetch, a second sender used the
+  same request ID to send STOP without a session ID and with an old ID.
+  It received `INVALID_PARAMS` and `INVALID_MEDIA_SESSION_ID` respectively.
+  The original sender received the page and continued playback in the same
+  session. LOAD, QUEUE_LOAD and RESUME_SESSION can replace the session.
 - **State and size.** Complete media status custom data, video information,
   active/loading/preloaded item IDs, extended status and break status.
   The [router](../cast/cast-receiver/src/router.rs) checks the encoded

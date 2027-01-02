@@ -2448,6 +2448,39 @@ def exercise_cloud(cast, cast_port, origin, player):
             replay = media_request(cast, "GET_STATUS")["status"][0]
             assert replay["customData"]["loads"] == before + 1
             assert replay["customData"]["replayed"] and "/audio.wav" not in json.dumps(replay)
+
+        # Block a second page fetch. A different sender reuses the same request
+        # ID for invalid controls without cancelling or receiving the page.
+        origin.waiting_page.clear()
+        origin.release_page.clear()
+        media_request(cast, "LOAD", queueData={"id": "collection"})
+        wait_for("fresh collection", lambda: mc.status.title == "Episode 50")
+        media_request(cast, "QUEUE_NEXT")
+        media_request(cast, "QUEUE_UPDATE", currentItemId=90)
+        wait_for("last episode", lambda: mc.status.title == "Episode 90")
+        current = mc.status.media_session_id
+        pending = send(cast, MEDIA, {"type": "QUEUE_NEXT", "mediaSessionId": current})
+        try:
+            wait_for("blocked second page", origin.waiting_page.is_set)
+            for fields, reason in [({}, "INVALID_PARAMS"),
+                                   ({"mediaSessionId": current - 1}, "INVALID_MEDIA_SESSION_ID")]:
+                stop = send(peer, MEDIA, {
+                    "type": "STOP", "requestId": pending.request["requestId"], **fields,
+                }, preserve_id=True)
+                try:
+                    wait_for("invalid STOP during paging", lambda: "INVALID_REQUEST" in stop.replies, 3)
+                    assert stop.replies["INVALID_REQUEST"]["reason"] == reason
+                finally:
+                    peer.unregister_handler(stop)
+            origin.release_page.set()
+            wait_for("original page accepted", lambda: "MEDIA_STATUS" in pending.replies)
+            assert "INVALID_REQUEST" not in pending.replies
+            wait_for("continued playback", lambda: mc.status.title == "Episode 110"
+                     and mc.status.player_state == "PLAYING")
+            assert mc.status.media_session_id == current
+        finally:
+            origin.release_page.set()
+            cast.unregister_handler(pending)
     print("PASS receiver queue, asynchronous pages, entity loads and isolated senders")
 
 
