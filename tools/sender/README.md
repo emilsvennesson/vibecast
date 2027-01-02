@@ -251,6 +251,45 @@ the specified duration before testing controls. This also lets a shorter
 initial item finish. Use `--expect-title` to check the exact title in Cast media status,
 including metadata sent after playback starts.
 
+### Decoded resolution and Widevine
+
+Run these opt-in network checks from `tools/sender` after building the fixture.
+Use installed Chrome with working Widevine. Each run uses a temporary, muted
+headless profile. No sign-in or device certificate is required.
+
+```sh
+chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+uv run --locked sender.py live 233637DE qkO2BJFYqvE --controller youtube \
+  --chrome "$chrome" --screen 3840x2160 --min-video-size 3840x2160
+uv run --locked widevine.py --chrome "$chrome"
+```
+
+The [silent fireplace](https://www.youtube.com/watch?v=qkO2BJFYqvE) uses
+the downloaded receiver. `--screen` verifies the virtual display size.
+`--min-video-size` checks the video element's intrinsic dimensions and
+requires five seconds of media progress and at least 24 new non-dropped
+frames at a stable size before the control checks. Neither option selects a
+rendition. Ad insertion, bandwidth and codec support can change the outcome.
+A recovered Shaka error is reported separately from the playback result.
+
+`widevine.py` runs a loopback CAF receiver against Shaka's public Sintel
+Widevine demo and [license test endpoints](https://github.com/shaka-project/shaka-player/blob/main/docs/tutorials/license-server-auth.md).
+It keeps one AVC representation and omits audio. Direct DASH uses the
+upstream media. Generated DASH takes six complete fragments through the
+receiver's SourceBuffer. Each scenario requires both license callbacks,
+a Cast seek beyond the 12-second clear lead and new frames in the protected
+interval. A third run uses the header-protected endpoint without a header
+and expects Shaka 6007 and a Cast error. Only callback occurrence is recorded.
+
+To repeat the packaging test offline, add `--save-video /tmp/sintel-test.mp4`
+to the Widevine command with an unused path. Then run from the repository root
+
+```sh
+SINTEL_VIDEO=/tmp/sintel-test.mp4 cargo test --locked -p vibecast-mse --test widevine -- --ignored
+```
+
+### Custom setup messages
+
 To test an app's custom setup sequence, supply one JSON message on stdin and
 name the expected reply type. The harness keeps the sender connected for any
 subsequent LOAD. It prints no response bodies or activation URLs.

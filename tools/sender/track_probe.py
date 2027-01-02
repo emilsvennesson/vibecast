@@ -85,3 +85,13 @@ if __name__ == "__main__":
 '''
     service.write_text(service.read_text().split('if __name__ == "__main__":')[0]
                        + observer.replace("ORIGIN", repr(origin.root)))
+
+
+def video_info(profile, page):
+    return evaluate(profile, page, """(() => {
+      const v = document.querySelector("video"), q = v.getVideoPlaybackQuality();
+      return {screen:screen.width+"x"+screen.height, width:v.videoWidth, height:v.videoHeight,
+              frames:q.totalVideoFrames, dropped:q.droppedVideoFrames, encrypted:!!v.mediaKeys,
+              mse:v.currentSrc.startsWith("blob:"), time:v.currentTime, ready:v.readyState,
+              errors:(document.querySelector("#log").textContent.match(/(?:Shaka error|Load failed)[^0-9]{0,60}[0-9]{4}/g)||[]).map(s=>s.slice(-4))};
+    })()""")

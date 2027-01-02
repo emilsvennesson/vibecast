@@ -674,9 +674,17 @@ def live(
     controller=None,
     duration=None,
     expected_title=None,
+    screen=None,
+    min_video_size=None,
 ):
     with ExitStack() as stack:
-        cast, cast_port = start(stack, None, chrome, kodi, android, True, False)
+        probe = {} if screen or min_video_size else None
+        cast, cast_port = start(stack, None, chrome, kodi, android, True, False, probe, screen)
+        if probe is not None:
+            size = probe["read"]()["screen"]
+            print("Chrome display", size, flush=True)
+            if screen and size != screen:
+                raise RuntimeError("unexpected headless display size")
         launch(cast, app)
         print("launched remote receiver", app, flush=True)
         if setup:
@@ -727,6 +735,29 @@ def live(
             wait_for("media title", lambda: mc.status.title == expected_title)
             print("media title matched", flush=True)
         print("player clock advancing", flush=True)
+        if probe is not None:
+            width, height = min_video_size or (1, 1)
+            baseline = None
+
+            def ready():
+                nonlocal baseline
+                info = probe["read"]()
+                size = info["width"], info["height"]
+                frames = info["frames"] - info["dropped"]
+                if (baseline is None or size != baseline[0] or info["time"] < baseline[1]
+                        or frames < baseline[2] or info["ready"] < 3):
+                    if baseline is None or size != baseline[0]:
+                        print("playback", info, flush=True)
+                    baseline = size, info["time"], frames
+                if (info["width"] >= width and info["height"] >= height
+                        and info["time"] >= baseline[1] + 5
+                        and frames >= baseline[2] + 24):
+                    print("sustained playback", info, flush=True)
+                    return True
+                time.sleep(0.25)
+                return False
+
+            wait_for("sustained decoded video size", ready, 70)
         controls(cast, app, cast_port, True, False)
         mc.stop()
         wait_for("stop", lambda: mc.status.player_state == "IDLE")
@@ -2851,7 +2882,7 @@ def run(
         )
 
 
-def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
+def start(stack, origin, chrome, kodi, android, dynamic, force_relay, probe=None, screen=None):
     command = (
         android_host(stack, origin, android)
         if android
@@ -2886,9 +2917,14 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
             page = origin.root + "/meter"
         profile = stack.enter_context(tempfile.TemporaryDirectory())
         options = []
-        if origin and origin.page in ("/tracks","/mse"):
+        if probe is not None or (origin and origin.page in ("/tracks","/mse")):
             import track_probe
             options = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"]
+            if probe is not None:
+                probe["read"] = lambda: track_probe.video_info(profile, page)
+            if screen:
+                options.append("--screen-info={" + screen + "}")
+        if origin and origin.page in ("/tracks","/mse"):
             origin.subtitle_visible = lambda: track_probe.chrome(profile, page)
             origin.playback_info = lambda: track_probe.playback(profile,page)
         stack.enter_context(

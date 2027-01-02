@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import re
 import sys
 import time
 from contextlib import contextmanager
@@ -164,6 +165,9 @@ def main():
     remote.add_argument(
         "--expect-title", help="Check the title reported in Cast media status"
     )
+    remote.add_argument("--screen", choices=["1920x1080", "3840x2160"], help="Headless Chrome display size")
+    remote.add_argument("--min-video-size", metavar="WIDTHxHEIGHT",
+                        help="Require sustained decoded video at least this large before controls")
     players = remote.add_mutually_exclusive_group(required=True)
     players.add_argument("--chrome")
     players.add_argument("--kodi")
@@ -172,6 +176,13 @@ def main():
         if args.host or args.device or args.port:
             parser.error("live requires loopback and a Web Receiver")
         from fixture import live
+
+        if (args.screen or args.min_video_size is not None) and not (args.chrome and args.content):
+            parser.error("--screen and --min-video-size require --chrome and a content ID")
+        if args.min_video_size is not None:
+            if not re.fullmatch(r"[1-9][0-9]{0,4}x[1-9][0-9]{0,4}", args.min_video_size):
+                parser.error("--min-video-size requires positive WIDTHxHEIGHT")
+            args.min_video_size = tuple(map(int, args.min_video_size.split("x")))
 
         if bool(args.setup) != bool(args.expect):
             parser.error("--setup and --expect must be used together")
@@ -192,6 +203,8 @@ def main():
             args.controller,
             args.expect_duration,
             args.expect_title,
+            args.screen,
+            args.min_video_size,
         )
         return
     if args.action == "test":

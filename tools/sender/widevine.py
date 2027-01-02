@@ -1,0 +1,153 @@
+"""Opt-in Shaka public Widevine test. Only the player handles CDM keys."""
+
+import argparse
+import hashlib
+import threading
+import time
+import xml.etree.ElementTree as ET
+from contextlib import ExitStack
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from fixture import Origin, start
+from sender import IDS, MEDIA, launch, send, wait_for
+
+BASE = "https://storage.googleapis.com/shaka-demo-assets/sintel-widevine/"
+VIDEO = "v-0576p-1400k-libx264.mp4"
+# Initialization, index and six complete four-second fragments.
+SIZE = 4868775
+SHA256 = "b5c0ea62b35c76bdf10f84bc0de23dc96b7947909fdf53a178afa4e40f70514d"
+
+
+def assets():
+    with urlopen(BASE + "dash.mpd", timeout=20) as response:
+        mpd = ET.fromstring(response.read(256 * 1024))
+    ET.register_namespace("", "urn:mpeg:dash:schema:mpd:2011")
+    ET.register_namespace("cenc", "urn:mpeg:cenc:2013")
+    period = mpd.find("{*}Period")
+    for track in list(period):
+        if track.get("id") != "15":
+            period.remove(track)
+            continue
+        for rep in track.findall("{*}Representation"):
+            if rep.get("id") != "24":
+                track.remove(rep)
+    url = period.find("{*}AdaptationSet/{*}Representation/{*}BaseURL")
+    if url is None or url.text != VIDEO:
+        raise RuntimeError("public demo representation changed")
+    url.text = BASE + VIDEO
+    request = Request(url.text, headers={"Range": f"bytes=0-{SIZE - 1}"})
+    with urlopen(request, timeout=30) as response:
+        video = response.read(SIZE)
+    if hashlib.sha256(video).hexdigest() != SHA256:
+        raise RuntimeError("public demo fragments changed")
+    return ET.tostring(mpd), video
+
+
+PAGE = b"""<script>
+const c = cast.framework.CastReceiverContext.getInstance(), p = c.getPlayerManager();
+const config = {
+  licenseUrl: 'https://cwip-shaka-proxy.appspot.com/no_auth',
+  protectionSystem: cast.framework.ContentProtection.WIDEVINE,
+  licenseRequestHandler(info) { fetch('/challenge'); },
+  licenseHandler(bytes) { fetch('/licensed'); return bytes; }
+};
+p.setMessageInterceptor('LOAD', r => {
+  p.setPlaybackConfig(config);
+  r.media.contentUrl = location.origin + '/test.mpd';
+  return r;
+});
+c.addCustomMessageListener('urn:x-cast:test.wv', async () => {
+  const v = document.createElement('video'), m = new MediaSource();
+  const opened = new Promise(resolve => m.onsourceopen = resolve);
+  v.src = URL.createObjectURL(m);
+  await opened;
+  const b = m.addSourceBuffer('video/mp4; codecs="avc1.4d401f"');
+  const data = await (await fetch('/test.mp4')).arrayBuffer();
+  await new Promise((resolve, reject) => {
+    b.onupdateend = resolve;
+    b.onerror = reject;
+    b.appendBuffer(data);
+  });
+  m.endOfStream();
+  v.play();
+});
+c.start({playbackConfig:config});
+</script>"""
+
+
+def run(chrome, mode, manifest, video):
+    challenge, licensed = threading.Event(), threading.Event()
+
+    class Handler(Origin):
+        def do_GET(self):
+            if self.path == "/challenge":
+                challenge.set()
+            elif self.path == "/licensed":
+                licensed.set()
+            super().do_GET()
+
+    with ExitStack() as stack:
+        origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        origin.page = "/wv"
+        origin.root = f"http://127.0.0.1:{origin.server_port}"
+        origin.live_receiver = origin.dash = False
+        origin.gaps = None
+        page = PAGE.replace(b"/no_auth", b"/header_auth") if mode == "reject" else PAGE
+        origin.meter = {
+            "/wv": ("text/html", page),
+            "/test.mpd": ("application/dash+xml", manifest),
+            "/test.mp4": ("video/mp4", video),
+            "/challenge": ("text/plain", b"ok"),
+            "/licensed": ("text/plain", b"ok"),
+        }
+        threading.Thread(target=origin.serve_forever, daemon=True).start()
+        stack.callback(origin.shutdown)
+        probe = {}
+        cast, _ = start(stack, origin, chrome, None, None, True, False, probe, "1920x1080")
+        launch(cast, IDS["default"])
+        if mode == "generated":
+            send(cast, "urn:x-cast:test.wv", {"type": "start"})
+        else:
+            send(cast, MEDIA, dict(type="LOAD", autoplay=True, media=dict(
+                contentId="public-test", contentType="application/dash+xml", streamType="BUFFERED")))
+        mc = cast.media_controller
+        read = probe["read"]
+        wait_for("license request", challenge.is_set, 30)
+        if mode == "reject":
+            wait_for("license failure", lambda: mc.status.idle_reason == "ERROR"
+                     and "6007" in read()["errors"], 30)
+            if licensed.is_set() or read()["time"] >= 12:
+                raise RuntimeError("unexpected license response or protected playback")
+            print("PASS rejected license, Shaka 6007 and Cast ERROR")
+            return
+        wait_for("license response", licensed.is_set, 30)
+        wait_for("clear lead", lambda: 0.1 < read()["time"] < 12)
+        mc.seek(16)
+        # Clear samples end at 12s. Require new frames well inside protected media.
+        first = None
+        for _ in range(60):
+            info = read()
+            if info["encrypted"] and info["time"] >= 16 and info["ready"] >= 3:
+                frames = info["frames"] - info["dropped"]
+                if first is None:
+                    first = info["time"], frames
+                if info["time"] - first[0] >= 2 and frames - first[1] >= 24:
+                    print("PASS", mode, "protected playback", info, flush=True)
+                    return
+            time.sleep(0.5)
+        raise TimeoutError(f"{mode} protected frames")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--chrome", required=True)
+    parser.add_argument("--save-video", type=Path, help="Save public fragments for Rust tests")
+    args = parser.parse_args()
+    manifest, video = assets()
+    if args.save_video:
+        with args.save_video.open("xb") as file:
+            file.write(video)
+    for mode in ("direct", "generated", "reject"):
+        run(args.chrome, mode, manifest, video)
