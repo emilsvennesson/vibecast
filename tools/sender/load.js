@@ -53,8 +53,11 @@ player.addEventListener(cast.framework.events.EventType.ALL, e => {
   if (e instanceof cast.framework.events.BreaksEvent) transitions.push(e.type);
 });
 player.addEventListener("REQUEST_LOAD", e => { loadSender = e.senderId; });
-context.addEventListener(cast.framework.system.EventType.READY, () => {
-  app = context.getApplicationData();
+context.addEventListener(cast.framework.system.EventType.READY, event => {
+  const {ReadyEvent, ApplicationData, LaunchedFrom} = cast.framework.system;
+  if (!(event instanceof ReadyEvent) || !(event.data instanceof ApplicationData) ||
+      event.data.launchedFrom !== LaunchedFrom.CAST) throw Error("missing launch data");
+  app = event.data;
   initialDisplay = [context.getVisibilityState(), context.getStandbyState(), document.hidden];
   initialVolume = legacy.getSystemVolume().level;
   context.setApplicationState("Waiting for media");

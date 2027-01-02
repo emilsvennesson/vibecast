@@ -156,6 +156,12 @@ to check launch, two senders, duplicate observations and standby changes.
 
 ### Application lifecycle and messages
 
+[ReadyEvent.data](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system.ReadyEvent#data)
+carries an ApplicationData snapshot with the launch identity and namespaces
+available at READY. Each getApplicationData call after READY returns a new
+snapshot, including any listeners registered during startup. Mutations to
+the event or its namespace list stay local to the application.
+
 Custom [message types](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system#MessageType)
 are selected per namespace at launch. CAF customNamespaces and explicitly
 typed legacy message buses can opt into STRING for verbatim UTF-8 input,

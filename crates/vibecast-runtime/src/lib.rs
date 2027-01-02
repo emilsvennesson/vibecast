@@ -2476,12 +2476,19 @@ mod tests {
           p.addEventListener("READY", removed);
           c.addEventListener(s.EventType.READY, async event=>{
             if (!c.isSystemReady() || c.getSystemState()!==s.SystemState.READY ||
-                !(event instanceof s.Event) || c.getApplicationData().id!=="ABCDEF01" ||
+                !(event instanceof s.Event) || !(event instanceof s.ReadyEvent) ||
+                !(event.data instanceof s.ApplicationData) || event.data.id!=="ABCDEF01" ||
+                !(c.getApplicationData() instanceof s.ApplicationData) ||
+                !event.data.namespaces.includes("urn:x-cast:test.declared") ||
                 c.getVisibilityState()!==s.VisibilityState.UNKNOWN ||
                 c.getStandbyState()!==s.StandbyState.UNKNOWN || document.hidden ||
                 c.getDeviceInformation()[s.DeviceInformation.MODEL_NAME]!=="Chromecast" ||
                 c.getDeviceCapabilities()[s.DeviceCapabilities.IS_DV_SUPPORTED]!==false ||
                 !c.getApplicationData().namespaces.includes("urn:x-cast:test.declared")) throw Error();
+            event.data.namespaces.length=0;
+            event.data.id="edited";
+            if (c.getApplicationData().id!=="ABCDEF01" || !c.getApplicationData().namespaces.length)
+              throw Error("launch data mutation leaked");
             await new Promise(resolve=>setTimeout(resolve,10));
             seen.push(event.type);
             c.addCustomMessageListener(ns, removed);

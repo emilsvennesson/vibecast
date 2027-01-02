@@ -64,6 +64,19 @@
     }
   }
   class SystemEvent { constructor(type) { this.type = type; } }
+  class ApplicationData {
+    constructor() {
+      this.iconUrl = this.id = this.launchingSenderId = this.name = this.sessionId = "";
+      this.launchedFrom = "UNKNOWN";
+      this.namespaces = [];
+    }
+  }
+  class ReadyEvent extends SystemEvent {
+    constructor(applicationData) {
+      super("READY");
+      this.data = applicationData;
+    }
+  }
   class ShutdownEvent extends SystemEvent {
     constructor() { super("SHUTDOWN"); }
   }
@@ -705,7 +718,8 @@
     getSystemState: () => stopping ? "STOPPING" : ready ? "READY" : started ? "STARTING" : "NOT_STARTED",
     getVisibilityState: () => visible == null ? "UNKNOWN" : visible ? "VISIBLE" : "NOT_VISIBLE",
     getStandbyState: () => standby == null ? "UNKNOWN" : standby ? "STANDBY" : "NOT_STANDBY",
-    getApplicationData: () => ready ? {...caps.application, namespaces:[...namespaces(), mediaNamespace]} : null,
+    getApplicationData: () => ready ? Object.assign(new ApplicationData(), caps.application,
+      {namespaces:[...namespaces(), mediaNamespace]}) : null,
     getDeviceCapabilities: () => ready ? {...device} : null,
     getDeviceInformation: () => ready ? {
       model_name:caps.model, brand_name:caps.brand, device_id:caps.deviceId,
@@ -834,7 +848,7 @@
         BreakClipLoadInterceptorContext:ads.BreakClipLoadInterceptorContext},
       system: {
         ShutdownEvent, VisibilityChangedEvent, StandbyChangedEvent, SystemVolumeData, SystemVolumeChangedEvent,
-        Event:SystemEvent, Sender, SenderConnectedEvent, SenderDisconnectedEvent, Message,
+        Event:SystemEvent, ApplicationData, ReadyEvent, Sender, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
         SystemState:values("NOT_STARTED STARTING_IN_BACKGROUND STARTING READY STOPPING_IN_BACKGROUND STOPPING"),
         MessageType:values("JSON STRING"), LaunchedFrom:values("UNKNOWN DIAL CAST CLOUD"),
@@ -871,7 +885,7 @@
     if (!started || ready || stopping) return;
     ready = true;
     resetIdleTimeout("IDLE");
-    await system.fire("READY", new SystemEvent("READY"));
+    await system.fire("READY", new ReadyEvent(context.getApplicationData()));
   };
   globalThis.__started = () => started;
   globalThis.__stringNamespaces = () => namespaces().filter(ns =>
