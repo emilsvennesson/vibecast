@@ -60,6 +60,11 @@ def generate(stack, origin, rolling, muxed, switch):
         if switch:
             command = [arg.replace("320x180:rate=24", "640x360:rate=30") for arg in command]
             command[command.index("-g") + 1] = "60"
+        if origin.vp9:
+            command = command[:command.index("-c:v")] + [
+                "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
+                "-lag-in-frames", "0", "-g", "60", "-c:a", "aac", "-dash_segment_type", "mp4",
+            ]
         subprocess.run([*command, "-b:a", "160k", *output[:-1], str(high / "media.mpd")], check=True)
         for path in high.glob("*.m4s"):
             origin.fragments["high-" + path.name] = path.read_bytes()
@@ -136,6 +141,9 @@ def exercise(cast, origin, player, recover):
                 track.insert(0, tracks[i][0])
                 if i == 1 or origin.switch:
                     request["tracks"][i] = ["high-" + name for name in track]
+        request["vp9"] = origin.vp9
+        if not player:
+            request["expectVp9"] = origin.vp9
         request["managed"] = origin.rolling and not player and not recover
         request["replace"] = not origin.rolling and start == 0
         request["clipEnd"] = clip_end
@@ -472,12 +480,17 @@ def inspect_switch(origin):
                 ], input=data, timeout=20))["packets"]
                 audio.append([p["pts"] for p in packets])
                 continue
+            if origin.vp9 and i:
+                assert rep.attrib["codecs"].startswith("vp09.00."), rep.attrib
+                assert rep.attrib["codecs"].endswith(".08"), rep.attrib
             configs.append(urls[0])
             clocks.append(scale)
-            frames = json.loads(subprocess.check_output([
+            decoded = json.loads(subprocess.check_output([
                 "ffprobe", "-v", "error", "-show_frames", "-show_entries",
-                "frame=width,height,pts_time", "-of", "json", "pipe:0",
-            ], input=data, timeout=20))["frames"]
+                "frame=width,height,pts_time:stream=codec_name", "-of", "json", "pipe:0",
+            ], input=data, timeout=20))
+            assert decoded["streams"][0]["codec_name"] == ("vp9" if origin.vp9 and i else "h264")
+            frames = decoded["frames"]
             fps = (24, 30)[i]
             assert len(frames) == 6 * fps
             for n, frame in enumerate(frames):

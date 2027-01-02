@@ -44,7 +44,7 @@ impl State {
                 b"moov" if pending.get(4..8) == Some(b"ftyp") => {
                     let moov = Moov::decode(&mut &pending[pos..end]).ok()?;
                     // A video/mp4 buffer without a codecs parameter may
-                    // carry AVC alone or AVC plus AAC. Keep its track set
+                    // carry video alone or video plus AAC. Keep its track set
                     // stable across subsequent initialization segments.
                     if !(1..=2).contains(&moov.trak.len()) {
                         return None;
@@ -54,7 +54,7 @@ impl State {
                     for trak in &moov.trak {
                         let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
                             [Codec::Mp4a(_)] => "audio",
-                            [Codec::Avc1(_)] => "video",
+                            [Codec::Avc1(_) | Codec::Vp08(_) | Codec::Vp09(_)] => "video",
                             _ => return None,
                         };
                         let mut single = moov.clone();

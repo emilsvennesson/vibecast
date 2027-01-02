@@ -365,7 +365,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     if (!match || !canDisplayType(type.trim())) return;
     const codecs = (match[2] ?? match[3]).split(",").map(c=>c.trim());
     const audio = codecs.includes("mp4a.40.2");
-    const video = codecs.some(c=>/^avc1(\.[\da-f]{6})?$/.test(c));
+    const video = codecs.some(c=>/^avc1(\.[\da-f]{6})?$/.test(c) ||
+      /^vp0[89]\.0[0-3]\.\d{2}\.(08|10|12)(?:(?:\.\d{2}){4}\.0[01])?$/.test(c));
     if (codecs.length !== Number(audio) + Number(video)) return;
     if (match[1] === "video" && video) return audio ? "mux" : "video";
     if (audio && !video) return "audio";

@@ -512,7 +512,7 @@ tests use decoded frame timestamps from FFprobe by default. Pass
 `--no-decode` for startup checks without FFprobe.
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
-accepts clear AVC and AAC-LC fMP4 in separate buffers or one multiplexed
+accepts clear AVC, VP8, VP9 and AAC-LC fMP4 in separate buffers or one multiplexed
 video buffer. Without a codecs parameter, `audio/mp4` uses AAC-LC and
 `video/mp4` accepts AVC with optional AAC according to player capabilities.
 On an AVC/AAC player the latter reserves both track slots. Use explicit

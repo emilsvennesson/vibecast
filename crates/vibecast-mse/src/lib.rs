@@ -115,6 +115,12 @@ impl Init {
             return None;
         }
         let mut dimensions = None;
+        let vp_codec = |name: &str, config: &mp4_atom::VpcC| {
+            format!(
+                "{name}.{:02}.{:02}.{:02}",
+                config.profile, config.level, config.bit_depth
+            )
+        };
         let codec = match (kind, track.mdia.minf.stbl.stsd.codecs.as_slice()) {
             ("audio", [Codec::Mp4a(a)]) => {
                 let config = &a.esds.es_desc.dec_config;
@@ -124,6 +130,14 @@ impl Init {
                     return None;
                 }
                 "mp4a.40.2".into()
+            }
+            ("video", [Codec::Vp08(v)]) => {
+                dimensions = Some((v.visual.width, v.visual.height));
+                vp_codec("vp08", &v.vpcc)
+            }
+            ("video", [Codec::Vp09(v)]) => {
+                dimensions = Some((v.visual.width, v.visual.height));
+                vp_codec("vp09", &v.vpcc)
             }
             ("video", [Codec::Avc1(v)]) => {
                 dimensions = Some((v.visual.width, v.visual.height));
@@ -161,6 +175,8 @@ impl Init {
         let mut description = track.mdia.minf.stbl.stsd.clone();
         match &mut description.codecs[0] {
             Codec::Avc1(v) => v.btrt = None,
+            Codec::Vp08(v) => v.btrt = None,
+            Codec::Vp09(v) => v.btrt = None,
             Codec::Mp4a(a) => {
                 a.btrt = None;
                 let config = &mut a.esds.es_desc.dec_config;
@@ -184,7 +200,7 @@ impl Init {
         })
     }
 
-    // AVC can change its decoder configuration and clock at a period boundary.
+    // Video can change its decoder configuration and clock at a period boundary.
     // Audio still shares one initialization segment across the presentation.
     fn accepts(&self, next: &Self) -> bool {
         if self.dimensions.is_some() && next.dimensions.is_some() {

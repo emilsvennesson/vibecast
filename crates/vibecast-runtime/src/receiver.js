@@ -438,7 +438,7 @@
   const information = keys("model_name brand_name os_name os_version environment device_id metadata_from_firmware");
   const namespaces = () => [...new Set([...Object.keys(declared), ...messages.keys()])];
   const codecs = {
-    avc1:"h264", avc3:"h264", hev1:"hevc", hvc1:"hevc", vp09:"vp9", av01:"av1",
+    avc1:"h264", avc3:"h264", hev1:"hevc", hvc1:"hevc", vp08:"vp8", vp09:"vp9", av01:"av1",
     mp4a:"aac", "ac-3":"ac3", "ec-3":"eac3",
   };
   function canDisplayType(type, codec, width, height, fps) {
