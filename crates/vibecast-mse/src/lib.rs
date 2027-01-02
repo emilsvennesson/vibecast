@@ -1527,6 +1527,42 @@ mod tests {
     }
 
     #[test]
+    fn shortening_a_reference_picture_preserves_the_following_b_frame_pts() {
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        init.dimensions = Some((320, 180));
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("video".into(), video);
+        let samples = [0, 1024, -1024]
+            .into_iter()
+            .map(|cts| mp4_atom::TrunEntry {
+                size: Some(2),
+                duration: Some(1024),
+                cts: Some(cts),
+                flags: None,
+            })
+            .collect();
+        let original = remux::fragment(1, 1, 0, samples, b"abcdef").unwrap();
+        source.append("video", &original).unwrap();
+        source.append("video", &fragment(2560)).unwrap();
+        let prefix = source.read("video-0.m4s").unwrap().0;
+        let moof = Moof::decode(&mut prefix.as_ref()).unwrap();
+        let mut times = Vec::new();
+        let state = source.0.lock().unwrap();
+        let init = state.tracks["video"].init.as_ref().unwrap();
+        init.fragment(&moof, |s| times.push((s.timestamp, s.duration)))
+            .unwrap();
+        assert_eq!(times, [(0, 1024), (2048, 512), (1024, 1024)]);
+    }
+
+    #[test]
     fn replacement_discards_dependent_video_until_the_next_sync_sample() {
         let source = Presentation::default();
         let mut video = track();

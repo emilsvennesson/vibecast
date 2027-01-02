@@ -659,3 +659,39 @@ fn vorbis_and_video_resize_share_one_boundary_per_clip() {
         ]
     );
 }
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn switch_reordered_avc_and_webm() {
+    let dir = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source");
+    let mp4 = std::fs::read(dir.join("mp4/test-v-128k-320x240-24fps-8kfr.mp4")).unwrap();
+    let webm = std::fs::read(dir.join("webm/test-v-128k-320x240-24fps-8kfr.webm")).unwrap();
+    for avc_first in [true, false] {
+        let source = Presentation::default();
+        let offsets = if avc_first {
+            [0., 0.749999, 1., 1.416667, 1.216667]
+        } else {
+            [0., 0.416667, 1.083333, 1.833332, 1.499999]
+        };
+        for (i, t) in offsets.into_iter().enumerate() {
+            if i != 0 {
+                source.change_type("video");
+            }
+            assert!(source.set_timestamp_offset("video", t));
+            let result = if (i == 0 || i >= 3) == avc_first {
+                source.append("video", &mp4)
+            } else {
+                source.append_webm(
+                    codecs("vp8"),
+                    &webm,
+                    TimeRange {
+                        start: 0.,
+                        end: f64::INFINITY,
+                    },
+                )
+            };
+            assert!(result.is_some(), "{avc_first} {i}");
+            assert_eq!(source.buffered().unwrap().len(), 1);
+        }
+    }
+}

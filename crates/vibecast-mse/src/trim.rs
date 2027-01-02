@@ -137,7 +137,7 @@ impl Track {
                 )?
             }
         };
-        let mut edit = self.cut(f.start_seconds(), f.end_seconds(), true)?;
+        let mut edit = self.cut(f.start_seconds(), f.end_seconds(), Some(&f))?;
         let index = edit
             .kept
             .partition_point(|(s, _)| s.start_seconds() < f.start_seconds());
@@ -201,7 +201,7 @@ impl Track {
     }
 
     pub(super) fn remove(&mut self, start: f64, end: f64, used: &mut usize) -> Option<()> {
-        let edit = self.cut(start, end, false)?;
+        let edit = self.cut(start, end, None)?;
         *used = edit.total(self, *used)?;
         if edit.range.start == 0 {
             self.sequence += edit.range.len().saturating_sub(edit.kept.len()) as u64;
@@ -211,7 +211,8 @@ impl Track {
         Some(())
     }
 
-    fn cut(&self, start: f64, end: f64, replacing: bool) -> Option<Edit> {
+    fn cut(&self, start: f64, end: f64, replacement: Option<&Fragment>) -> Option<Edit> {
+        let replacing = replacement.is_some();
         let first = self
             .segments
             .partition_point(|(f, _)| f.end_seconds() <= start);
@@ -232,11 +233,18 @@ impl Track {
             }
             let init = self.config(f.init_id)?;
             let scale = f64::from(f.scale);
-            let (mut moof, payload) = parse(bytes)?;
+            let (moof, payload) = parse(bytes)?;
             let mut cut = None;
             let mut splice = None;
             let mut resume = None;
-            let boundary = (start * scale).round() as u64;
+            // A replacement may use a coarser clock. End the old picture
+            // on the last representable tick at or before the new start.
+            let boundary = if let Some(next) = replacement.filter(|_| init.dimensions.is_some()) {
+                u64::try_from(u128::from(next.start) * u128::from(f.scale) / u128::from(next.scale))
+                    .ok()?
+            } else {
+                (start * scale).round() as u64
+            };
             // WebM can discard a partial tail packet at a Vorbis splice.
             let keep_prefix = init.dimensions.is_some() || init.codec == "vorbis";
             let original = init.fragment_from(&moof, f.start, |sample| {
@@ -267,9 +275,6 @@ impl Track {
             if resume.is_some_and(|s| s.index == 0) {
                 break;
             }
-            // Video can display the preceding frame until the replacement
-            // begins. Only shorten the last retained decode sample, so that
-            // no subsequent decoding timestamp moves.
             if let Some(sample) =
                 splice.filter(|s| keep_prefix && cut.is_none_or(|c| s.index < c.index))
             {
@@ -277,20 +282,17 @@ impl Track {
                     || moof.traf[0].trun.iter().map(|run| run.samples.len()).sum(),
                     |sample| sample.index,
                 );
-                if sample.index + 1 == count {
-                    shorten_frame(&mut moof, sample, boundary)?;
-                    let offset = cut.map_or(payload.len(), |s| s.offset);
-                    kept.push(piece(
-                        init,
-                        &moof,
-                        &payload[..offset],
-                        None,
-                        count,
-                        f.start,
-                    )?);
-                } else {
-                    return None;
-                }
+                let mut prefix = moof.clone();
+                shorten_frame(&mut prefix, sample, boundary)?;
+                let offset = cut.map_or(payload.len(), |s| s.offset);
+                kept.push(piece(
+                    init,
+                    &prefix,
+                    &payload[..offset],
+                    None,
+                    count,
+                    f.start,
+                )?);
             } else if let Some(cut) = cut {
                 if cut.index != 0 {
                     kept.push(piece(
@@ -330,22 +332,33 @@ impl Track {
 }
 
 fn shorten_frame(moof: &mut Moof, sample: Sample, end: u64) -> Option<()> {
-    let mut index = sample.index;
+    let duration = u32::try_from(end.checked_sub(sample.timestamp)?).ok()?;
+    let shift = i64::from(sample.duration.checked_sub(duration)?);
+    let mut base = 0;
     for run in &mut moof.traf.first_mut()?.trun {
-        if index < run.samples.len() {
-            // A trun either carries durations for every sample or inherits
-            // one shared default. Materialize that default before editing.
+        let next = base + run.samples.len();
+        if next > sample.index {
             let mut entries: Vec<_> = run.samples.iter().collect();
-            for entry in &mut entries {
-                entry.duration.get_or_insert(sample.duration);
+            for (i, entry) in entries.iter_mut().enumerate() {
+                if base <= sample.index {
+                    // Materialize the shared duration before changing one entry.
+                    entry.duration.get_or_insert(sample.duration);
+                }
+                if base + i == sample.index {
+                    entry.duration = Some(duration);
+                }
+                // A reordered picture can be followed in decode order by
+                // earlier pictures. Preserve their PTS as their DTS moves.
+                if sample.index + 1 < next {
+                    let delta = if base + i > sample.index { shift } else { 0 };
+                    entry.cts = Some(entry.cts.unwrap_or(0).checked_add(delta)?);
+                }
             }
-            entries[index].duration = Some(u32::try_from(end - sample.timestamp).ok()?);
             run.samples = TrunSamples::Explicit(entries);
-            return Some(());
         }
-        index -= run.samples.len();
+        base = next;
     }
-    None
+    (sample.index < base).then_some(())
 }
 
 // MSE audio splice without crossfading: replace the old overlapping frame
