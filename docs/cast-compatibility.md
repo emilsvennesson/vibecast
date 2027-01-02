@@ -1469,7 +1469,16 @@ The 64 MiB quota still applies independently to each receiver document.
 
 A standalone ARM64 probe using the same RAM query on Shield TV reported
 757 MiB available of 2,945 MiB total. This checks the OS query via ADB.
-The Android service's peak resident memory during playback remains unmeasured.
+The [Android sender harness](../tools/sender/README.md#android-receiver)
+then ran the release ARM64 receiver on the Shield with desktop decoding.
+The rolling MSE fixture passed with a peak RSS of 104,300 KiB.
+One live YouTube run failed after reaching 2560×1350. A repeat sustained
+3840×2026 for 60 seconds with zero dropped frames and passed join, pause,
+seek back to 15 seconds, resume and stop. Requests for evicted segments
+still returned HTTP 404. The receiver measured 11,640 KiB at startup,
+147,196 KiB during UHD playback and 71,972 KiB after stop, with a peak
+of 183,292 KiB. These readings cover the native process. The Android app
+and a local decoder would consume additional memory.
 
 When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target

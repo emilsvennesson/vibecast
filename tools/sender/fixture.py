@@ -766,6 +766,8 @@ def live(
                 return False
 
             wait_for("sustained decoded video size", ready, 65 + sustain_seconds)
+            if android:
+                android_memory(probe["folder"], "during playback")
         controls(cast, app, cast_port, True, False)
         if probe is not None:
             def decoded_after_seek():
@@ -2608,12 +2610,33 @@ def android_host(stack, origin, executable):
         server = f"tcp:{origin.server_port}"
         adb("reverse", "--no-rebind", server, server)
         stack.callback(adb, "reverse", "--remove", server)
-    return ["adb", "shell", "-T", f"TMPDIR={folder}", binary]
+    # exec preserves the shell PID. Multiple fixtures can run concurrently
+    # and installed receivers must never contribute to the measurement.
+    command = ["adb", "shell", "-T", f"echo $$ > {folder}/pid; exec env TMPDIR={folder}", binary]
+    return command, folder
+
+
+def android_memory(folder, phase):
+    """Report kernel RSS counters for this test receiver only, in KiB."""
+    try:
+        pid = adb("shell", "cat", folder + "/pid")
+        if not re.fullmatch(r"[1-9][0-9]*", pid):
+            return
+        status = adb(
+            "shell",
+            f'test "$(readlink /proc/{pid}/exe)" = "{folder}/receiver" && '
+            f"grep -E '^(VmRSS|VmHWM):' /proc/{pid}/status",
+        )
+        values = dict(re.findall(r"^(VmRSS|VmHWM):\s+(\d+) kB$", status, re.M))
+        print(f"Android receiver {phase} RSS {values['VmRSS']} KiB, "
+              f"peak {values['VmHWM']} KiB", flush=True)
+    except (subprocess.SubprocessError, KeyError):
+        print(f"Android receiver {phase} memory unavailable", flush=True)
 
 
 def forward(stack, number, *, mirror=False):
     if mirror:
-        # Keep absolute URLs generated on the TV reachable from desktop Chrome.
+        # All players, including FFprobe, follow absolute bridge URLs from the TV.
         adb("forward", "--no-rebind", f"tcp:{number}", f"tcp:{number}")
         local = number
     else:
@@ -2916,13 +2939,10 @@ def run(
 
 
 def start(stack, origin, chrome, kodi, android, dynamic, force_relay, probe=None, screen=None):
-    command = (
-        android_host(stack, origin, android)
-        if android
-        else [
-            Path(__file__).resolve().parents[2] / "target/debug/examples/sender_fixture"
-        ]
-    )
+    if android:
+        command, folder = android_host(stack, origin, android)
+    else:
+        command = [Path(__file__).resolve().parents[2] / "target/debug/examples/sender_fixture"]
     if dynamic:
         command.append("--live" if origin is None or origin.live_receiver else str(origin.server_port))
     if not android and origin and origin.page in ("/load", "/mse-cenc") and not origin.live_receiver:
@@ -2932,7 +2952,11 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay, probe=None
     receiver = stack.enter_context(process(*command))
     bridge = port(receiver, "player")
     if android:
-        bridge = forward(stack, bridge, mirror=bool(chrome or kodi))
+        if probe is not None:
+            probe["folder"] = folder
+        android_memory(folder, "startup")
+        stack.callback(android_memory, folder, "before shutdown")
+        bridge = forward(stack, bridge, mirror=True)
     if kodi and origin and origin.gaps is not None:
         import gap
 

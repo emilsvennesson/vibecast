@@ -381,6 +381,10 @@ chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 tv=../../target/aarch64-linux-android/release/examples/sender_fixture
 uv run --locked sender.py live 95370A1C ep3Xn43 --android "$tv" --chrome "$chrome"
 uv run --locked sender.py test --all --dynamic --android "$tv"
+uv run --locked sender.py test mse-window --android "$tv"
+uv run --locked sender.py live 233637DE k2tt-oMTAJI --controller youtube \
+  --android "$tv" --chrome "$chrome" --screen 3840x2160 \
+  --expect-duration 36365 --min-video-size 3840x2026 --sustain-seconds 60
 uv run --locked sender.py test viaplay --dynamic --android "$tv" --chrome "$chrome" --cors
 uv run --locked sender.py test viaplay --dynamic --android "$tv" --kodi /Applications/Kodi.app --cors --force-relay
 ```
@@ -388,6 +392,16 @@ uv run --locked sender.py test viaplay --dynamic --android "$tv" --kodi /Applica
 This pushes the test executable to a temporary directory, forwards local ports
 and removes those resources on exit. It leaves installed apps alone. Chrome
 or Kodi runs on the development machine. The TV hosts the Rust receiver and proxy.
+The bridge uses the same port on both devices because generated media URLs
+include the port. The sender uses a separate ephemeral port for Cast.
+
+The harness reports resident memory (VmRSS) and its high-water mark (VmHWM)
+in KiB from the temporary receiver process at startup and before shutdown.
+Live Chrome runs with a size check also report memory after sustained playback.
+The peak includes allocations between samples. These counters cover the whole
+native receiver, including QuickJS, network buffers and media. They exclude
+the desktop decoder and the Android app UI. A failed playback test can
+still print a memory reading. Check for the final PASS line.
 
 ### An existing receiver
 
