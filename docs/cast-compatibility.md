@@ -555,6 +555,9 @@ probe accepts lower levels and consistently rejects higher ones. If the
 browser accepts every probe, reports inconsistent answers or has different
 limits for the two supported HEVC profiles, that ceiling stays unset.
 A positive probe does not establish smooth playback or hardware decoding.
+The [Kodi add-on](../kodi/service.vibecast/README.md) offers optional
+per-codec level settings. It leaves limits unspecified by default because
+screen size and the codec of a playing file do not identify decoder limits.
 
 For MP4 MSE, the parser also checks explicit ceilings in the actual `avcC`
 and `hvcC` records, including when a receiver creates a SourceBuffer without

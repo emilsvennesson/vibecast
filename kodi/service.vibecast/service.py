@@ -244,6 +244,8 @@ class ServiceConfig:
     hdr_enabled: bool
     widevine_level: str
     hdcp_level: str | None
+    max_avc_level_idc: int | None = None
+    max_hevc_level_idc: int | None = None
 
     @classmethod
     def from_addon(cls, addon: xbmcaddon.Addon) -> ServiceConfig:
@@ -287,6 +289,10 @@ class ServiceConfig:
             _setting_string(addon, "hdcp_level", "auto"), platform
         )
 
+        def decoder_limit(key: str, levels: tuple[int, ...]) -> int | None:
+            value = _parse_int(_setting_string(addon, key, ""), 0)
+            return value if value in levels else None
+
         return cls(
             host=host,
             port=port,
@@ -310,6 +316,12 @@ class ServiceConfig:
             hdr_enabled=_setting_bool(addon, "hdr", False),
             widevine_level=widevine_level,
             hdcp_level=hdcp_level,
+            max_avc_level_idc=decoder_limit(
+                "max_avc_level_idc", (30, 31, 32, 40, 41, 42, 50, 51, 52, 60, 61, 62)
+            ),
+            max_hevc_level_idc=decoder_limit(
+                "max_hevc_level_idc", (90, 93, 120, 123, 150, 153, 156, 180, 183, 186)
+            ),
         )
 
     @property
@@ -517,6 +529,10 @@ class VibecastService:
             "trackControl": True,
             "gaplessAudio": True,
         }
+        if cfg.max_avc_level_idc is not None and "h264" in cfg.video_codecs:
+            capabilities["maxAvcLevelIdc"] = cfg.max_avc_level_idc
+        if cfg.max_hevc_level_idc is not None and "hevc" in cfg.video_codecs:
+            capabilities["maxHevcLevelIdc"] = cfg.max_hevc_level_idc
         if cfg.hdcp_level:
             capabilities["hdcpLevel"] = cfg.hdcp_level
         return registration_message(

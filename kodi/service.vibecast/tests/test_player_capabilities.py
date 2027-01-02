@@ -363,6 +363,27 @@ class ResolutionAndCodecTests(unittest.TestCase):
         config = config_with({"max_resolution": "720p"})
         self.assertEqual((config.max_width, config.max_height), (1280, 720))
 
+    def test_decoder_levels_are_optional_and_independent_of_resolution(self):
+        for settings in ({}, {"max_avc_level_idc": "153", "max_hevc_level_idc": "invalid"}):
+            caps = register_frame_for(config_with(settings))["player"]["capabilities"]
+            self.assertNotIn("maxAvcLevelIdc", caps)
+            self.assertNotIn("maxHevcLevelIdc", caps)
+        config = config_with({
+            "max_resolution": "2160p", "max_avc_level_idc": "41", "max_hevc_level_idc": "153",
+        })
+        caps = register_frame_for(config)["player"]["capabilities"]
+        self.assertEqual(caps["maxResolution"]["height"], 2160)
+        self.assertEqual(caps["maxAvcLevelIdc"], 41)
+        self.assertEqual(caps["maxHevcLevelIdc"], 153)
+
+    def test_disabled_codec_does_not_report_level(self):
+        config = config_with({
+            "video_hevc": "false", "max_avc_level_idc": "42", "max_hevc_level_idc": "120",
+        })
+        caps = register_frame_for(config)["player"]["capabilities"]
+        self.assertEqual(caps["maxAvcLevelIdc"], 42)
+        self.assertNotIn("maxHevcLevelIdc", caps)
+
     def test_codec_toggles_default_to_the_safe_set(self):
         config = config_with({})
         self.assertEqual(config.video_codecs, ["h264", "hevc"])

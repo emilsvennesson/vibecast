@@ -85,10 +85,56 @@
           <default>true</default>
           <control type="toggle"/>
         </setting>
+        <setting id="max_avc_level_idc" type="string" label="30094">
+          <level>1</level>
+          <default>none</default>
+          <constraints>
+            <options>
+              <option label="30096">none</option>
+              <option label="30097">30</option>
+              <option label="30098">31</option>
+              <option label="30099">32</option>
+              <option label="30100">40</option>
+              <option label="30101">41</option>
+              <option label="30102">42</option>
+              <option label="30103">50</option>
+              <option label="30104">51</option>
+              <option label="30105">52</option>
+              <option label="30106">60</option>
+              <option label="30107">61</option>
+              <option label="30108">62</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
+            <heading>30094</heading>
+          </control>
+        </setting>
         <setting id="video_hevc" type="boolean" label="30073">
           <level>0</level>
           <default>true</default>
           <control type="toggle"/>
+        </setting>
+        <setting id="max_hevc_level_idc" type="string" label="30095">
+          <level>1</level>
+          <default>none</default>
+          <constraints>
+            <options>
+              <option label="30096">none</option>
+              <option label="30097">90</option>
+              <option label="30098">93</option>
+              <option label="30100">120</option>
+              <option label="30101">123</option>
+              <option label="30103">150</option>
+              <option label="30104">153</option>
+              <option label="30105">156</option>
+              <option label="30106">180</option>
+              <option label="30107">183</option>
+              <option label="30108">186</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
+            <heading>30095</heading>
+          </control>
         </setting>
         <setting id="video_vp8" type="boolean" label="30088">
           <level>0</level>

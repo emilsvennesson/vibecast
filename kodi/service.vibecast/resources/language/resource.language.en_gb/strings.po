@@ -267,3 +267,63 @@ msgstr ""
 msgctxt "#30093"
 msgid "MPEG-2 AAC-LC"
 msgstr ""
+
+msgctxt "#30094"
+msgid "Maximum H.264 level"
+msgstr ""
+
+msgctxt "#30095"
+msgid "Maximum HEVC level"
+msgstr ""
+
+msgctxt "#30096"
+msgid "Unspecified"
+msgstr ""
+
+msgctxt "#30097"
+msgid "3.0"
+msgstr ""
+
+msgctxt "#30098"
+msgid "3.1"
+msgstr ""
+
+msgctxt "#30099"
+msgid "3.2"
+msgstr ""
+
+msgctxt "#30100"
+msgid "4.0"
+msgstr ""
+
+msgctxt "#30101"
+msgid "4.1"
+msgstr ""
+
+msgctxt "#30102"
+msgid "4.2"
+msgstr ""
+
+msgctxt "#30103"
+msgid "5.0"
+msgstr ""
+
+msgctxt "#30104"
+msgid "5.1"
+msgstr ""
+
+msgctxt "#30105"
+msgid "5.2"
+msgstr ""
+
+msgctxt "#30106"
+msgid "6.0"
+msgstr ""
+
+msgctxt "#30107"
+msgid "6.1"
+msgstr ""
+
+msgctxt "#30108"
+msgid "6.2"
+msgstr ""
