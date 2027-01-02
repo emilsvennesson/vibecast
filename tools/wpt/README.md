@@ -112,7 +112,11 @@ To run the native MP4 checks separately, use
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
 ```
 
-Select the encrypted-media suite explicitly. The seventeen pages below exercise
+Select the encrypted-media suite explicitly. Run
+`python3 tools/wpt/mse.py --suite encrypted-media idlharness.https.html`
+to check the EME bindings against the pinned IDL, including the inherited
+Navigator operation, promise getters, session handlers and status map iteration.
+The seventeen pages below exercise
 media element event handler attributes, rejection of a protected sample
 entry missing its scheme information box, key system access syntax, configuration
 selection, encryption scheme and output policy queries, session syntax,

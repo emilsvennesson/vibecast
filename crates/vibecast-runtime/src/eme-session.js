@@ -22,19 +22,24 @@
     }
     *keys() { for (const [id] of this) yield id; }
     values() { return maps.get(this).values(); }
-    forEach(callback,thisArg) {
+    forEach(callback,thisArg = undefined) {
       if (typeof callback !== "function") throw TypeError("Expected a function");
       for (const [id,status] of this) callback.call(thisArg,status,id,this);
     }
   }
-  Object.defineProperty(MediaKeyStatusMap.prototype,Symbol.iterator,{value:MediaKeyStatusMap.prototype.entries});
+  Object.defineProperty(MediaKeyStatusMap.prototype,Symbol.iterator,{value:MediaKeyStatusMap.prototype.entries,writable:true,configurable:true});
   class MediaKeyMessageEvent extends Event {
+    #message;
+    #messageType;
+    get message() { return this.#message; }
+    get messageType() { return this.#messageType; }
     constructor(type,init) {
       const message = bytes.fixed(init?.message), messageType = init.messageType;
       if (!["license-request","license-renewal","license-release","individualization-request"].includes(messageType))
         throw TypeError("Invalid CDM message");
       super(type,init);
-      Object.defineProperties(this,{message:{value:message},messageType:{value:messageType}});
+      this.#message = message;
+      this.#messageType = messageType;
     }
     get [Symbol.toStringTag]() { return "MediaKeyMessageEvent"; }
   }
@@ -96,7 +101,6 @@
       const ref = new WeakRef(this);
       created.set(state.handle,ref);
       abandoned.register(this,state.handle,ref);
-      this.onmessage = this.onkeystatuseschange = null;
     }
     get [Symbol.toStringTag]() { return "MediaKeySession"; }
     get sessionId() { return states.get(this).id; }
@@ -104,6 +108,7 @@
     get expiration() { return states.get(this).expiration; }
     get closed() {
       const state = states.get(this);
+      if (!state) return Promise.reject(TypeError("Invalid MediaKeySession receiver"));
       // A caller can retain just the promise while waiting for a reset.
       if (state.phase !== "closed") observed.set(state.closed,this);
       return state.closed;
@@ -167,8 +172,10 @@
       }
     }
   }
+  __exposeMedia(MediaKeySession,["message","keystatuseschange"]);
+  __exposeMedia(MediaKeyStatusMap);
+  __exposeMedia(MediaKeyMessageEvent);
   return {
-    types:[MediaKeySession,MediaKeyStatusMap,MediaKeyMessageEvent],
     create(keysId,type) {
       if (unavailable.has(keysId)) throw fail("InvalidStateError");
       return new MediaKeySession(internal,keysId,type);

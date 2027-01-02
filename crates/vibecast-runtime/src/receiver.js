@@ -778,7 +778,12 @@
   globalThis.top = globalThis.parent = globalThis.frames = globalThis;
   globalThis.self = globalThis;
   const hints = {mobile: false, brands: [], platform: /Android/i.test(caps.userAgent) ? "Android" : ""};
-  globalThis.navigator = {
+  class Navigator {
+    constructor() { throw TypeError("Illegal constructor"); }
+    get [Symbol.toStringTag]() { return "Navigator"; }
+  }
+  __exposeMedia(Navigator);
+  globalThis.navigator = Object.assign(Object.create(Navigator.prototype),{
     userAgent: caps.userAgent, language: caps.language, languages: [caps.language], onLine: true,
     userAgentData: {
       ...hints,
@@ -786,7 +791,7 @@
         return keys.includes("model") ? {...hints, model: caps.model} : {...hints};
       },
     },
-  };
+  });
   const provisionWorker = __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
   delete globalThis.__installWorkers;
   // Browser lifecycle events used to defer initialization until scripts load.

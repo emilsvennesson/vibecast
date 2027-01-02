@@ -99,12 +99,12 @@
       return request({name:"getStatusForPolicy",keysId,minHdcpVersion:string(minHdcpVersion)},"policy");
     }
   }
-  Object.defineProperties(HTMLMediaElement.prototype,{
-    mediaKeys:{enumerable:true,configurable:true,get() {
+  const mediaProperties = {
+    get mediaKeys() {
       if (!(this instanceof HTMLMediaElement)) throw TypeError("Invalid element");
       return attachments.get(this) ?? null;
-    }},
-    setMediaKeys:{enumerable:true,configurable:true,writable:true,value:async function setMediaKeys(keys) {
+    },
+    async setMediaKeys(keys) {
       if (!(this instanceof HTMLMediaElement) || !arguments.length || (keys != null && !handles.has(keys)))
         throw TypeError("Expected MediaKeys or null");
       if (attaching.has(this)) throw fail("InvalidStateError");
@@ -126,8 +126,9 @@
       } finally {
         attaching.delete(this);
       }
-    }},
-  });
+    },
+  };
+  Object.defineProperties(HTMLMediaElement.prototype,Object.getOwnPropertyDescriptors(mediaProperties));
   class MediaKeySystemAccess {
     #system;
     #configuration;
@@ -145,12 +146,8 @@
     }
     get [Symbol.toStringTag]() { return "MediaKeySystemAccess"; }
   }
-  for (const Type of [MediaKeySystemAccess,MediaKeys,...sessions.types]) {
-    Object.defineProperty(globalThis,Type.name,{value:Type,writable:true,configurable:true});
-    for (const key of Object.getOwnPropertyNames(Type.prototype)) {
-      if (key !== "constructor") Object.defineProperty(Type.prototype,key,{enumerable:true});
-    }
-  }
+  __exposeMedia(MediaKeySystemAccess);
+  __exposeMedia(MediaKeys);
 
   function dictionary(value) {
     if (value == null) return {};
@@ -185,7 +182,8 @@
       videoCapabilities:sequence(c.videoCapabilities,capability),
     };
   }
-  navigator.requestMediaKeySystemAccess = async function requestMediaKeySystemAccess(keySystem, supportedConfigurations) {
+  Navigator.prototype.requestMediaKeySystemAccess = async function requestMediaKeySystemAccess(keySystem, supportedConfigurations) {
+    if (this !== navigator) throw TypeError("Invalid Navigator receiver");
     if (arguments.length < 2) throw TypeError("Expected a key system and configurations");
     const system = string(keySystem);
     const candidates = sequence(supportedConfigurations,configuration);

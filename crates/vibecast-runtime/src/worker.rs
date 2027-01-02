@@ -1071,6 +1071,7 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         if secure {
             eme::install(&ctx, &host, fire)?;
         }
+        ctx.globals().remove("__exposeMedia")?;
         ctx.globals().remove("__mediaBytes")?;
         Ok(Persistent::save(&ctx, provide))
     })?;

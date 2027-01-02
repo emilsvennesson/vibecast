@@ -25,7 +25,6 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   const invalidState = () => new DOMException("Invalid media state","InvalidStateError");
   const queue = (target,type) => Promise.resolve().then(()=>fire(target,type));
   const expose = __exposeMedia;
-  delete globalThis.__exposeMedia;
   class MediaEncryptedEvent extends Event {
     #data;
     #type;
