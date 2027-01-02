@@ -1,5 +1,6 @@
 mod common;
 use common::pcm;
+use mp4_atom::{Codec, Decode, Ftyp, Moov};
 use std::process::Command;
 use vibecast_mse::{Presentation, TimeRange};
 
@@ -60,12 +61,59 @@ fn rejects_bad_headers_without_retaining_bytes() {
 }
 
 #[test]
+fn adts_channel_index_is_distinct_from_sample_entry_channel_count() {
+    // Exercise only the transport header. The decoder test below uses real multichannel samples.
+    for index in 1u8..=7 {
+        let source = Presentation::default();
+        let mut frame = FRAME.to_vec();
+        frame[2] |= index >> 2;
+        frame[3] = index << 6;
+        source.append_adts(&frame, WINDOW).unwrap();
+        let init = source.read("audio.mp4").unwrap().0;
+        let mut input = init.as_ref();
+        Ftyp::decode(&mut input).unwrap();
+        let movie = Moov::decode(&mut input).unwrap();
+        let Codec::Mp4a(entry) = &movie.trak[0].mdia.minf.stbl.stsd.codecs[0] else {
+            panic!("expected AAC");
+        };
+        let count = if index == 7 { 8 } else { u16::from(index) };
+        assert_eq!(entry.audio.channel_count, count);
+        let config = entry.esds.es_desc.dec_config.dec_specific.as_ref().unwrap();
+        assert_eq!(config.chan_conf, index);
+        let manifest = source.read(source.entry()).unwrap().0;
+        let doc = roxmltree::Document::parse(std::str::from_utf8(&manifest).unwrap()).unwrap();
+        let layout = doc
+            .descendants()
+            .find(|n| n.has_tag_name("AudioChannelConfiguration"))
+            .unwrap();
+        assert_eq!(
+            layout.attribute("schemeIdUri"),
+            Some("urn:mpeg:dash:23003:3:audio_channel_configuration:2011")
+        );
+        assert_eq!(layout.attribute("value").unwrap(), index.to_string());
+    }
+}
+
+#[test]
 #[ignore = "requires ffmpeg"]
 fn decoded_audio_matches_across_fragment_boundaries() {
     let source = Presentation::default();
     assert!(source.set_sequence("audio", true));
     let mut expected = Vec::new();
-    for (rate, channels) in [(44100, 1), (48000, 2), (48000, 1)] {
+    for (rate, channels, layout) in [
+        (44100, 1, "mono"),
+        (48000, 2, "stereo"),
+        (48000, 3, "3.0"),
+        (48000, 4, "4.0"),
+        (48000, 5, "5.0"),
+        (48000, 6, "5.1"),
+        (48000, 8, "7.1"),
+        (48000, 1, "mono"),
+    ] {
+        let signals = (0..channels)
+            .map(|i| format!("0.1*sin(2*PI*{}*t)", 90 + i * 101))
+            .collect::<Vec<_>>()
+            .join("|");
         let result = Command::new("ffmpeg")
             .args([
                 "-v",
@@ -73,15 +121,13 @@ fn decoded_audio_matches_across_fragment_boundaries() {
                 "-f",
                 "lavfi",
                 "-i",
-                &format!("sine=frequency=523:sample_rate={rate}"),
+                &format!("aevalsrc={signals}:s={rate}:c={layout}"),
                 "-t",
                 "1.25",
-                "-ac",
-                &channels.to_string(),
                 "-c:a",
                 "aac",
                 "-b:a",
-                "64k",
+                &format!("{}k", channels * 48),
                 "-f",
                 "adts",
                 "pipe:1",

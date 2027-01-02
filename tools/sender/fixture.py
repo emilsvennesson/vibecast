@@ -2496,7 +2496,8 @@ def run(
         origin.beacons = []
         origin.meter = {}
         origin.measure_switch = name == "mse-audio"
-        origin.rate_switch = name == "mse-rate"
+        origin.surround = name == "mse-surround"
+        origin.rate_switch = name == "mse-rate" or origin.surround
         origin.worker = name == "mse-worker"
         origin.webm = name == "mse-webm"
         origin.high_codec = {

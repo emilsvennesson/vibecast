@@ -36,6 +36,8 @@ def generate(stack, origin, rolling, muxed, switch):
         "-level", "4.1" if rolling else "3.0", *rate,
         "-g", "48", "-sc_threshold", "0", "-c:a", "aac",
     ]
+    if origin.surround:
+        command.extend(["-ac", "6"])
     if muxed:
         command[command.index("-t"):command.index("-t")] = [
             "-f", "lavfi", "-i", "sine=frequency=659:sample_rate=48000",
@@ -79,7 +81,11 @@ def generate(stack, origin, rolling, muxed, switch):
             command = [arg.replace("320x180:rate=24", "640x360:rate=30") for arg in command]
             command[command.index("-g") + 1] = "60"
         if origin.rate_switch:
-            command.extend(["-ar", "32000", "-ac", "2"])
+            command.extend(["-ar", "32000"])
+            if origin.surround:
+                command[command.index("-ac") + 1] = "8"
+            else:
+                command.extend(["-ac", "2"])
             origin.fragments["dual.mp4"] = subprocess.check_output([
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440",
                 "-f", "lavfi", "-i", "sine=frequency=880", "-t", "1",
@@ -596,8 +602,8 @@ def inspect_rate_switch(origin):
     assert len(periods) == 2, len(periods)
     video = []
     for period, start, end, rate, channels in [
-        (periods[0], 0, 6.016, 48000, 1),
-        (periods[1], 6.016, 12, 32000, 2),
+        (periods[0], 0, 6.016, 48000, 6 if origin.surround else 1),
+        (periods[1], 6.016, 12, 32000, 8 if origin.surround else 2),
     ]:
         assert float(period.attrib["start"][2:-1]) == start
         assert abs(float(period.attrib["duration"][2:-1]) - (end-start)) < 1e-6
@@ -618,6 +624,9 @@ def inspect_rate_switch(origin):
             ], input=data, timeout=20))
             frames = decoded["frames"]
             if kind == "audio":
+                layout = rep.find("{*}AudioChannelConfiguration")
+                assert layout.attrib["schemeIdUri"] == "urn:mpeg:dash:23003:3:audio_channel_configuration:2011"
+                assert int(layout.attrib["value"]) == (7 if channels == 8 else channels)
                 assert int(decoded["streams"][0]["sample_rate"]) == scale == rate
                 assert all(f["channels"] == channels for f in frames)
                 assert [f["pts"] - priming for f in frames] == list(range(round(start*rate), round(end*rate), 1024))

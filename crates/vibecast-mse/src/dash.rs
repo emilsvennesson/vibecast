@@ -120,6 +120,19 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     Some(xml.into_inner().into())
 }
 
+// DASH uses the AAC configuration index, not the sample entry's channel count.
+fn aac_layout(init: &Init) -> Option<u8> {
+    let [mp4_atom::Codec::Mp4a(audio)] = init.description.codecs.as_slice() else {
+        return None;
+    };
+    let config = &audio.esds.es_desc.dec_config;
+    let asc = config.dec_specific.as_ref()?;
+    (matches!(config.object_type_indication, 0x40 | 0x67)
+        && asc.profile == 2
+        && (1..=7).contains(&asc.chan_conf))
+    .then_some(asc.chan_conf)
+}
+
 fn write_track(
     xml: &mut Writer<Vec<u8>>,
     key: &str,
@@ -220,6 +233,15 @@ fn write_track(
                     .with_attribute(("height", height.to_string().as_str()));
             }
             rep.write_inner_content(|w| {
+                if let Some(layout) = aac_layout(init) {
+                    w.create_element("AudioChannelConfiguration")
+                        .with_attribute((
+                            "schemeIdUri",
+                            "urn:mpeg:dash:23003:3:audio_channel_configuration:2011",
+                        ))
+                        .with_attribute(("value", layout.to_string().as_str()))
+                        .write_empty()?;
+                }
                 w.create_element("SegmentTemplate")
                     .with_attribute(("timescale", scale.as_str()))
                     .with_attribute((

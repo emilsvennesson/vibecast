@@ -3,7 +3,10 @@
 use super::{remux, Bytes, BytesMut, TimeRange, Timeline, Track, LIMIT};
 use mp4_atom::{esds::DecoderSpecific, Audio, Codec, Esds, Mp4a, TrunEntry};
 use symphonia_bundle_mp3::MpaReader;
-use symphonia_common::mpeg::audio::{get_mpeg4_audio_sample_rate_by_index, Mpeg4AudioSampleRate};
+use symphonia_common::mpeg::audio::{
+    get_mpeg4_audio_channels_by_config_index, get_mpeg4_audio_sample_rate_by_index,
+    Mpeg4AudioChannels, Mpeg4AudioSampleRate,
+};
 use symphonia_core::{
     codecs::audio::well_known::CODEC_ID_MP3,
     formats::FormatReader,
@@ -28,7 +31,7 @@ pub(super) enum Format {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Config {
-    Aac { frequency: u8, channels: u8 },
+    Aac { frequency: u8, layout: u8 },
     Mp3 { rate: u32, channels: u8 },
 }
 
@@ -39,10 +42,12 @@ impl Config {
         let decoder = &mut esds.es_desc.dec_config;
         decoder.stream_type = 5;
         let (rate, channels) = match self {
-            Self::Aac {
-                frequency,
-                channels,
-            } => {
+            Self::Aac { frequency, layout } => {
+                let Mpeg4AudioChannels::Channels(channels) =
+                    get_mpeg4_audio_channels_by_config_index(layout.into())
+                else {
+                    return None;
+                };
                 let Mpeg4AudioSampleRate::SampleRate(rate) =
                     get_mpeg4_audio_sample_rate_by_index(frequency.into())
                 else {
@@ -52,20 +57,20 @@ impl Config {
                 decoder.dec_specific = Some(DecoderSpecific {
                     profile: 2,
                     freq_index: frequency,
-                    chan_conf: channels,
+                    chan_conf: layout,
                     ..Default::default()
                 });
-                (rate, channels)
+                (rate, u16::try_from(channels.count()).ok()?)
             }
             Self::Mp3 { rate, channels } => {
                 decoder.object_type_indication = if rate >= 32000 { 0x6b } else { 0x69 };
-                (rate, channels)
+                (rate, u16::from(channels))
             }
         };
         let codec = Codec::Mp4a(Mp4a {
             audio: Audio {
                 data_reference_index: 1,
-                channel_count: channels.into(),
+                channel_count: channels,
                 sample_size: 16,
                 sample_rate: u16::try_from(rate).ok()?.into(),
             },
@@ -87,23 +92,20 @@ struct Frame {
 
 fn adts(b: &[u8]) -> Option<Frame> {
     let frequency = (b[2] >> 2) & 15;
-    let channels = (b[2] & 1) << 2 | b[3] >> 6;
+    let layout = (b[2] & 1) << 2 | b[3] >> 6;
     let header = if b[1] & 1 == 0 { 9 } else { 7 };
     let size = usize::from(u16::from_be_bytes([b[3] & 3, b[4]])) * 8 + usize::from(b[5] >> 5);
     if b[0] != 255
         || b[1] & 0xf6 != 0xf0
         || b[2] >> 6 != 1
         || b[6] & 3 != 0
-        || !matches!(channels, 1 | 2)
+        || layout == 0 // Layout is supplied by an in-band program config element.
         || size <= header
     {
         return None;
     }
     Some(Frame {
-        config: Config::Aac {
-            frequency,
-            channels,
-        },
+        config: Config::Aac { frequency, layout },
         size,
         header,
         duration: 1024,

@@ -19,7 +19,7 @@ IDS = {"viaplay": "6313CF39", "default": "CC1AD845"}
 CENC_SCENARIOS = ("mse-cenc", "mse-clearkey", "mse-cenc-chunks", "mse-cenc-rotation", "mse-eme", "mse-eme-late")
 MSE_SCENARIOS = (
     "mse", *CENC_SCENARIOS, "mse-switch", "mse-hevc", "mse-av1", "mse-vp9", "mse-webm",
-    "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek",
+    "mse-audio", "mse-rate", "mse-surround", "mse-mux", "mse-worker", "mse-window", "mse-seek",
 )
 
 

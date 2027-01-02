@@ -929,8 +929,14 @@ initialization establishes a video-only track, `changeType()` can switch
 between bare `video/mp4` and `video/webm` on that timeline. Use explicit
 codecs when adding separate video and audio buffers.
 For [MPEG audio byte streams](https://www.w3.org/TR/mse-byte-stream-format-mpeg-audio/),
-`audio/aac` accepts mono or stereo AAC-LC in ADTS with one access unit per
-frame, sample rates up to 48 kHz and no codecs parameter. It generates
+`audio/aac` accepts AAC-LC in ADTS with one access unit per frame, sample
+rates up to 48 kHz and no codecs parameter. Symphonia maps configuration
+indices 1 through 7 to channel counts. Index zero needs an in-band program
+configuration and is unsupported. For AAC-LC the
+[DASH channel descriptor](https://dashif.org/identifiers/audio_source_metadata/)
+uses the configuration index, so 7.1 has value 7 and eight MP4 channels.
+The FFmpeg test compares decoded samples for all seven layouts. It does
+not measure player downmixing or speaker output. The receiver generates
 timestamps in sequence mode, skips ID3 and Icecast metadata and uses the
 same fMP4 DASH output. On players advertising MP3, `audio/mpeg` accepts
 Layer III with generated timestamps and variable bitrates. Symphonia
