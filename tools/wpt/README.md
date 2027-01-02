@@ -58,9 +58,11 @@ dimensions and timestamps, then feeds the sorted timestamps through the
 receiver's player state interface. Buffered seeks reposition the clock.
 An unbuffered seek sends a buffering report and requests a refill. The
 replacement load must supply decodable media at the new position.
-A dynamic MPD runs up to the available data in one snapshot. Only a
-static MPD can signal playback completion. The report includes `decodedFrames`
-when this path runs. Unsupported loads, timeline gaps and decoder failures
+The driver refreshes the decoded snapshot up to four times as the buffered
+end changes. A seek to the end also rechecks whether the app sealed the
+presentation. Only a static MPD can signal playback completion.
+`decodedFrames` counts decoded frames across snapshots, including repeated
+decodes of retained media. Unsupported loads, timeline gaps and decoder failures
 can leave pages incomplete.
 
 This clock advances by decoded timestamps without rendering or recording

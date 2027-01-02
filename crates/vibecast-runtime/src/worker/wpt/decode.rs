@@ -43,7 +43,7 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     let start = load["data"]["data"]["currentTime"]
         .as_f64()
         .unwrap_or_default();
-    let Some((mut times, duration, sealed)) = decode(&source, start) else {
+    let Some((mut times, mut duration, mut sealed)) = decode(&source, start) else {
         return Ok(None);
     };
     host.deadline.set(Instant::now() + TIME);
@@ -52,7 +52,8 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     if index == times.len() {
         return Ok(None);
     }
-    let count = times.len();
+    let mut count = times.len();
+    let mut refreshes = 0;
     let dispatch: Function = ctx.globals().get("__dispatch")?;
     // A replacement load transitions through BUFFERING, even when
     // the previous presentation was already playing.
@@ -77,11 +78,25 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
         finish(ctx, host, dispatch.call((input,))?)?;
         ctx.drain_jobs().map_err(|_| Error::Script)?;
         settle(ctx, host)?;
-        if ctx.eval::<bool, _>("wptReport.complete")?
-            || source.duration_bounds().map(|b| b[1]) != Some(duration)
-            || data["playerState"] == "IDLE"
-        {
+        if ctx.eval::<bool, _>("wptReport.complete")? || data["playerState"] == "IDLE" {
             break;
+        }
+        if source.duration_bounds().map(|b| b[1]) != Some(duration) {
+            let Some(position) = data["currentTime"].as_f64() else {
+                break;
+            };
+            if refreshes >= 4 {
+                break;
+            }
+            let Some(snapshot) = decode(&source, position) else {
+                break;
+            };
+            (times, duration, sealed) = snapshot;
+            count += times.len();
+            refreshes += 1;
+            host.deadline.set(Instant::now() + TIME);
+            times.sort_by(f64::total_cmp);
+            index = times.partition_point(|&t| t <= position);
         }
         let mut actions = playback_actions(ctx)?;
         let paused = matches!(actions.as_slice(), [a] if a["type"] == "pause");
@@ -101,6 +116,20 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
                 let position = action["data"].as_f64().ok_or(Error::Invalid)?;
                 index = times.partition_point(|&t| t < position);
                 let ranges = source.buffered().ok_or(Error::Invalid)?;
+                if position == duration
+                    && !sealed
+                    && ranges.last().is_some_and(|r| r.end == duration)
+                {
+                    // A seek handler may have sealed the presentation.
+                    if let Some((frames, end, true)) = decode(&source, position) {
+                        if end != duration {
+                            break;
+                        }
+                        count += frames.len();
+                        sealed = true;
+                        host.deadline.set(Instant::now() + TIME);
+                    }
+                }
                 let refill = !ranges
                     .iter()
                     .any(|r| r.start <= position && position < r.end)
@@ -109,7 +138,8 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
                     break;
                 }
                 if !refill
-                    && (index == times.len() || ranges.last().is_none_or(|r| position < r.start))
+                    && ((index == times.len() && !(sealed && position == duration))
+                        || ranges.last().is_none_or(|r| position < r.start))
                 {
                     break;
                 }

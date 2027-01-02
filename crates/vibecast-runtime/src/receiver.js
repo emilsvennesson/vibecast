@@ -560,10 +560,15 @@
     if (status === "IDLE") {
       mediaSource.finishPlay(el,"AbortError");
       mediaSource.awaitingSeek.delete(el);
+      const completedSeek = el.seeking && state.idleReason === "FINISHED";
       el.seeking = false;
       activeElement = null;
       el.paused = true;
       el.ended = state.idleReason === "FINISHED";
+      if (completedSeek) {
+        fire("timeupdate");
+        fire("seeked");
+      }
       fire(el.ended ? "ended" : state.idleReason === "ERROR" ? "error" : "emptied");
       return;
     }

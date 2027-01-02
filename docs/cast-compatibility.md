@@ -584,6 +584,13 @@ page's `seekable` property. It does not declare the Cast stream live.
 A duration assignment before the last coded frame's start throws
 `InvalidStateError`. A duration inside that frame rounds up to its end.
 The calculation includes every buffered track, even disabled tracks.
+A seek to the declared end of an open presentation waits for an append
+covering the target or for `endOfStream()` to establish the final position.
+This preserves the buffered media when audio and video end at different
+times. A seek within one microsecond before a range start can land on
+that start. Calling `play()` while waiting for an unbuffered seek to refill
+keeps its promise pending until playback resumes. Pausing cancels the
+pending request with `AbortError`.
 
 `endOfStream()` updates duration to the highest buffered end. A continuous
 tail from the playhead can trigger `canplaythrough`. The readiness check

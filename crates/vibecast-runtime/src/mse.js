@@ -64,6 +64,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
   const sizes = new WeakMap();
   const queuedSeeks = new WeakSet();
   const awaitingSeek = new WeakSet();
+  const endSeeks = new WeakMap();
   Object.defineProperties(HTMLVideoElement.prototype, {
     videoWidth: {get() { return sizes.get(this)?.[0] ?? 0; }},
     videoHeight: {get() { return sizes.get(this)?.[1] ?? 0; }},
@@ -174,6 +175,14 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     } else if (source.element.buffered.length || !Number.isNaN(source.duration)) {
       const duration = Number.isNaN(source.duration) ? Infinity : source.duration;
       setDuration(source,duration === Infinity ? duration : Math.max(duration,durationBounds(source.id)[1]));
+    }
+    // A seek at the open end waits for another append or endOfStream.
+    // The final sample can end earlier than the declared movie duration.
+    const el = source.element, send = endSeeks.get(el);
+    if (send && (finalDuration != null || bufferedAtPlayhead(el))) {
+      el._time = Math.min(el.currentTime,source.duration);
+      endSeeks.set(el,null);
+      send(el.currentTime);
     }
     managed.monitor(source);
   }
@@ -551,6 +560,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
       finishPlay(el,"AbortError");
       attached.delete(el);
       awaitingSeek.delete(el);
+      endSeeks.delete(el);
       el.seeking = false;
       sizes.delete(el);
       old[state] = "closed";
@@ -624,6 +634,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
   function requestSeek(el, send) {
     const source = attached.get(el);
     if (!source || !el.readyState || el.ended || (source.sent && !send)) return false;
+    endSeeks.delete(el);
     if (el.currentTime > source.duration) el._time = source.duration;
     el.seeking = true;
     if (!queuedSeeks.has(el)) {
@@ -642,6 +653,14 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
         // A short initial track skew must not trigger an out-of-buffer refill.
         const first = el.buffered.length ? el.buffered.start(0) : 0;
         awaitingSeek.add(el);
+        // The last audio and video frames can have different ends. Let
+        // the application seal the source before deciding to refill a gap.
+        if (el.currentTime === source.duration && source.readyState === "open") {
+          endSeeks.set(el,send);
+          fire(el,"seeking");
+          managed.monitor(source);
+          return;
+        }
         const target = seekTarget(el);
         send(first <= 1 ? Math.max(first,target) : target);
       });
@@ -673,7 +692,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
       if (reopen) fire(active,"sourceopen");
     }
     managed.monitor(active);
-    fire(el,"seeking");
+    if (!endSeeks.delete(el)) fire(el,"seeking");
     if (refill != null && !el.paused) fire(el,"waiting");
   }
   function play(el, resume) {
