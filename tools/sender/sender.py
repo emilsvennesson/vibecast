@@ -168,6 +168,8 @@ def main():
     remote.add_argument("--screen", choices=["1920x1080", "3840x2160"], help="Headless Chrome display size")
     remote.add_argument("--min-video-size", metavar="WIDTHxHEIGHT",
                         help="Require sustained decoded video at least this large before controls")
+    remote.add_argument("--sustain-seconds", type=int,
+                        help="Seconds of stable decoded video before controls (default 5)")
     players = remote.add_mutually_exclusive_group(required=True)
     players.add_argument("--chrome")
     players.add_argument("--kodi")
@@ -179,6 +181,8 @@ def main():
 
         if (args.screen or args.min_video_size is not None) and not (args.chrome and args.content):
             parser.error("--screen and --min-video-size require --chrome and a content ID")
+        if args.sustain_seconds is not None and (args.sustain_seconds < 1 or not args.min_video_size):
+            parser.error("--sustain-seconds requires a positive duration and --min-video-size")
         if args.min_video_size is not None:
             if not re.fullmatch(r"[1-9][0-9]{0,4}x[1-9][0-9]{0,4}", args.min_video_size):
                 parser.error("--min-video-size requires positive WIDTHxHEIGHT")
@@ -205,6 +209,7 @@ def main():
             args.expect_title,
             args.screen,
             args.min_video_size,
+            args.sustain_seconds or 5,
         )
         return
     if args.action == "test":

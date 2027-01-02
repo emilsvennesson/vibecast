@@ -271,7 +271,9 @@ The [silent fireplace](https://www.youtube.com/watch?v=qkO2BJFYqvE) uses
 the downloaded receiver. `--screen` verifies the virtual display size.
 `--min-video-size` checks the video element's intrinsic dimensions and
 requires five seconds of media progress and at least 24 new non-dropped
-frames at a stable size before the control checks. Neither option selects a
+frames at a stable size before the control checks. Add `--sustain-seconds 60`
+to exercise buffer eviction and then seek back to 15 seconds. The check
+requires both wall time and media time to advance. These options do not select a
 rendition. Ad insertion, bandwidth and codec support can change the outcome.
 A recovered Shaka error is reported separately from the playback result.
 

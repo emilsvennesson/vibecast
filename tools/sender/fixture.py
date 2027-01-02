@@ -676,6 +676,7 @@ def live(
     expected_title=None,
     screen=None,
     min_video_size=None,
+    sustain_seconds=5,
 ):
     with ExitStack() as stack:
         probe = {} if screen or min_video_size else None
@@ -748,17 +749,24 @@ def live(
                         or frames < baseline[2] or info["ready"] < 3):
                     if baseline is None or size != baseline[0]:
                         print("playback", info, flush=True)
-                    baseline = size, info["time"], frames
+                    baseline = size, info["time"], frames, time.monotonic()
                 if (info["width"] >= width and info["height"] >= height
-                        and info["time"] >= baseline[1] + 5
+                        and time.monotonic() >= baseline[3] + sustain_seconds
+                        and info["time"] >= baseline[1] + sustain_seconds
                         and frames >= baseline[2] + 24):
                     print("sustained playback", info, flush=True)
                     return True
                 time.sleep(0.25)
                 return False
 
-            wait_for("sustained decoded video size", ready, 70)
+            wait_for("sustained decoded video size", ready, 65 + sustain_seconds)
         controls(cast, app, cast_port, True, False)
+        if probe is not None:
+            def decoded_after_seek():
+                info = probe["read"]()
+                return info["ready"] >= 3 and 15.5 < info["time"] < 30 and info["frames"] > info["dropped"]
+
+            wait_for("decoded video after seek", decoded_after_seek)
         mc.stop()
         wait_for("stop", lambda: mc.status.player_state == "IDLE")
         print("PASS join, pause, seek, resume, stop", "Kodi" if kodi else "Shaka")
@@ -789,7 +797,7 @@ def controls(cast, app, cast_port, player, dynamic):
     mc.pause()
     wait_for("pause", lambda: mc.status.player_state == "PAUSED")
     mc.seek(15)
-    wait_for("seek", lambda: mc.status.current_time >= 14)
+    wait_for("seek", lambda: abs(mc.status.current_time - 15) <= 1)
     mc.play()
     wait_for("resume", lambda: mc.status.player_state == "PLAYING")
     if player:

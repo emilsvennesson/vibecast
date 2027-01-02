@@ -18,9 +18,9 @@ The results below include the receiver changes through `750d26f`.
 
 | Area | Observed | Still to verify or implement |
 | --- | --- | --- |
-| Cast media | A second sender joined the running YouTube session. Pause, seek, resume and stop passed on the 2160p run. | Reproduce intermittent second-sender timeouts during adaptation. [Status, size and error checks](#remaining-audit-checks) remain open. |
+| Cast media | A second sender joined the running YouTube session. Pause, seek, resume and stop passed on the 2160p run. | Investigate intermittent startup, second-sender and resume timeouts during live receiver tests. [Status, size and error checks](#remaining-audit-checks) remain open. |
 | CAF | The downloaded YouTube receiver paired without sign-in. A local CAF receiver exercised LOAD and both license hooks. | Test more downloaded receivers, including application-managed EME. Recheck the historical API counts and remaining ad tracking macros. |
-| MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. | Some [3840×2026 switches](https://www.youtube.com/watch?v=k2tt-oMTAJI) reported Shaka 1001 and reloaded. Check stale segment requests and continuity across periods. Verify long playback, HDR and 60 fps separately. |
+| MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. The [3840×2026 test](https://www.youtube.com/watch?v=k2tt-oMTAJI) sustained that size for 60 seconds through eviction with no dropped frames. | Shaka still occasionally asks for evicted segments and receives HTTP 404. Verify longer runs, HDR and 60 fps separately. |
 | EME and Widevine | [Direct and generated DASH](../EME.md) decoded encrypted AVC after a seek on Chrome. Kodi reported active 1024×436 video and an advancing player clock beyond 18s on both paths. Both reported a rejected license to the sender. Chrome also passed receiver-managed EME with a temporary session. | Check protected audio, renewal, rotation and Shield L1. The UHD video above was clear. No protected UHD claim follows from these runs. |
 
 The virtual display size sets the test environment. Video dimensions,
@@ -1439,6 +1439,21 @@ detaching, QuickJS collection releases the native presentation. Before
 rejecting an attachment, buffer allocation or append for lack of space, the runtime checks
 for unreachable presentations and retries if it reclaimed any. A revoked
 object URL alone leaves a live attachment intact.
+
+MSE appends, encoded chunks, blob loads and media callback responses cross
+from QuickJS to Rust as binary views. The [snapshot adapter](../crates/vibecast-runtime/src/worker/snapshot.rs)
+copies the exact view once before returning to JS, so later mutations or
+detachment cannot change the append. In a local QuickJS heap check with
+a 4 MiB view, retaining its Base64 string added 5,592,601 bytes after GC.
+Holding the Rust snapshot instead added zero retained JS heap bytes and
+4 MiB of Rust payload. This measures neither peak process memory nor
+Android TV performance.
+
+With no partial input pending, the parser takes ownership of that snapshot.
+Compatible fragmented MP4 can share the same allocation through DASH
+reads. Clipping, timestamp changes and demultiplexing can require new output.
+The WebM remuxer writes video and Opus packet slices into the final MP4
+payload without first concatenating the compressed samples.
 
 When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target
