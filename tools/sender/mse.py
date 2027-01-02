@@ -795,6 +795,8 @@ def exercise_cenc(cast, origin):
         assert seen == {"video", "audio"}
         if direct:
             assert stream["eme"] == origin.attachment and "drm" not in stream
+            wait_for("player waiting for key", lambda: "waitingForKey" in channel.received or "invalidWait" in channel.received)
+            assert "invalidWait" not in channel.received
             media_request(cast, "STOP")
             expect_error(stream["url"], 404)
             print("PASS encrypted DASH bound to the acknowledged MediaKeys attachment")

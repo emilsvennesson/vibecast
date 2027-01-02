@@ -40,12 +40,19 @@ class BrowserEme {
       // Shaka's clear-stream listener would report a second DRM owner.
       if (this.playing && this.matches(this.playing)) event.stopImmediatePropagation();
     };
+    this.onWaitingForKey = () => {
+      if (!this.playing || !this.matches(this.playing)) return;
+      const {documentId,elementId,keysId} = this.playing;
+      const value = {name:"waitingForKey",elementId,keysId,hasCurrentData:video.readyState >= 2};
+      this.send({type:"emeReply",documentId,reply:{requestId:0,result:{type:"event",value}}});
+    };
+    video.addEventListener("waitingforkey",this.onWaitingForKey);
     video.addEventListener("encrypted",this.onEncrypted,true);
   }
 
   matches(target) {
     const a = this.attached;
-    return a && a.documentId === target.documentId && a.elementId === target.elementId &&
+    return a && this.documents.has(a.documentId) && a.documentId === target.documentId && a.elementId === target.elementId &&
       a.keysId === target.keysId && this.video.mediaKeys === a.keys;
   }
 
@@ -109,6 +116,7 @@ class BrowserEme {
   }
 
   async dispose() {
+    this.video.removeEventListener("waitingforkey",this.onWaitingForKey);
     this.video.removeEventListener("encrypted",this.onEncrypted,true);
     await Promise.allSettled([...this.documents.keys()].map(id => this.release(id)));
     await this.changes;

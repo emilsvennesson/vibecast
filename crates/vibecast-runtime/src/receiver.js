@@ -817,7 +817,7 @@
   let result;
   globalThis.__take = () => JSON.stringify({result, actions, delay: __delay()});
   globalThis.__asyncEvent = (input,bytes,event=JSON.parse(input)) => {
-    if (event.type === "eme") __emeEvent();
+    if (event.type === "eme") __emeEvent(activeElement);
     else __xhrEvent(input,bytes);
   };
   globalThis.__dispatch = async (input, bytes) => {

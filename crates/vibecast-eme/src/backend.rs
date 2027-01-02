@@ -161,6 +161,12 @@ pub enum CloseReason {
     rename_all_fields = "camelCase"
 )]
 pub enum SessionEvent {
+    /// The decoder needs a key. Unlike a session message this targets the element.
+    WaitingForKey {
+        element_id: u32,
+        keys_id: u32,
+        has_current_data: bool,
+    },
     Message {
         handle: u32,
         message_type: MessageType,

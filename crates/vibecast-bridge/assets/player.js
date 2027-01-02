@@ -1205,6 +1205,7 @@
   }
 
   async function stopPlayback(sessionId, idleReason) {
+    if (app.eme) app.eme.playing = null;
     closeAudio();
     cancelPreload();
     const loadId = app.activeLoad?.media.loadId;

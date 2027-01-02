@@ -6,6 +6,13 @@ let reply;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
   if (event.data.direct) {
+    let count = 0;
+    video.onwaitingforkey = event => {
+      if (++count !== 1 || !event.isTrusted || event.target !== video || event.cancelable ||
+          event.bubbles || video.readyState !== HTMLMediaElement.HAVE_METADATA)
+        reply("invalidWait");
+      else reply("waitingForKey");
+    };
     const access = await navigator.requestMediaKeySystemAccess("example.fixture",[{
       initDataTypes:["cenc"],videoCapabilities:[{contentType:'video/mp4; codecs="avc1.4d401e"',encryptionScheme:"cenc"}],
     }]);

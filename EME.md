@@ -98,14 +98,18 @@ The [session binding](crates/vibecast-runtime/src/eme-session.js) assigns
 each session a document-local numeric `handle`. Players must check the
 negotiated session types and isolate persistent data by origin. Send the
 creation or load reply before events for the handle. Unsolicited events
-use `requestId` zero and result type `event`. The value carries `handle`
-and an event name.
+use `requestId` zero and result type `event`. Session events carry a `handle` and an event name.
 
 - `message` carries a `messageType` and base64 `message`. The receiver
   application chooses its license endpoint and calls `update` with the response.
 - `statuses` replaces the status map with `entries` of base64 key IDs and
   status strings. Only the player reports whether keys are usable.
 - `expiration` supplies milliseconds since the Unix epoch or null for unknown.
+- `waitingForKey` targets `elementId` and `keysId` instead of a session handle.
+  The native decoder reports whether current data is available. The runtime
+  updates the active element's ready state and fires a trusted
+  [waitingforkey event](https://www.w3.org/TR/encrypted-media-2/#wait-for-key)
+  only for a matching attachment.
 - `closed` supplies the CDM closure reason. This clears statuses, resolves
   `closed` and cancels outstanding updates. Late replies and events for
   retired handles are ignored.

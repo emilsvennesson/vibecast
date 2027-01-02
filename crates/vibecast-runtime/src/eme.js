@@ -37,7 +37,7 @@
     if (keys) return [elements.get(element),handles.get(keys)];
   };
   globalThis.__emePending = () => pending.size > 0;
-  globalThis.__emeEvent = () => {
+  globalThis.__emeEvent = element => {
     const data = receive();
     if (!data) return;
     const reply = parse(data);
@@ -45,7 +45,14 @@
       cancel();
       sessions.disconnect();
     } else if (reply.requestId === 0 && reply.result.type === "event") {
-      sessions.event(reply.result.value);
+      const event = reply.result.value;
+      if (event.name === "waitingForKey") {
+        if (!element || elements.get(element) !== event.elementId ||
+            handles.get(attachments.get(element)) !== event.keysId) return;
+        element.readyState = event.hasCurrentData ?
+          HTMLMediaElement.HAVE_CURRENT_DATA : HTMLMediaElement.HAVE_METADATA;
+        fire(element,new Event("waitingforkey"));
+      } else sessions.event(event);
     } else finish(reply.requestId,reply.result);
   };
   function request(operation,expected="done") {

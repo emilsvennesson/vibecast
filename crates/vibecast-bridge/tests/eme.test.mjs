@@ -195,7 +195,17 @@ test("the player registers probed profiles and loads on the exact element that r
   assert.equal(loads[0].keys,nativeKeys);
   assert.equal(typeof loads[0].parser,"function");
   assert.equal(messages.at(-1).playerState,"PAUSED",JSON.stringify(messages.at(-1)));
+  video.readyState = 2;
+  video.dispatchEvent(new Event("waitingforkey"));
+  const wait = messages.at(-1);
+  assert.equal(wait.type,"emeReply");
+  assert.equal(wait.documentId,"doc");
+  assert.equal(wait.reply.requestId,0);
+  assert.deepEqual(wait.reply.result.value,{name:"waitingForKey",elementId:1,keysId:2,hasCurrentData:true});
   await send({type:"emeRelease",documentId:"doc"});
+  const count = messages.length;
+  video.dispatchEvent(new Event("waitingforkey"));
+  assert.equal(messages.length,count);
   assert.equal(video.mediaKeys,null);
 });
 

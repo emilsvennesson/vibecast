@@ -34,6 +34,13 @@ def respond(ws, origin):
             return
         if cmd["type"] == "load":
             origin.stream = cmd["media"]["streams"][0]
+            attached = origin.attachment
+            for key in (attached["keysId"] + 1, attached["keysId"]):
+                ws.send(json.dumps({"type": "emeReply", "documentId": document,
+                    "reply": {"requestId": 0, "result": {"type": "event", "value": {
+                        "name": "waitingForKey", "elementId": attached["elementId"],
+                        "keysId": key, "hasCurrentData": key != attached["keysId"],
+                    }}}}))
             continue
         if cmd["type"] != "eme":
             continue
