@@ -231,12 +231,16 @@ The default run discovers HTML testharness pages recursively and generates
 window wrappers for .window.js and .any.js. For .any.js files declaring
 a dedicated worker variant, the runner also creates a worker script and
 collects its results with WPT's `fetch_tests_from_worker`. The IDL harness
-checks both realms. Visual reftests, shared and service workers, and the
-HTTPS WPT server are outside this compatibility probe.
+checks both realms. The HTML transfer test also starts classic shared
+and service workers, checks that plain objects arrive and requires
+`messageerror` for transferred MediaSourceHandles. Registrations last for
+one test document. Visual reftests and the HTTPS WPT server are outside
+this compatibility probe.
 
 ```sh
 python3 tools/wpt/mse.py idlharness.any.worker.html dedicated-worker/mediasource-worker-play.html
 python3 tools/wpt/mse.py dedicated-worker/mediasource-worker-detach-element.html
+python3 tools/wpt/mse.py dedicated-worker/mediasource-worker-handle-transfer-to-shared-and-service-workers.https.html
 python3 tools/wpt/mse.py dedicated-worker/mediasource-worker-play-terminate-worker.html
 ```
 

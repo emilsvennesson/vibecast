@@ -1,6 +1,8 @@
 // Cooperative classic workers share the session's scheduler and network quotas.
 globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) => {
   const read = __script, receivers = new Map([[0,__xhrEvent]]);
+  const serviceScript = globalThis.__serviceScript;
+  delete globalThis.__serviceScript;
   let available, started = 0;
   delete globalThis.__abortRequests;
   globalThis.__xhrEvent = (raw, bytes) => {
@@ -59,7 +61,7 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
       },
     };
     launches.set(agent,()=>{
-      const script = source === undefined ? read(url.href) : source;
+      const script = kind === "service" ? serviceScript(url.href) : source === undefined ? read(url.href) : source;
       if (script == null) {
         stop();
         client.error();
@@ -75,7 +77,10 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
         close:stop,setTimeout,setInterval,clearTimeout
       });
       receivers.set(scope.index,scope.xhr);
-      scope.start(script);
+      if (!scope.start(script)) {
+        stop();
+        return;
+      }
       for (const task of pending.splice(0)) if (scope) task(scope);
     });
     return agent;
@@ -132,6 +137,8 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
       });
     }
   };
+  if (serviceScript) __installServiceWorkers(launch,enqueue,messages.dispatch);
+  delete globalThis.__installServiceWorkers;
   // Private handoff between the window scheduler and the QuickJS host.
   return factory=>{
     if (factory) available = factory;

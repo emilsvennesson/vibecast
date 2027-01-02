@@ -140,6 +140,7 @@ pub(super) fn media_url(raw: &str) -> Option<Url> {
 enum Resource {
     Document,
     ClassicScript,
+    ServiceWorker,
     Module,
 }
 
@@ -217,7 +218,7 @@ async fn get(
     }
     // Only the registry document can declare an external classic script.
     // Require a JavaScript MIME type even without X-Content-Type-Options.
-    if external_script {
+    if external_script || kind == Resource::ServiceWorker {
         let mime = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -232,7 +233,7 @@ async fn get(
             return Err(Error::ScriptOrigin);
         }
     }
-    let expiry = if kind != Resource::Document && !external_script {
+    let expiry = if matches!(kind, Resource::ClassicScript | Resource::Module) && !external_script {
         cache::expiry(&response)
     } else {
         None
@@ -584,7 +585,7 @@ impl Host {
         if media_url(url.as_str()).is_none() {
             return Err(Error::Invalid);
         }
-        if kind != Resource::Document {
+        if matches!(kind, Resource::ClassicScript | Resource::Module) {
             if let Some(script) = self.scripts.borrow().get(&url) {
                 return Ok(script);
             }
@@ -1021,6 +1022,19 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("fetch.js"))?;
         ctx.eval::<(), _>(include_str!("messaging.js"))?;
         frame::install(&ctx, host.clone())?;
+        let secure = secure_context(&host.page);
+        ctx.globals().set("isSecureContext", secure)?;
+        if secure {
+            let scripts = host.clone();
+            ctx.globals().set(
+                "__serviceScript",
+                Function::new(ctx.clone(), move |src: String| {
+                    let url = scripts.page.join(&src).ok()?;
+                    scripts.read(url, Resource::ServiceWorker).ok()
+                })?,
+            )?;
+        }
+        ctx.eval::<(), _>(include_str!("service.js"))?;
         ctx.eval::<(), _>(include_str!("dedicated.js"))?;
         ctx.eval::<(), _>(include_str!("events.js"))?;
         ctx.eval::<(), _>(include_str!("tracks.js"))?;
@@ -1032,8 +1046,6 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("mse.js"))?;
         let fire: Function = ctx.globals().get("__fireEvent")?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;
-        let secure = secure_context(&host.page);
-        ctx.globals().set("isSecureContext", secure)?;
         if secure {
             eme::install(&ctx, &host, fire)?;
         }

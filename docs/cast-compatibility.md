@@ -782,7 +782,7 @@ cookies, redirects and `cache: "no-store"` bypass reuse. A successful POST
 invalidates cached media at its URL. Manifest and license proxy requests
 stay outside this cache.
 
-Classic same-origin dedicated workers have separate QuickJS globals.
+Classic same-origin workers have separate QuickJS globals.
 They run cooperatively on the receiver thread and share the session's
 memory, network and execution limits. The scheduler creates a fresh realm
 on demand between JavaScript turns and launches at most one worker per
@@ -800,12 +800,31 @@ immediately. The receiver builds the message with the worker's prototypes
 when its realm is available. Worker `close()` preserves messages already
 posted to the window. Parent `terminate()` cancels pending delivery.
 
-A worker can start from an HTTP(S) script or a
+Dedicated and shared workers can start from an HTTP(S) script or a
 JavaScript Blob URL created by the window. Revoking the URL after calling
 `new Worker(url)` leaves the new worker's script available. Each worker
 supports same-origin `importScripts`,
-timers, messaging, XHR and fetch. Module, nested, shared and service workers
-remain unsupported.
+timers, messaging, XHR and fetch. Module and nested workers remain
+unsupported.
+
+Shared workers with matching script URLs and names share a realm within
+one receiver document. Each connection gets a separate port. Assigning
+`onmessage` or calling `start()` releases queued messages. The runtime
+does not transfer ports or share workers across receiver sessions.
+
+Secure documents can register classic service workers for messaging.
+The runtime checks the script origin, directory scope and JavaScript MIME
+type. It dispatches install and activate events, waits for `waitUntil`
+promises and keeps the previous worker if installation fails. The
+registration ends on unregister or document teardown. Persistent
+registrations, network interception, CacheStorage, background events
+and broader scopes via Service-Worker-Allowed remain unsupported.
+
+The [MSE transfer rules](https://www.w3.org/TR/media-source-2/#mediasourcehandle)
+restrict media handles to the window and dedicated workers in its agent
+cluster. Sending a handle to a shared or service worker detaches it at the
+sender and delivers `messageerror` to the recipient. Neither worker type
+exposes MediaSource or receives a reference to the presentation.
 
 A dedicated worker can construct a MediaSource or ManagedMediaSource,
 transfer its handle to the window and append media for a player using

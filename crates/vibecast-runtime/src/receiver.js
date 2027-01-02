@@ -607,8 +607,6 @@
   }, el => !defaults.licenseUrl && globalThis.__needsMediaKeys?.(el));
   globalThis.__mediaKeysChanged = mediaSource.keysChanged;
   delete globalThis.__installMediaSource;
-  const provisionWorker = __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
-  delete globalThis.__installWorkers;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {
     get() { return this._time ?? 0; },
@@ -784,6 +782,8 @@
       },
     },
   };
+  const provisionWorker = __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
+  delete globalThis.__installWorkers;
   // Browser lifecycle events used to defer initialization until scripts load.
   const lifecycle = [];
   const addEventListener = (name, fn, options) => {

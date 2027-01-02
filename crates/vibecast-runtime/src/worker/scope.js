@@ -11,13 +11,15 @@
   class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
   class SharedWorkerGlobalScope extends WorkerGlobalScope {}
   const dedicated = host.kind === "dedicated";
-  const Scope = dedicated ? DedicatedWorkerGlobalScope : SharedWorkerGlobalScope;
+  class ServiceWorkerGlobalScope extends WorkerGlobalScope {}
+  const service = host.kind === "service";
+  const Scope = service ? ServiceWorkerGlobalScope : dedicated ? DedicatedWorkerGlobalScope : SharedWorkerGlobalScope;
   Object.setPrototypeOf(globalThis,Scope.prototype);
   const timers = new Set();
   let stopped = false;
   function invoke(fn) {
     if (stopped) return;
-    try { fn(); } catch { host.error(); }
+    try { fn(); return true; } catch { host.error(); }
   }
   function schedule(fn,ms,args,repeat) {
     if (stopped) return;
@@ -61,12 +63,38 @@
     };
     release = __installWorkerMedia(host,messages,invoke);
   } else {
-    globalThis.onconnect = null;
+    if (!service) globalThis.onconnect = null;
+    else delete globalThis.close;
     delete globalThis.MediaSourceHandle;
     delete globalThis.__mediaBytes;
   }
   delete globalThis.__installWorkerMedia;
+  const lifetimes = new WeakMap();
+  class ExtendableEvent extends Event {
+    waitUntil(promise) {
+      const tasks = lifetimes.get(this);
+      if (!tasks) throw new DOMException("Event ended","InvalidStateError");
+      tasks.push(Promise.resolve(promise));
+    }
+  }
+  class ExtendableMessageEvent extends ExtendableEvent {}
+  if (service) Object.assign(globalThis,{ExtendableEvent,ExtendableMessageEvent});
+  async function extend(event) {
+    const tasks = [];
+    lifetimes.set(event,tasks);
+    try {
+      messages.dispatch(self,event);
+      while (tasks.length) await Promise.all(tasks.splice(0));
+    } finally { lifetimes.delete(event); }
+  }
+  const client = {postMessage:(data,options)=>send(host.send,data,options)};
   return {
+    lifecycle:type=>extend(new ExtendableEvent(type)),
+    serviceMessage(data,failed) {
+      const event = new ExtendableMessageEvent(failed ? "messageerror" : "message");
+      Object.assign(event,{data,source:client,origin:location.origin,ports:[]});
+      extend(event).catch(host.error);
+    },
     index,realm:messages.realm,
     start:source=>invoke(()=>run(source)),
     connect(reply) {

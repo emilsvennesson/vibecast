@@ -1149,6 +1149,116 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn service_worker_waits_for_installation_and_limits_registration_scope() {
+        let (server,resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const sw = navigator.serviceWorker;
+            for (const [url,scope,name] of [
+              ["https://other.invalid/app.js","/","SecurityError"],
+              ["/tasks/app.js","/","SecurityError"],
+              ["/tasks/bad.js","/tasks/","TypeError"],
+              ["/tasks/crash.js","/tasks/","TypeError"],
+            ]) {
+              try { await sw.register(url,{scope}); throw Error("registered"); }
+              catch (e) { if (e.name !== name) throw e; }
+            }
+            const watch = reg => new Promise(resolve=>{
+              const worker = reg.installing;
+              const states = [worker.state];
+              worker.onstatechange = ()=>{
+                states.push(worker.state);
+                if (["activated","redundant"].includes(worker.state)) resolve(states.join());
+              };
+            });
+            const bad = await sw.register("/tasks/reject.js");
+            if (await watch(bad) !== "installing,redundant" || await sw.getRegistration("/tasks/"))
+              throw Error("rejection");
+            const reg = await sw.register("/tasks/app.js");
+            if (await watch(reg) !== "installing,installed,activating,activated") throw Error("states");
+            if (await sw.getRegistration("/tasks/item") !== reg || await sw.getRegistration("/other"))
+              throw Error("scope");
+            const active = reg.active;
+            const update = await sw.register("/tasks/replacement.js");
+            if (await watch(update) !== "installing,redundant" || reg !== update ||
+                update.active !== active || active.state !== "activated") throw Error("rollback");
+            const url = URL.createObjectURL(new Blob([
+              "const h = new MediaSource().handle; postMessage(h,[h]);"
+            ],{type:"text/javascript"}));
+            const owner = new Worker(url);
+            URL.revokeObjectURL(url);
+            const handle = await new Promise(resolve=>owner.onmessage=e=>resolve(e.data));
+            const rejected = new Promise(resolve=>sw.onmessage=e=>resolve(e.data));
+            active.postMessage({nested:[handle]},[handle]);
+            try { owner.postMessage(handle,[handle]); throw Error("not detached"); }
+            catch (e) { if (e.name !== "DataCloneError") throw e; }
+            if (await rejected !== "rejected") throw Error("handle escaped");
+            owner.terminate();
+            const response = new Promise(resolve=>sw.onmessage=resolve);
+            active.postMessage({n:5});
+            const e = await response;
+            if (e.source !== active || e.origin !== location.origin) throw Error("source");
+            if (!await reg.unregister() || await reg.unregister() || active.state !== "redundant")
+              throw Error("cleanup");
+            r.media.contentUrl="https://cdn.example/"+e.data;
+            return r;
+          });
+          c.start();
+        "#).await;
+        for (route, mime, body) in [
+            ("/tasks/bad.js", "text/plain", "onmessage=()=>{}"),
+            ("/tasks/crash.js", "text/javascript", "throw Error()"),
+            (
+                "/tasks/replacement.js",
+                "text/javascript",
+                "oninstall=e=>e.waitUntil(Promise.reject(Error()))",
+            ),
+            (
+                "/tasks/reject.js",
+                "application/javascript",
+                "oninstall=e=>e.waitUntil(Promise.reject(Error()))",
+            ),
+            (
+                "/tasks/app.js",
+                "text/javascript",
+                r#"
+              if (!(self instanceof ServiceWorkerGlobalScope) || typeof MediaSource !== "undefined")
+                throw Error("scope");
+              let count = 0;
+              const later = () => new Promise(resolve=>setTimeout(()=>{count++;resolve();},15));
+              oninstall = e=>e.waitUntil(later());
+              onactivate = e=>e.waitUntil(later());
+              onmessageerror = e=>e.source.postMessage(e.data === null ? "rejected" : "leaked");
+              onmessage = e=>e.source.postMessage(e.data.n+count);
+            "#,
+            ),
+        ] {
+            Mock::given(path(route))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", mime)
+                        .set_body_bytes(body),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/7"
+        );
+    }
+
+    #[tokio::test]
     async fn shared_worker_ports_queue_transfers_and_share_only_matching_realms() {
         let (server, resolver) = fixture(
             r#"
