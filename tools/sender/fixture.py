@@ -526,10 +526,14 @@ def respond(ws, origin):
             position = media.get("startTime", 0)
             if media.get("streamType") == "LIVE":
                 window = dict(start=0, end=120, isMovingWindow=False, isLiveDone=False)
-                if url == root + "/second.wav":
+                if hasattr(origin, "transfer_window"):
+                    window.update(origin.transfer_window)
+                elif url == root + "/second.wav":
                     window["start"] = window["end"]
                 if media.get("startAtLiveEdge"):
                     position = window["end"]
+                    if getattr(origin, "relative_clock", False):
+                        position -= window["start"]
             state = "PLAYING" if cmd["media"]["autoplay"] else "PAUSED"
             if not window and position > 0 and state == "PLAYING":
                 # Kodi starts decoding before its asynchronous resume seek lands.
@@ -561,6 +565,8 @@ def respond(ws, origin):
             continue
         elif action == "seek":
             position = cmd["position"]
+            if hasattr(origin, "transfer_seeks"):
+                origin.transfer_seeks.append(position)
             if origin.page == "/mse":
                 origin.player_seek = position
                 # Distinguish the decoder report from the optimistic SEEK reply.
@@ -581,7 +587,7 @@ def respond(ws, origin):
             "type": "state",
             "sessionId": cmd["sessionId"],
             "loadId": media["loadId"],
-            "windowRelative": origin.page == "/mse",
+            "windowRelative": origin.page == "/mse" or getattr(origin, "relative_clock", False),
             **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
         }
         if origin.page == "/mse" or hasattr(origin, "report_position"):
@@ -1961,7 +1967,42 @@ def exercise_transfer(cast, cast_port, origin):
         assert media_request(target, "GET_STATUS")["status"][0]["playbackRate"] == 1.25
         media_request(target, "QUEUE_NEXT")
         wait_for("resumed queue", lambda: dest.status.title == "Three")
-    print("PASS isolated transfer, private snapshot, paused position, rate and queue")
+
+        live = dict(items[0]["media"], streamType="LIVE", metadata={"title": "Live"})
+        media_request(cast, "LOAD", queueData={"items": [{"media": live, "startTime": 12}, items[2]]},
+                      currentTime=95, autoplay=False)
+        wait_for("source DVR", lambda: mc.status.title == "Live" and mc.status.current_time == 95
+                 and mc.status.player_state == "PAUSED")
+        snapshot = media_request(cast, "STORE_SESSION", "SESSION_STATE")["sessionState"]
+        load = snapshot["loadRequestData"]
+        assert load["currentTime"] == load["queueData"]["startTime"] == -25
+        media_request(target, "LOAD", "INVALID_REQUEST", media=live, currentTime=-25)
+
+        def resume_live(start, expected, seeks, relative=False, state="PAUSED"):
+            origin.transfer_window = dict(start=start, end=280)
+            origin.relative_clock = relative
+            origin.transfer_seeks = []
+            previous = dest.status.media_session_id
+            media_request(target, "RESUME_SESSION", sessionState=snapshot)
+            wait_for("destination DVR", lambda: dest.status.media_session_id != previous
+                     and dest.status.player_state == state and dest.status.current_time == expected)
+            assert origin.transfer_seeks == seeks
+
+        resume_live(200, 255, [255])
+        resume_live(200, 255, [55], relative=True)
+        resume_live(270, 270, [270])
+        resume_live(280, 280, [])
+        del origin.transfer_window
+        media_request(cast, "LOAD", media=live)
+        wait_for("playing at edge", lambda: mc.status.current_time == 120
+                 and mc.status.player_state == "PLAYING")
+        snapshot = media_request(cast, "STORE_SESSION", "SESSION_STATE")["sessionState"]
+        assert snapshot["loadRequestData"]["currentTime"] == 0
+        resume_live(200, 280, [], state="PLAYING")
+        media_request(target, "SEEK", currentTime=221)
+        wait_for("manual DVR seek", lambda: dest.status.current_time == 221)
+        assert origin.transfer_seeks == [221]
+    print("PASS isolated transfer, private snapshot, paused playlist and live DVR offsets")
 
 
 def exercise_cloud(cast, cast_port, origin, player):

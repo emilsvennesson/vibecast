@@ -334,16 +334,26 @@ that requires new authorization may therefore require a fresh LOAD.
 Playback created directly by a script without a Cast queue item has no
 descriptor to resolve after completion.
 
-### Buffered stream transfer since the audit
+### Stream transfer since the audit
 
 A dynamic receiver enables [stream transfer](https://developers.google.com/cast/docs/web_receiver/core_features#stream_transfer)
-with the STREAM_TRANSFER command. During buffered playback the initiating
-sender can request STORE_SESSION. The host builds a LOAD from the original
-queue item, content position, pause state, rate and active tracks. The
-snapshot includes the current playlist, repeat mode and selected index.
+with the STREAM_TRANSFER command. The initiating sender can request
+STORE_SESSION during buffered playback or live playback with a known range.
+The host builds a LOAD from the original queue item, content position,
+pause state, rate and active tracks. The snapshot includes the current
+playlist, repeat mode and selected index.
 The receiver can customize it with the SESSION_STATE interceptor. RESUME_SESSION
 on the destination runs the resume interceptor and submits the result through
 the regular LOAD path with the destination request ID.
+
+For [live streams](https://developers.google.com/cast/docs/web_receiver/live),
+the snapshot stores the content position relative to the live edge. The
+destination starts at the edge and uses its first playing or paused report
+to seek once within its own DVR window. A position that has expired maps
+to the earliest available point. A zero offset or a destination without
+a seekable range on that report leaves playback at the edge. A subsequent
+manual seek or new load supersedes the pending offset. Ordinary LOAD
+requests still use nonnegative positions.
 
 Snapshots are private. They can contain sender URLs, custom data and fields
 added by the receiver. The default snapshot excludes top-level sender
@@ -356,9 +366,9 @@ destination or implement its own transfer callbacks.
 The [sender tests](../tools/sender/README.md) transfer a three-item playlist
 between isolated receivers, using a local script and Google's downloaded
 Default Media Receiver page in separate runs. The harness stops the source
-and delivers the snapshot. Live-edge offsets, transfers during client ads,
-cloud orchestration and transfers of script-only playback without a sender
-LOAD remain outside this coverage.
+and delivers the snapshot. Live windows and decoder clocks are simulated.
+Transfers during client ads, cloud orchestration and transfers of script-only
+playback without a sender LOAD remain outside this coverage.
 
 ### Remaining audit checks
 

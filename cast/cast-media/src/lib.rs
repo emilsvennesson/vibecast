@@ -482,29 +482,40 @@ impl MediaSession {
                 self.player_state,
                 PlayerState::Playing | PlayerState::Paused
             )
-            && self
-                .current_media
-                .as_ref()
-                .is_some_and(|m| m.stream_type != StreamType::Live)
+            && self.current_media.as_ref().is_some_and(|m| {
+                m.stream_type != StreamType::Live || self.live_seekable_range.is_some()
+            })
             && self
                 .transfer_owner
                 .as_ref()
                 .is_some_and(|(_, id)| *id == self.media_session_id)
     }
 
-    /// Reconstruct a buffered LOAD using the original item and current playback clock.
+    /// Reconstruct a transfer LOAD using the original item and current playback clock.
     /// Only send the result to the requesting sender, never to the entire session.
     pub fn transfer_load(&self, sender: &Sender) -> Option<Value> {
         if !self.can_transfer() || &self.transfer_owner.as_ref()?.0 != sender {
             return None;
         }
         let item = self.queue.active()?;
-        let time = self.content_time(self.current_time);
+        let live = self.current_media.as_ref()?.stream_type == StreamType::Live;
+        let mut time = self.content_time(self.current_time);
+        if live {
+            let range = self.live_seekable_range?;
+            time = if range.start == range.end {
+                0.0
+            } else {
+                (time - self.content_time(range.end)).min(0.0)
+            };
+        }
         let mut load = json!({
             "type":"LOAD", "requestId":0, "media":item.media,
             "currentTime":time, "autoplay":self.player_state == PlayerState::Playing,
             "playbackRate":self.playback_rate, "activeTrackIds":self.active_track_ids
         });
+        if live {
+            load["media"]["streamType"] = json!("LIVE");
+        }
         if let Some(custom) = item
             .custom_data
             .as_ref()
@@ -514,14 +525,16 @@ impl MediaSession {
         }
         if self.queue.explicit {
             let mut queue = json!(self.queue.description);
-            queue["startIndex"] = json!(self
+            let index = self
                 .queue
                 .items
                 .iter()
-                .position(|i| i.item_id == item.item_id)?);
+                .position(|i| i.item_id == item.item_id)?;
+            queue["startIndex"] = json!(index);
             queue["startTime"] = json!(time);
             queue["repeatMode"] = json!(self.queue.repeat);
             queue["items"] = json!(self.queue.items);
+            queue["items"][index]["media"] = load["media"].clone();
             // Sender-managed item IDs are allocated afresh by the destination.
             if !self.receiver_queue {
                 for item in queue["items"].as_array_mut()? {
@@ -531,6 +544,43 @@ impl MediaSession {
             load["queueData"] = queue;
         }
         Some(load)
+    }
+
+    /// Extract the signed offset from a RESUME_SESSION load before ordinary LOAD validation.
+    pub fn take_live_offset(load: &mut Value) -> Option<f64> {
+        if load["type"] != "LOAD" || load["media"]["streamType"] != "LIVE" {
+            return None;
+        }
+        let queue = &load["queueData"];
+        if let Some(items) = queue["items"].as_array() {
+            let index = queue["startIndex"].as_u64().unwrap_or_default() as usize;
+            if items.get(index)?["media"]["streamType"] != "LIVE" {
+                return None;
+            }
+        }
+        let time = load
+            .get("currentTime")
+            .unwrap_or(&queue["startTime"])
+            .as_f64()?;
+        if time > 0. {
+            return None;
+        }
+        load.as_object_mut()?.remove("currentTime");
+        if let Some(queue) = load.get_mut("queueData").and_then(Value::as_object_mut) {
+            queue.remove("startTime");
+        }
+        Some(time)
+    }
+
+    /// Convert a stored content offset to a seek in the destination stream.
+    pub fn live_resume_position(&self, offset: f64) -> Option<f64> {
+        let range = self.live_seekable_range?;
+        if self.current_media.as_ref()?.stream_type != StreamType::Live || range.start >= range.end
+        {
+            return None;
+        }
+        let target = self.stream_time((self.content_time(range.end) + offset).max(0.));
+        Some(target.clamp(range.start, range.end))
     }
 
     /// Keep paged and inline queue metadata consistent with the active media.
@@ -1171,6 +1221,20 @@ mod tests {
         assert_eq!(data["activeTrackIds"], json!([2]));
         session.current_media.as_mut().unwrap().stream_type = StreamType::Live;
         assert!(session.transfer_load(&owner).is_none());
+        session.live_seekable_range = Some(LiveSeekableRange {
+            start: 5.,
+            end: 30.,
+            is_moving_window: true,
+            is_live_done: false,
+        });
+        let mut live = session.transfer_load(&owner).unwrap();
+        assert_eq!(live["media"]["streamType"], "LIVE");
+        assert_eq!(live["currentTime"], -17.5);
+        let offset = MediaSession::take_live_offset(&mut live).unwrap();
+        assert!(live.get("currentTime").is_none());
+        assert_eq!(session.live_resume_position(offset), Some(12.5));
+        session.live_seekable_range.as_mut().unwrap().start = 30.;
+        assert_eq!(session.transfer_load(&owner).unwrap()["currentTime"], 0.);
         session.current_media.as_mut().unwrap().stream_type = StreamType::Buffered;
         session.forget_sender(&owner);
         assert!(session.transfer_load(&owner).is_none());

@@ -197,6 +197,7 @@ enum HubEvent {
         Result<Vec<cast_messages::QueueItem>, MediaResolveError>,
     ),
     Intercepted {
+        live_offset: Option<f64>,
         breaks: Option<Vec<String>>,
         queue_epoch: Option<u64>,
         session_id: String,
@@ -331,6 +332,7 @@ async fn run_app_session(
             AppJob::SystemVolume(level, muted) => app.on_system_volume(&ctx, level, muted).await,
             AppJob::MediaRequest(sender, sender_id, data, queue_epoch) => {
                 let id = data["requestId"].as_i64().unwrap_or_default();
+                let resume = data["type"] == "RESUME_SESSION";
                 let store = data["type"] == "STORE_SESSION";
                 // LOAD must wait for sender registration too. Its interceptor
                 // runs once, on the separate cancellable resolution task.
@@ -345,9 +347,15 @@ async fn run_app_session(
                         // This response is private even if several senders use the same request ID.
                         let _ = channel.reply(&sender, ns::MEDIA, &data).await;
                     }
-                    Ok(Some((data, breaks))) => {
+                    Ok(Some((mut data, breaks))) => {
+                        let live_offset = if resume {
+                            Coordinator::take_live_offset(&mut data)
+                        } else {
+                            None
+                        };
                         let _ = hub
                             .send(HubEvent::Intercepted {
+                                live_offset,
                                 breaks,
                                 queue_epoch,
                                 session_id: channel.id.clone(),
@@ -508,6 +516,7 @@ struct Session {
     preload: Option<Preload>,
     routes: Option<PlaybackRoutes>,
     clock: crate::clock::PlayerClock,
+    live_resume: Option<(i64, f64)>,
     refill: Option<Refill>,
     active_route: Option<Box<PlayerPreload>>,
     play_watched_break: bool,
@@ -574,6 +583,7 @@ impl Session {
     }
 
     async fn cancel_load(&mut self) {
+        self.live_resume = None;
         self.refill = None;
         self.discard_preload();
         if let Some(task) = self.resolving.take() {
@@ -721,6 +731,7 @@ impl Handler for DeviceHub {
                 }
             }
             HubEvent::Intercepted {
+                live_offset,
                 breaks,
                 session_id,
                 sender,
@@ -743,7 +754,7 @@ impl Handler for DeviceHub {
                     let _ = session.channel.reply(&sender, ns::MEDIA, &response).await;
                     return;
                 }
-                self.handle_media(&session_id, sender, data, breaks.as_deref())
+                self.handle_media(&session_id, sender, data, breaks.as_deref(), live_offset)
                     .await;
             }
             HubEvent::RefillExpired(id, generation) => {
@@ -945,6 +956,7 @@ impl Handler for DeviceHub {
             preload: None,
             routes: None,
             clock: Default::default(),
+            live_resume: None,
             refill: None,
             active_route: None,
             play_watched_break: false,
@@ -1072,7 +1084,7 @@ impl Handler for DeviceHub {
                         .send(AppJob::MediaRequest(sender, sender_id, data, queue_epoch))
                         .await;
                 } else {
-                    self.handle_media(id, sender, data, None).await;
+                    self.handle_media(id, sender, data, None, None).await;
                 }
             }
             Event::Message {
@@ -1155,6 +1167,7 @@ impl DeviceHub {
         sender: Sender,
         data: Value,
         breaks: Option<&[String]>,
+        live_offset: Option<f64>,
     ) {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
@@ -1170,7 +1183,14 @@ impl DeviceHub {
             return;
         };
         match cmd {
-            Command::Load(load) => {
+            Command::Load(mut load) => {
+                if live_offset.is_some() {
+                    // Start at the edge even when a queued item has a start time.
+                    load.current_time = None;
+                }
+                session.live_resume = live_offset
+                    .filter(|t| *t < 0.)
+                    .map(|t| (session.coordinator.generation, t));
                 if envelope.is_some()
                     && session.app.intercepts_media()
                     && session.sender_ids.contains_key(&sender)
@@ -1298,6 +1318,7 @@ impl DeviceHub {
         let Some(session) = self.sessions.get_mut(session_id) else {
             return;
         };
+        session.live_resume = None;
         let buffer = session.buffer();
         let position = if buffer.is_some() || session.refill.is_some() {
             session
@@ -1701,6 +1722,7 @@ impl DeviceHub {
                         id: String::new(),
                     },
                     data,
+                    None,
                     None,
                 )
                 .await;
@@ -2184,6 +2206,24 @@ impl DeviceHub {
                     reported.map(|r| r.start),
                 );
                 let current_time = current_time + offset;
+                // Resolve once against the destination's first ready window.
+                if matches!(player_state, PlayerState::Playing | PlayerState::Paused) {
+                    let target = session
+                        .live_resume
+                        .take()
+                        .filter(|(generation, _)| *generation == c.generation)
+                        .and_then(|(_, offset)| c.live_resume_position(offset));
+                    if let Some(target) = target.filter(|&t| t != current_time) {
+                        let position = session.clock.seek(target, start);
+                        self.player
+                            .send(PlayerCommand::Seek {
+                                session_id,
+                                position,
+                            })
+                            .await;
+                        return;
+                    }
+                }
                 let duration =
                     duration.filter(|_| buffer.is_none() && c.live_seekable_range.is_none());
                 if let (Some(stitched), Some(info)) = (&mut session.stitched, &mut c.current_media)
@@ -2308,6 +2348,7 @@ impl DeviceHub {
                             id: String::new(),
                         },
                         data,
+                        None,
                         None,
                     )
                     .await;
