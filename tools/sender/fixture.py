@@ -738,20 +738,26 @@ def live(
         print("player clock advancing", flush=True)
         if probe is not None:
             width, height = min_video_size or (1, 1)
-            baseline = None
+            baseline = previous = None
 
             def ready():
-                nonlocal baseline
+                nonlocal baseline, previous
                 info = probe["read"]()
                 size = info["width"], info["height"]
                 frames = info["frames"] - info["dropped"]
+                now = time.monotonic()
+                if previous and size == previous[0] and size[0] >= width and size[1] >= height:
+                    advance = info["time"] - previous[1]
+                    if advance < -0.5 or advance > now - previous[2] + 1:
+                        raise RuntimeError(f"playback clock jumped by {advance:.2f}s")
+                previous = size, info["time"], now
                 if (baseline is None or size != baseline[0] or info["time"] < baseline[1]
                         or frames < baseline[2] or info["ready"] < 3):
                     if baseline is None or size != baseline[0]:
                         print("playback", info, flush=True)
-                    baseline = size, info["time"], frames, time.monotonic()
+                    baseline = size, info["time"], frames, now
                 if (info["width"] >= width and info["height"] >= height
-                        and time.monotonic() >= baseline[3] + sustain_seconds
+                        and now >= baseline[3] + sustain_seconds
                         and info["time"] >= baseline[1] + sustain_seconds
                         and frames >= baseline[2] + 24):
                     print("sustained playback", info, flush=True)
