@@ -4206,6 +4206,7 @@ dependencies = [
 name = "vibecast-eme"
 version = "0.2.2"
 dependencies = [
+ "async-trait",
  "data-url",
  "serde",
  "serde_json",
@@ -4297,6 +4298,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "url",
+ "vibecast-eme",
  "vibecast-settings",
  "xot",
 ]

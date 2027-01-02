@@ -595,9 +595,12 @@ impl Handler for DeviceHub {
         let resolver = self.registry.resolver.clone()?;
         let id = id.to_owned();
         let player = self.capabilities.clone();
+        let eme = self.player.eme();
         let identity = identity.clone();
         Some(Box::pin(async move {
-            let prepared = resolver.prepare_launch(&id, &player, &identity).await?;
+            let prepared = resolver
+                .prepare_launch(&id, &player, &identity, eme)
+                .await?;
             Ok(
                 Box::new(move |hub: &mut Self| hub.prepared = Some(prepared))
                     as cast_receiver::Activation<Self>,

@@ -36,3 +36,4 @@ pub use proxy::{
     ManifestProxyResponse, ProxyError, ProxyRegistrar, ProxyResult, RouteId, RouteIdParseError,
     RouteKind,
 };
+pub use vibecast_eme as eme;

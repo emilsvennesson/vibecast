@@ -21,6 +21,8 @@ fn media_source() {
             })
             .to_string(),
             // The test player can negotiate these capabilities. It has no CDM.
+            backend: None,
+            eme: Default::default(),
             eme_profiles: vec![serde_json::from_value(serde_json::json!({
                 "keySystem":"org.w3.clearkey",
                 "configuration":{

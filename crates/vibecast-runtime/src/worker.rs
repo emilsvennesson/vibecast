@@ -2,6 +2,7 @@
 //! separately from JSON. Never propagate script messages or URLs into logs.
 mod cache;
 mod dedicated;
+mod eme;
 mod mse;
 #[cfg(test)]
 mod wpt;
@@ -254,10 +255,14 @@ pub(super) async fn start(
     player: &PlayerCapabilities,
     profile: &super::DeviceProfile,
     identity: &cast_receiver::LaunchIdentity,
+    backend: Option<Arc<dyn vibecast_eme::backend::Backend>>,
 ) -> Result<(Worker, String, Vec<String>)> {
-    tokio::time::timeout(TIME, prepare(registry, id, player, profile, identity))
-        .await
-        .map_err(|_| Error::Limit)?
+    tokio::time::timeout(
+        TIME,
+        prepare(registry, id, player, profile, identity, backend),
+    )
+    .await
+    .map_err(|_| Error::Limit)?
 }
 
 async fn prepare(
@@ -266,6 +271,7 @@ async fn prepare(
     player: &PlayerCapabilities,
     profile: &super::DeviceProfile,
     identity: &cast_receiver::LaunchIdentity,
+    backend: Option<Arc<dyn vibecast_eme::backend::Backend>>,
 ) -> Result<(Worker, String, Vec<String>)> {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -353,8 +359,12 @@ async fn prepare(
             let host = Rc::new(Host {
                 page,
                 capabilities,
-                // Registered DRM systems currently describe license forwarding only.
-                eme_profiles: Vec::new(),
+                eme_profiles: backend
+                    .as_ref()
+                    .map(|b| b.profiles().to_vec())
+                    .unwrap_or_default(),
+                backend,
+                eme: Default::default(),
                 cookies,
                 xhr: Default::default(),
                 scripts: Default::default(),
@@ -389,7 +399,7 @@ async fn prepare(
                 let job = host.handle.block_on(async {
                     tokio::select! {
                         job = jobs.recv() => Ok(job),
-                        event = host.xhr.next(), if active.is_some() => Err(event),
+                        event = host.next_event(), if active.is_some() => Err(event),
                         _ = tokio::time::sleep(Duration::from_millis(delay.unwrap_or_default())),
                             if delay.is_some() => Err((r#"{"type":"timer"}"#.into(), None)),
                     }
@@ -514,6 +524,8 @@ struct Host {
     page: Url,
     capabilities: String,
     eme_profiles: Vec<vibecast_eme::Profile>,
+    backend: Option<Arc<dyn vibecast_eme::backend::Backend>>,
+    eme: eme::Port,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
     scripts: RefCell<cache::Cache<String>>,
@@ -645,6 +657,8 @@ fn navigate(mut host: Rc<Host>, mut html: String) -> Result<(Rc<Host>, Page, Vec
             page: page.location,
             capabilities: host.capabilities.clone(),
             eme_profiles: host.eme_profiles.clone(),
+            backend: host.backend.clone(),
+            eme: Default::default(),
             cookies: host.cookies.clone(),
             xhr: Default::default(),
             scripts: Default::default(),
@@ -721,10 +735,10 @@ fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
             break;
         }
         let event = host.handle.block_on(async {
-            tokio::time::timeout(delay.min(Duration::from_millis(50)), host.xhr.next()).await
+            tokio::time::timeout(delay.min(Duration::from_millis(50)), host.next_event()).await
         });
         if let Ok((event, body)) = event {
-            let handler: Function = ctx.globals().get("__xhrEvent")?;
+            let handler: Function = ctx.globals().get("__asyncEvent")?;
             let bytes = body
                 .map(|v| rquickjs::TypedArray::<u8>::new_copy(ctx.clone(), v))
                 .transpose()?;
@@ -971,15 +985,7 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         let secure = secure_context(&host.page);
         ctx.globals().set("isSecureContext", secure)?;
         if secure {
-            let profiles = host.eme_profiles.clone();
-            let select = Function::new(ctx.clone(), move |system: String, json: String| {
-                let candidates: Vec<vibecast_eme::Configuration> =
-                    serde_json::from_str(&json).ok()?;
-                let supported = vibecast_eme::select(&system, &candidates, &profiles).ok()?;
-                serde_json::to_string(&supported).ok()
-            })?;
-            let install: Function = ctx.eval(include_str!("eme.js"))?;
-            install.call::<_, ()>((select,))?;
+            eme::install(&ctx, &host)?;
         }
         Ok(Persistent::save(&ctx, provide))
     })?;
@@ -1053,6 +1059,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
             Ok(
                 ctx.eval::<bool, _>("__started() || location.href!==document.URL")?
                     || (!host.xhr.active()
+                        && !ctx.eval::<bool, _>("globalThis.__emePending?.() ?? false")?
                         && ctx
                             .eval::<Option<u64>, _>("__delay()")?
                             .is_none_or(|ms| ms > 2000)),

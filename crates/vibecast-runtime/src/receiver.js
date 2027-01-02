@@ -815,6 +815,10 @@
   };
   let result;
   globalThis.__take = () => JSON.stringify({result, actions, delay: __delay()});
+  globalThis.__asyncEvent = (input,bytes,event=JSON.parse(input)) => {
+    if (event.type === "eme") __emeEvent();
+    else __xhrEvent(input,bytes);
+  };
   globalThis.__dispatch = async (input, bytes) => {
     binaryOutput = undefined;
     const event = JSON.parse(input);
@@ -823,8 +827,8 @@
     result = undefined;
     if (event.type === "timer") {
       await __tick();
-    } else if (event.type === "xhr") {
-      __xhrEvent(input,bytes);
+    } else if (event.type === "xhr" || event.type === "eme") {
+      __asyncEvent(input,bytes,event);
     } else if (event.type === "PRELOAD") {
       const current = config;
       try {

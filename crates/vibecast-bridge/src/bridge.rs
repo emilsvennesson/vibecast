@@ -79,6 +79,7 @@ pub enum PlayerEvent {
 
 /// A per-player command sink: serializes commands to one socket's out channel.
 struct PlayerSink {
+    eme: Option<Arc<crate::eme::Endpoint>>,
     preload: bool,
     gapless_audio: bool,
     out: mpsc::Sender<String>,
@@ -86,6 +87,10 @@ struct PlayerSink {
 
 #[async_trait]
 impl Player for PlayerSink {
+    fn eme(&self) -> Option<Arc<dyn vibecast_player_api::eme::backend::Backend>> {
+        self.eme.clone().map(|backend| backend as Arc<_>)
+    }
+
     fn supports_gapless_audio(&self) -> bool {
         self.gapless_audio
     }
@@ -557,7 +562,11 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
 
     let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
     let (reports_tx, reports_rx) = mpsc::channel::<PlayerReport>(64);
+    let profiles = &registration.capabilities.eme_profiles;
+    let eme = (!profiles.is_empty() && profiles.len() <= 32)
+        .then(|| Arc::new(crate::eme::Endpoint::new(profiles.clone(), &out_tx)));
     let player: Arc<dyn Player> = Arc::new(PlayerSink {
+        eme: eme.clone(),
         out: out_tx,
         preload: registration.capabilities.preload,
         gapless_audio: registration.capabilities.gapless_audio,
@@ -642,6 +651,11 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         match serde_json::from_str::<ClientMessage>(text.as_str()) {
+                            Ok(ClientMessage::EmeReply {document_id, reply}) => {
+                                if let Some(eme) = &eme {
+                                    eme.deliver(&document_id,reply);
+                                }
+                            }
                             Ok(message @ ClientMessage::State { .. })
                             | Ok(message @ ClientMessage::Tracks { .. })
                             | Ok(message @ ClientMessage::Error { .. }) => {
@@ -698,6 +712,9 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
         }
     }
 
+    if let Some(eme) = eme {
+        eme.disconnect();
+    }
     for task in settings_watch_tasks {
         task.abort();
     }

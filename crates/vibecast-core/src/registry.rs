@@ -60,6 +60,7 @@ pub trait AppResolver: Send + Sync {
         id: &str,
         player: &vibecast_sdk::PlayerCapabilities,
         _identity: &cast_receiver::LaunchIdentity,
+        _eme: Option<Arc<dyn vibecast_player_api::eme::backend::Backend>>,
     ) -> Result<PreparedApp, cast_receiver::SessionError> {
         self.prepare(id, player).await
     }

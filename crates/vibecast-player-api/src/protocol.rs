@@ -343,6 +343,7 @@ pub struct PlayerCapabilitiesPayload {
     pub track_control: bool,
     pub platform: Option<String>,
     pub drm: Vec<DrmCapabilityPayload>,
+    pub eme_profiles: Vec<crate::eme::Profile>,
     pub video_codecs: Vec<String>,
     pub audio_codecs: Vec<String>,
     pub max_resolution: Option<ResolutionPayload>,
@@ -405,6 +406,11 @@ pub struct AppSettingsPayload {
 pub enum ClientMessage {
     #[serde(rename = "register")]
     Register { player: PlayerRegistration },
+    #[serde(rename = "emeReply")]
+    EmeReply {
+        document_id: String,
+        reply: crate::eme::backend::Reply,
+    },
     #[serde(rename = "state")]
     State {
         session_id: String,
@@ -501,7 +507,7 @@ impl ClientMessage {
                 tracks,
                 active_track_ids,
             }),
-            Self::Register { .. } | Self::SettingsUpdate { .. } => None,
+            Self::Register { .. } | Self::SettingsUpdate { .. } | Self::EmeReply { .. } => None,
         }
     }
 }

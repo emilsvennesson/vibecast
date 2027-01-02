@@ -1,0 +1,92 @@
+//! Direct CDM control for one receiver document. Binary inputs are opaque
+//! base64 strings. Do not derive Debug for commands carrying binary data.
+use crate::{Configuration, Profile};
+use serde::{Deserialize, Serialize};
+
+/// A player can offer direct sessions independently of its license proxy.
+pub trait Backend: Send + Sync {
+    fn profiles(&self) -> &[Profile];
+    fn open(&self, origin: &str) -> Option<Box<dyn Connection>>;
+}
+
+/// The connection owns the document's handles. Dropping it releases them.
+/// Receiving must be cancellation safe, including when a timer wins a race.
+#[async_trait::async_trait]
+pub trait Connection {
+    fn send(&self, request_id: u32, operation: Operation) -> bool;
+    async fn next(&self) -> Option<Reply>;
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "name",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Operation {
+    CreateMediaKeys {
+        keys_id: u32,
+        key_system: String,
+        configuration: Configuration,
+    },
+    SetMediaKeys {
+        element_id: u32,
+        keys_id: Option<u32>,
+    },
+    SetServerCertificate {
+        keys_id: u32,
+        certificate: String,
+    },
+    GetStatusForPolicy {
+        keys_id: u32,
+        min_hdcp_version: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reply {
+    pub request_id: u32,
+    pub result: Outcome,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum Outcome {
+    Done,
+    Certificate(bool),
+    Policy(KeyStatus),
+    Error(Failure),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyStatus {
+    Usable,
+    OutputRestricted,
+    OutputDownscaled,
+    StatusPending,
+    InternalError,
+    Expired,
+    Released,
+    UsableInFuture,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Failure {
+    NotSupportedError,
+    InvalidStateError,
+    QuotaExceededError,
+    TypeError,
+    NotAllowedError,
+    AbortError,
+    OperationError,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reply")
+            .field("request_id", &self.request_id)
+            .finish_non_exhaustive()
+    }
+}

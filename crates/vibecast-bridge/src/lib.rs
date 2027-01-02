@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
+mod eme;
 mod web;
 
 pub use bridge::{PlayerBridge, PlayerEvent};

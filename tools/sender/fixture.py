@@ -126,7 +126,7 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse", "/mse-cenc"):
+        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse", "/mse-cenc", "/eme"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -342,6 +342,9 @@ def simulate(ws, origin):
 
 
 def respond(ws, origin):
+    if origin.page == "/eme":
+        import eme
+        return eme.respond(ws, origin)
     root = origin.root
     position = 0
     window = None
@@ -1704,6 +1707,9 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         import gap
 
         return gap.exercise(cast, origin, media_request)
+    if name == "eme":
+        import eme
+        return eme.exercise(cast, origin)
     if name == "cloud":
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
@@ -1952,7 +1958,13 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name == "mse-cenc":
+        if name == "eme":
+            if chrome or kodi or android:
+                raise SystemExit("eme requires the headless test player")
+            import eme
+            origin.page = "/eme"
+            origin.eme_profiles = [eme.PROFILE]
+        elif name == "mse-cenc":
             if chrome or kodi or android:
                 raise SystemExit("mse-cenc requires the headless test player")
             import mse
@@ -2132,6 +2144,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                         "name": "Fixture",
                         "capabilities": {
                             "platform": "android",
+                            "emeProfiles": getattr(origin, "eme_profiles", []),
                             **({"audioCodecs": codecs} if origin and hasattr(origin, "fragments") else {}),
                             **({"videoCodecs": video} if origin and hasattr(origin, "fragments") else {}),
                             "trackControl": True,

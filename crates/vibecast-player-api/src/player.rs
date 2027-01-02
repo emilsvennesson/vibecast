@@ -10,6 +10,11 @@ use crate::protocol::PlayerCommand;
 /// can implement this trait without touching the coordinator.
 #[async_trait]
 pub trait Player: Send + Sync {
+    /// Direct control of the playback CDM, when available.
+    fn eme(&self) -> Option<std::sync::Arc<dyn crate::eme::backend::Backend>> {
+        None
+    }
+
     /// Supports prequeueing progressive audio on a continuous timeline.
     fn supports_gapless_audio(&self) -> bool {
         false

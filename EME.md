@@ -2,9 +2,10 @@
 
 **Status** — The [CENC tests](crates/vibecast-mse/tests/cenc.rs) cover step 1
 for separate and multiplexed AAC and AVC from WPT through generated DASH.
-Step 3 includes initialization data events and configuration selection.
+Step 3 includes initialization data events, configuration selection and
+player-backed MediaKeys operations.
 Step 2 needs a player CDM and remains unverified under headless testing.
-JavaScript EME sessions still require a session backend.
+MediaKeySession and production player adapters remain pending.
 
 ## Current MP4 coverage
 
@@ -70,8 +71,33 @@ The WPT player supplies a synthetic Clear Key negotiation profile for
 temporary CENC sessions with AVC and AAC. Production players currently
 advertise license forwarding only. No direct profiles are enabled for them,
 so well-formed access requests reject with `NotSupportedError`. The test
-profile does not provide a CDM. `createMediaKeys()` rejects until a backend
-can manage the playback session.
+profile has no connection, so `createMediaKeys()` also rejects there.
+
+## Direct MediaKeys transport
+
+A player opts in with 1–32 joint profiles in `capabilities.emeProfiles`
+during registration. See the [wire types](crates/vibecast-eme/src/backend.rs)
+and [simulated player](tools/sender/eme.py). Each `eme` frame carries the
+document origin, a socket-local `documentId`, a document-local `requestId`
+and an operation. The player returns `emeReply` with the same `documentId`
+and a `reply` containing `requestId` and `result`.
+
+| Operation | Successful result |
+| --- | --- |
+| `createMediaKeys` | `done` after creating keys for the selected configuration |
+| `setMediaKeys` | `done` after attaching or detaching on the indicated element |
+| `setServerCertificate` | `certificate` with the CDM's boolean result |
+| `getStatusForPolicy` | `policy` with the CDM's key status |
+
+Failures carry an enumerated error name. Failed attachment leaves the
+previous mapping intact. The runtime allows 32 outstanding requests per
+document with a five-second timeout. Players must release all document
+handles on `emeRelease` or socket loss. A document can request keys before
+Cast launch completes, so replies travel independently of playback reports.
+
+Run `uv run --locked sender.py test eme` from `tools/sender` to check
+startup, reply correlation, attachment rollback and release over the
+player WebSocket. The simulated player never decrypts media.
 
 ## Decision
 
@@ -90,7 +116,7 @@ media on the playback device. Vibecast never needs the content keys.
 | Component | Responsibility |
 | --- | --- |
 | `vibecast-mse` | Preserve encrypted samples, timing, key IDs, initialization data and encryption metadata through buffering and DASH generation. |
-| [`vibecast-eme`](crates/vibecast-eme/src/lib.rs) | Select the first supported configuration using the player's joint capabilities. Session state, correlation and cancellation are pending. |
+| [`vibecast-eme`](crates/vibecast-eme/src/lib.rs) | Select the first supported configuration using the player's joint capabilities. Define typed player commands and replies. Session state remains pending. |
 | `vibecast-runtime` | Expose EME objects to receiver JavaScript and connect media elements to the selected backend. |
 | Player API and bridge | Advertise capabilities, route license exchanges and carry optional session commands and events. |
 | Player adapters | Translate the generic protocol to local playback and CDM interfaces. |

@@ -81,19 +81,21 @@ impl AppResolver for Resolver {
         id: &str,
         player: &vibecast_sdk::PlayerCapabilities,
     ) -> Result<PreparedApp, SessionError> {
-        self.prepare_launch(id, player, &Default::default()).await
+        self.prepare_launch(id, player, &Default::default(), None)
+            .await
     }
     async fn prepare_launch(
         &self,
         id: &str,
         player: &vibecast_sdk::PlayerCapabilities,
         identity: &cast_receiver::LaunchIdentity,
+        eme: Option<Arc<dyn vibecast_eme::backend::Backend>>,
     ) -> Result<PreparedApp, SessionError> {
         if !self.supports(id) {
             return Err(SessionError::Rejected);
         }
         let (worker, display_name, namespaces) =
-            worker::start(&self.registry, id, player, &self.profile, identity)
+            worker::start(&self.registry, id, player, &self.profile, identity, eme)
                 .await
                 .map_err(|error| {
                     tracing::warn!(%error, "web receiver preparation failed");
@@ -3635,6 +3637,7 @@ mod tests {
             &Default::default(),
             &Default::default(),
             &Default::default(),
+            None,
         )
         .await
         {

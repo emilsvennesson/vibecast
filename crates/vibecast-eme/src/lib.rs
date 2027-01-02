@@ -1,6 +1,7 @@
 //! EME configuration selection. The player supplies the combinations it can
 //! actually use together, after applying origin policy and consent.
 #![forbid(unsafe_code)]
+pub mod backend;
 
 use serde::{Deserialize, Serialize};
 
@@ -51,7 +52,7 @@ impl Default for Configuration {
 
 /// One jointly supported configuration. Never combine independent profiles
 /// to infer support for a codec, scheme or robustness combination.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
     pub key_system: String,
