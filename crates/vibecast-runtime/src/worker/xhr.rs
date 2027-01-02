@@ -3,9 +3,9 @@
 use super::{media_url, Error, Host, Result, MAX};
 use reqwest::{cookie::CookieStore, header};
 use serde_json::json;
-use std::{cell::RefCell, collections::HashMap, time::Duration};
+use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Mutex, Semaphore},
     task::JoinHandle,
 };
 
@@ -13,6 +13,7 @@ type Event = (u32, String, Option<Vec<u8>>, bool);
 const BINARY_LIMIT: usize = 16 * 1024 * 1024;
 
 pub(super) struct Requests {
+    slots: Arc<Semaphore>,
     pending: RefCell<HashMap<u32, JoinHandle<()>>>,
     tx: mpsc::Sender<Event>,
     rx: Mutex<mpsc::Receiver<Event>>,
@@ -22,6 +23,7 @@ impl Default for Requests {
     fn default() -> Self {
         let (tx, rx) = mpsc::channel(16);
         Self {
+            slots: Arc::new(Semaphore::new(8)),
             pending: RefCell::default(),
             tx,
             rx: Mutex::new(rx),
@@ -76,7 +78,7 @@ impl Requests {
         let cross = url.origin() != host.page.origin();
 
         if host.expired()
-            || self.pending.borrow().len() >= 8
+            || self.pending.borrow().len() >= 32
             || self.pending.borrow().contains_key(&id)
             || fields.len() > 8192
         {
@@ -101,8 +103,12 @@ impl Requests {
         let origin = host.page.origin().ascii_serialization();
         host.requests.set(host.requests.get() + cost);
         let tx = self.tx.clone();
+        let slots = self.slots.clone();
         let task = host.handle.spawn(async move {
             let result = async {
+                // Queue bursts behind active transfers. Aborting the task also
+                // cancels a queued acquisition or releases its in-flight slot.
+                let _permit = slots.acquire().await.map_err(|_| Error::Closed)?;
                 if preflight {
                     super::preflight(
                         &client,

@@ -1847,11 +1847,16 @@ mod tests {
           c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
             const controller=new AbortController();
             const req=new Request("/slow",{signal:controller.signal});
-            const requests=Array.from({length:8},()=>fetch(req).catch(e=>e));
+            const requests=Array.from({length:12},()=>fetch(req).catch(e=>e));
             controller.abort("stopped");
             controller.abort("ignored");
             if ((await Promise.all(requests)).some(e=>e!=="stopped")) throw Error();
             if ((await fetch(req).catch(e=>e))!=="stopped") throw Error();
+            const burst=await Promise.all(Array.from({length:12},async ()=>{
+              const response=await fetch("/small");
+              return response.text();
+            }));
+            if (burst.some(value=>value!=="done")) throw Error();
             const xhr=new XMLHttpRequest();
             const events=[];
             for(const type of ["abort","loadend","timeout","load","error"])
@@ -1890,6 +1895,11 @@ mod tests {
         Mock::given(path("/binary"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![255; 200000]))
             .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(path("/small"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("done"))
+            .expect(12)
             .mount(&server)
             .await;
         let session = resolver

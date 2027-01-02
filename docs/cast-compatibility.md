@@ -490,8 +490,10 @@ heap. Ordinary native stream relay is independent of these limits.
 `test load` requires single-range binary fetch and XHR before playback.
 Runtime tests cover a 3 MB binary response, sliced views, Blob uploads,
 response consumption, clones, cross-origin range reads and preflight.
-Aborting a fetch cancels its underlying XHR. Tests cancel eight simultaneous
-requests, expire a slow XHR, abort during binary progress and reuse the
+Each receiver can have 32 outstanding XHRs, with eight transferring at
+once. Aborting a fetch cancels its queued or active XHR. Tests cancel a
+burst of twelve requests, complete a second burst, expire a slow XHR,
+abort during binary progress and reuse the
 same object without completing it with bytes from an earlier request.
 
 Finite audio and video Blobs can play through CAF or a media element.
