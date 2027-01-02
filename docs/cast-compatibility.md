@@ -709,7 +709,10 @@ Network and decode failures expose `MediaError` on
 the affected element. Before metadata, either failure reports an
 unsupported source and detaches it. After metadata, the source remains
 ended and rejects additional appends. A failed parse also signals
-`error` and `updateend` on the affected buffer.
+`error` and `updateend` on the affected buffer. Removing or replacing
+the source stops its player and resets the element's playback position.
+The sender harness exercises recovery by attaching a fresh source to
+the same audio element after a network error.
 
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample

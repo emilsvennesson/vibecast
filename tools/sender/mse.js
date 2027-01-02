@@ -480,6 +480,20 @@ context.addCustomMessageListener(namespace,async event=>{
       audio.removeAttribute("src");
       if (audio.error || other.readyState !== "closed" || source.readyState !== "open")
         throw Error("unrelated detach");
+      step = "recover after network error";
+      if (audio.currentTime !== 0 || audio.currentSrc || audio.ended || !audio.paused)
+        throw Error("detached playback state");
+      const retry = new MediaSource();
+      const reopened = new Promise(resolve=>retry.onsourceopen=resolve);
+      audio.src = URL.createObjectURL(retry);
+      await reopened;
+      const fresh = retry.addSourceBuffer("audio/mp4");
+      await append(fresh,init);
+      await append(fresh,await (await fetch("/"+first)).arrayBuffer());
+      if (audio.error || audio.readyState !== audio.HAVE_FUTURE_DATA || audio.currentTime !== 0)
+        throw Error("replacement source not ready");
+      URL.revokeObjectURL(audio.src);
+      audio.removeAttribute("src");
     }
     if (event.data.roundtrip) {
       step = "remove";

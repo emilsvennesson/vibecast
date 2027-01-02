@@ -568,6 +568,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
   function detach(el) {
     const old = attached.get(el);
     if (old) {
+      stop(el);
       finishPlay(el,"AbortError");
       attached.delete(el);
       old.resource?.owner.active.delete(old.resource);
@@ -585,6 +586,10 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       changeList(old.sourceBuffers,0,old.sourceBuffers.length);
       end(old.id,true);
       old.element = null;
+      el.currentSrc = "";
+      el.paused = true;
+      el.ended = false;
+      el._time = 0;
       el.readyState = 0;
       el.duration = NaN;
       el.buffered = el.seekable = ranges();
@@ -599,7 +604,6 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       const entry = handles.get(handle);
       if (handle != null && !entry) throw TypeError();
       if (entry) entry.assigned = true;
-      if (attached.has(this)) stop(this);
       if (entry) providers.set(this,{handle,resource:entry.resource});
       else providers.delete(this);
       attach(this);
@@ -773,7 +777,6 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
   }
   function reload(el) {
     if (!attached.has(el)) return;
-    stop(el);
     attach(el);
   }
   function monitor(el, stalled) {
@@ -795,7 +798,6 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
   function release(resource) {
     const el = resource.source.element;
     if (!el) return;
-    stop(el);
     el.error = new MediaError(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
     finishPlay(el,"NotSupportedError");
     detach(el);
