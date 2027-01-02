@@ -111,6 +111,7 @@ pub struct MediaSession {
     pub generation: i64,
     pub loading: bool,
     pending: Option<(Sender, i64)>,
+    transfer_owner: Option<(Sender, i64)>,
     pub live_seekable_range: Option<LiveSeekableRange>,
     pub playback_rate: f64,
     pub playback_rate_range: Option<[u16; 2]>,
@@ -142,6 +143,7 @@ impl MediaSession {
             generation: 0,
             loading: false,
             pending: None,
+            transfer_owner: None,
             live_seekable_range: None,
             playback_rate: 1.0,
             playback_rate_range: None,
@@ -175,6 +177,7 @@ impl MediaSession {
 
     /// Clear the current media descriptors.
     pub fn clear_media(&mut self) {
+        self.transfer_owner = None;
         self.finished_item = if self.idle_reason == Some(IdleReason::Finished) {
             self.queue.active().cloned().map(|mut item| {
                 item.autoplay = true;
@@ -274,6 +277,9 @@ impl MediaSession {
             flags
         } else if is_active {
             let mut flags = media_command::ACTIVE | self.queue.flags();
+            if self.can_transfer() {
+                flags |= media_command::STREAM_TRANSFER;
+            }
             if self.live_seekable_range.is_some_and(|r| r.start == r.end) {
                 flags &= !media_command::SEEK;
             }
@@ -451,6 +457,80 @@ impl MediaSession {
             data["shuffle"] = json!(self.queue.shuffled());
             data
         })
+    }
+
+    /// Bind private transfer data to the connection that supplied the load.
+    pub fn set_transfer_owner(&mut self, sender: Sender) {
+        self.transfer_owner = Some((sender, self.media_session_id));
+    }
+
+    /// A reconnect with the same sender ID must not inherit ownership.
+    pub fn forget_sender(&mut self, sender: &Sender) {
+        if self
+            .transfer_owner
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == sender)
+        {
+            self.transfer_owner = None;
+        }
+    }
+
+    fn can_transfer(&self) -> bool {
+        !self.loading
+            && self.client_break.is_none()
+            && matches!(
+                self.player_state,
+                PlayerState::Playing | PlayerState::Paused
+            )
+            && self
+                .current_media
+                .as_ref()
+                .is_some_and(|m| m.stream_type != StreamType::Live)
+            && self
+                .transfer_owner
+                .as_ref()
+                .is_some_and(|(_, id)| *id == self.media_session_id)
+    }
+
+    /// Reconstruct a buffered LOAD using the original item and current playback clock.
+    /// Only send the result to the requesting sender, never to the entire session.
+    pub fn transfer_load(&self, sender: &Sender) -> Option<Value> {
+        if !self.can_transfer() || &self.transfer_owner.as_ref()?.0 != sender {
+            return None;
+        }
+        let item = self.queue.active()?;
+        let time = self.content_time(self.current_time);
+        let mut load = json!({
+            "type":"LOAD", "requestId":0, "media":item.media,
+            "currentTime":time, "autoplay":self.player_state == PlayerState::Playing,
+            "playbackRate":self.playback_rate, "activeTrackIds":self.active_track_ids
+        });
+        if let Some(custom) = item
+            .custom_data
+            .as_ref()
+            .or(self.queue.custom_data.as_ref())
+        {
+            load["customData"] = custom.clone();
+        }
+        if self.queue.explicit {
+            let mut queue = json!(self.queue.description);
+            queue["startIndex"] = json!(self
+                .queue
+                .items
+                .iter()
+                .position(|i| i.item_id == item.item_id)?);
+            queue["startTime"] = json!(time);
+            queue["repeatMode"] = json!(self.queue.repeat);
+            queue["items"] = json!(self.queue.items);
+            // Sender-managed item IDs are allocated afresh by the destination.
+            if !self.receiver_queue {
+                for item in queue["items"].as_array_mut()? {
+                    item.as_object_mut()?.remove("itemId");
+                }
+            }
+            load["queueData"] = queue;
+        }
+        Some(load)
     }
 
     /// Keep paged and inline queue metadata consistent with the active media.
@@ -1058,6 +1138,45 @@ mod tests {
         assert_ne!(at(17.)["supportedMediaCommands"].as_i64().unwrap() & 512, 0);
         assert!(at(22.)["breakStatus"].is_null());
         assert_eq!(at(23.)["media"]["duration"], 90.);
+    }
+
+    #[test]
+    fn transfer_uses_original_media_and_requires_the_same_connection_and_session() {
+        let mut session = MediaSession::new(Volume::default());
+        let load = serde_json::from_value(json!({"requestId":1,"media":{"contentId":"series:42"}}))
+            .unwrap();
+        session.queue = Queue::single(&load);
+        session.begin_item(&load);
+        let owner = Sender {
+            connection: 1,
+            id: "sender".into(),
+        };
+        let other = Sender {
+            connection: 2,
+            id: owner.id.clone(),
+        };
+        session.set_transfer_owner(owner.clone());
+        assert!(session.transfer_load(&owner).is_none());
+        session.current_media.as_mut().unwrap().content_url =
+            Some("https://private.invalid".into());
+        session.report(PlayerState::Playing, 12.5, Some(90.0), None, 0);
+        session.active_track_ids = vec![2];
+        session.forget_sender(&other);
+        assert!(session.transfer_load(&other).is_none());
+        let data = session.transfer_load(&owner).unwrap();
+        assert_eq!(data["media"]["contentId"], "series:42");
+        assert!(data["media"].get("contentUrl").is_none());
+        assert_eq!(data["currentTime"], 12.5);
+        assert_eq!(data["autoplay"], true);
+        assert_eq!(data["activeTrackIds"], json!([2]));
+        session.current_media.as_mut().unwrap().stream_type = StreamType::Live;
+        assert!(session.transfer_load(&owner).is_none());
+        session.current_media.as_mut().unwrap().stream_type = StreamType::Buffered;
+        session.forget_sender(&owner);
+        assert!(session.transfer_load(&owner).is_none());
+        session.set_transfer_owner(owner.clone());
+        session.media_session_id += 1;
+        assert!(session.transfer_load(&owner).is_none());
     }
 
     #[test]

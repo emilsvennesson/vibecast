@@ -126,8 +126,8 @@ fn outbound(
             }
         }
     }
-    // Never return a silently truncated page. Requesters can retry fewer IDs.
-    if dest != "*" && data["type"] == "QUEUE_ITEMS" {
+    // Never return a truncated queue page or an incomplete transfer snapshot.
+    if dest != "*" && (data["type"] == "QUEUE_ITEMS" || data["type"] == "SESSION_STATE") {
         *data = serde_json::to_value(MediaInvalidRequestResponse::new(
             extract_request_id(data),
             "INVALID_PARAMS",

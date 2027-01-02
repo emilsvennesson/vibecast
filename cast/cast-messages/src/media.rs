@@ -27,6 +27,7 @@ pub mod media_command {
     pub const QUEUE_REPEAT_ONE: i64 = 1 << 11;
     pub const EDIT_TRACKS: i64 = 1 << 12;
     pub const PLAYBACK_RATE: i64 = 1 << 13;
+    pub const STREAM_TRANSFER: i64 = 1 << 18;
 
     /// Commands offered while IDLE (no PAUSE — nothing to pause).
     pub const IDLE: i64 = SEEK | STREAM_VOLUME;

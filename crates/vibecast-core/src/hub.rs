@@ -331,6 +331,7 @@ async fn run_app_session(
             AppJob::SystemVolume(level, muted) => app.on_system_volume(&ctx, level, muted).await,
             AppJob::MediaRequest(sender, sender_id, data, queue_epoch) => {
                 let id = data["requestId"].as_i64().unwrap_or_default();
+                let store = data["type"] == "STORE_SESSION";
                 // LOAD must wait for sender registration too. Its interceptor
                 // runs once, on the separate cancellable resolution task.
                 let result = if data["type"] == "LOAD" && !app.manages_queue() {
@@ -340,6 +341,10 @@ async fn run_app_session(
                         .await
                 };
                 match result {
+                    Ok(Some((data, _))) if store && data["type"] == "SESSION_STATE" => {
+                        // This response is private even if several senders use the same request ID.
+                        let _ = channel.reply(&sender, ns::MEDIA, &data).await;
+                    }
                     Ok(Some((data, breaks))) => {
                         let _ = hub
                             .send(HubEvent::Intercepted {
@@ -976,6 +981,7 @@ impl Handler for DeviceHub {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
+        session.coordinator.forget_sender(&sender);
         let Some(sender_id) = session.sender_ids.remove(&sender) else {
             return;
         };
@@ -1024,13 +1030,22 @@ impl Handler for DeviceHub {
                     let Some(sender_id) = session.sender_ids.get(&sender).cloned() else {
                         return;
                     };
-                    let kind = data["type"].as_str().unwrap_or_default();
-                    // An action may update an external account before native media dispatch.
-                    if kind == "USER_ACTION"
-                        && data.get("mediaSessionId").is_some_and(|id| {
-                            id.as_i64() != Some(session.coordinator.media_session_id)
-                        })
-                    {
+                    let mut data = data;
+                    let current = session.coordinator.media_session_id;
+                    let scoped =
+                        matches!(data["type"].as_str(), Some("STORE_SESSION" | "USER_ACTION"));
+                    let stale = scoped
+                        && data
+                            .get("mediaSessionId")
+                            .is_some_and(|id| id.as_i64() != Some(current));
+                    let store = data["type"] == "STORE_SESSION";
+                    let snapshot = if store && !stale {
+                        session.coordinator.transfer_load(&sender)
+                    } else {
+                        None
+                    };
+                    // Reject stale actions before any receiver callback can change account state.
+                    if stale || (store && snapshot.is_none()) {
                         let error = cast_messages::MediaInvalidRequestResponse::new(
                             cast_messages::extract_request_id(&data),
                             "INVALID_MEDIA_SESSION_ID",
@@ -1038,13 +1053,19 @@ impl Handler for DeviceHub {
                         let _ = session.channel.reply(&sender, ns::MEDIA, &error).await;
                         return;
                     }
+                    if let Some(load) = snapshot {
+                        // Replace any sender-supplied snapshot on a store request.
+                        data["sessionState"] = serde_json::json!({"loadRequestData":load});
+                    }
+                    let kind = data["type"].as_str().unwrap_or_default();
                     // Invalidate outstanding page requests at receipt. The ordered
                     // worker may still be awaiting HTTP when another sender replaces the queue.
-                    if matches!(kind, "LOAD" | "QUEUE_LOAD" | "STOP") {
+                    if matches!(kind, "LOAD" | "QUEUE_LOAD" | "RESUME_SESSION" | "STOP") {
                         session.queue_epoch += 1;
                     }
                     let queue_epoch = (session.app.manages_queue()
-                        && (kind == "LOAD" || kind.starts_with("QUEUE_")))
+                        && (matches!(kind, "LOAD" | "RESUME_SESSION")
+                            || kind.starts_with("QUEUE_")))
                     .then_some(session.queue_epoch);
                     let _ = session
                         .jobs
@@ -1150,6 +1171,12 @@ impl DeviceHub {
         };
         match cmd {
             Command::Load(load) => {
+                if envelope.is_some()
+                    && session.app.intercepts_media()
+                    && session.sender_ids.contains_key(&sender)
+                {
+                    session.coordinator.set_transfer_owner(sender.clone());
+                }
                 self.media_load(sender.connection, id, &sender.id, load, envelope)
                     .await
             }

@@ -27,6 +27,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test vast` | Two senders verify a VMAP percentage break and repeat after the player supplies duration, separate watched flags and clip IDs, a VAST wrapper, pause, resume, skip and local tracking requests. Checks a mixed pod in sequence order, substitution for an empty wrapper, wrapper and inline error beacons and programme resumption. The simulated HD player registers AVC level 4.1 and HEVC level 4. It must skip higher-bitrate AVC 4.2, AVC 5.1 and HEVC 4.1 candidates with no dimensions. It fails both remaining renditions of a pod entry and repeats terminal errors. The test checks that one reserve wrapper is fetched on demand, the new clip plays before the next entry and the session stays unchanged. Two creatives in reverse document order must play in sequence with separate start events and one ad impression. Real players also exercise a 404 on the first rendition and recovery with the alternate mid-roll. Add `--dynamic` to check creative IDs and tracking interception. |
 | `test stitched` | Two senders share a programme with separate pre-, mid- and post-roll media. The simulated player crosses two mid-rolls in a single update and checks ordering, seek selection, watched flags and final playback. Chrome and Kodi also check HTTP failure recovery, natural clip completion and skip timing. Add `--dynamic` to test opaque clip resolution, omission, event order, URL privacy and watched-break replay. |
 | `test ads` | Downloaded receiver selects multiple embedded breaks, replays a watched break, bypasses breaks on a backward seek and changes the destination. Two senders share the playback session. |
+| `test transfer` | Two headless receivers transfer a paused playlist. Verify request events, private snapshot delivery, rate, queue position, oversized response rejection and ownership on reconnect. Run with `--live-receiver` for Google's page and FFmpeg decoding. |
 | `test cloud` | Receiver starts from a collection ID. Two senders exercise async paging, replacement during a slow fetch, queue manager edits, range queries, custom shuffle order, automatic continuation, preload activation and failure recovery. They also send SET_CREDENTIALS and LOAD_BY_ENTITY, checking single items, playlists, invalid replacements, sender isolation, credential clearing and public status. USER_ACTION, DISPLAY_STATUS and CUSTOM_COMMAND cover app-managed likes, stale sessions and errors. The simulated player also checks that replay resolves the last item again. |
 | `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop. The simulated player checks PLAY_AGAIN during playback, after completion and after stop. |
 | `test live` | Simulate a live edge, explicit zero start, expired pause, DVR bounds, live completion, a non-seekable window and preloaded queue jumps. Add `--dynamic` for receiver clock conversions and live events. With `--chrome "$chrome"` or `--kodi /Applications/Kodi.app`, ffmpeg generates local HLS streams. The sender pauses until its current segment expires and checks that playback resumes in the new window. It also exercises an EVENT playlist directly and through a two-resolution master. The sender pauses through ENDLIST, replays the tail and waits for FINISHED. |
@@ -140,6 +141,7 @@ FFmpeg on PATH.
 uv run --locked sender.py test default --live-receiver
 uv run --locked sender.py test queue --live-receiver
 uv run --locked sender.py test controls --live-receiver
+uv run --locked sender.py test transfer --live-receiver
 ```
 
 The simulated player passes the received WAV bytes to FFmpeg and checks the
@@ -148,7 +150,11 @@ load. No output device or microphone is used. The playback clock and seeks
 are simulated. The default scenario also asks the downloaded receiver to
 resolve a second item by entity and checks that status hides the stream URL.
 The queue scenario exercises replay and the controls scenario checks captions,
-rate changes and ad skip eligibility. Desktop player options are shown below.
+rate changes and ad skip eligibility. The transfer scenario starts a second
+loopback receiver and forwards the source snapshot using PyChromecast. Both
+receivers execute the downloaded page. This tests Cast messages without
+using Google Home or an Assistant account. Desktop player options for the
+single-receiver scenarios are shown below.
 
 ### Real browser player
 

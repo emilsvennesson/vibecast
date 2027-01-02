@@ -210,7 +210,7 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse", "/mse-cenc", "/eme", "/eme?enabled"):
+        elif self.path in ("/load", "/cloud", "/transfer", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse", "/mse-cenc", "/eme", "/eme?enabled"):
             mime = "text/html"
             script = self.path[1:].split("?", 1)[0]
             body = b"<script>" + Path(__file__).with_name(script + ".js").read_bytes() + b"</script>"
@@ -719,7 +719,7 @@ def command(client, kind, error=None, **fields):
 def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
     """Match the solicited reply, ignoring periodic status broadcasts."""
     request = {"type": kind, **fields}
-    if kind not in ("QUEUE_LOAD", "LOAD", "PLAY_AGAIN"):
+    if kind not in ("QUEUE_LOAD", "LOAD", "PLAY_AGAIN", "RESUME_SESSION"):
         request.setdefault(
             "mediaSessionId", cast.media_controller.status.media_session_id
         )
@@ -1905,6 +1905,65 @@ def exercise_load(cast, origin, cast_port, player):
     print("PASS load fields, queue context, dynamic breaks, two senders, seek and status interception")
 
 
+def exercise_transfer(cast, cast_port, origin):
+    launch(cast, IDS["default"])
+    items = []
+    for name in ("One", "Two", "Three"):
+        media = {"contentId": name, "contentType": "audio/wav", "metadata": {"title": name}}
+        if origin.live_receiver:
+            media["contentUrl"] = origin.root + "/audio.wav"
+        items.append({"media": media})
+    media_request(cast, "LOAD", queueData={"items": items, "startIndex": 1},
+                  credentials="fixture-only", playbackRate=1.25)
+    mc = cast.media_controller
+    wait_for("source playback", lambda: mc.status.title == "Two" and mc.status.player_state == "PLAYING")
+    media_request(cast, "SEEK", currentTime=17, resumeState="PLAYBACK_PAUSE")
+    wait_for("source pause", lambda: mc.status.player_state == "PAUSED" and mc.status.current_time == 17)
+    with connect("127.0.0.1", cast_port) as peer:
+        peer.media_controller.block_until_active(timeout=5)
+        wait_for("peer join", lambda: peer.media_controller.status.title == "Two")
+        assert media_request(cast, "GET_STATUS")["status"][0]["supportedMediaCommands"] & 262144
+        media_request(peer, "STORE_SESSION", "INVALID_REQUEST")
+        media_request(cast, "STORE_SESSION", "INVALID_REQUEST", mediaSessionId=mc.status.media_session_id+1)
+        if not origin.live_receiver:
+            media_request(cast, "STORE_SESSION", "INVALID_REQUEST", customData={"large": True})
+        snapshot = media_request(cast, "STORE_SESSION", "SESSION_STATE")["sessionState"]
+        assert "fixture-only" not in json.dumps(snapshot)
+        load = snapshot["loadRequestData"]
+        assert load["currentTime"] == 17 and not load["autoplay"] and load["playbackRate"] == 1.25
+        assert load["queueData"]["startIndex"] == 1 and len(load["queueData"]["items"]) == 3
+        if not origin.live_receiver:
+            assert origin.root not in json.dumps(snapshot)
+            assert load["customData"] == {"source": "snapshot"}
+        # A new owner disconnects while the original sender stays joined.
+        media_request(peer, "LOAD", media=items[0]["media"])
+        wait_for("peer load", lambda: mc.status.title == "One" and mc.status.player_state == "PLAYING")
+        media_request(cast, "STORE_SESSION", "INVALID_REQUEST")
+        media_request(peer, "STORE_SESSION", "SESSION_STATE")
+    with connect("127.0.0.1", cast_port) as replacement:
+        replacement.media_controller.block_until_active(timeout=5)
+        wait_for("new connection", lambda: replacement.media_controller.status.title == "One")
+        media_request(replacement, "STORE_SESSION", "INVALID_REQUEST")
+    mc.stop()
+    wait_for("source stop", lambda: mc.status.player_state == "IDLE")
+
+    with ExitStack() as stack:
+        target, _ = start(stack, origin, None, None, None, True, False)
+        launch(target, IDS["default"])
+        media_request(target, "RESUME_SESSION", "INVALID_REQUEST", sessionState={})
+        media_request(target, "RESUME_SESSION", sessionState=snapshot)
+        dest = target.media_controller
+        wait_for("resumed pause", lambda: dest.status.title == "Two" and dest.status.player_state == "PAUSED")
+        state = media_request(target, "GET_STATUS")["status"][0]
+        assert state["currentTime"] == 17 and len(state["items"]) == 3
+        media_request(target, "PLAY")
+        wait_for("resumed playback", lambda: dest.status.player_state == "PLAYING")
+        assert media_request(target, "GET_STATUS")["status"][0]["playbackRate"] == 1.25
+        media_request(target, "QUEUE_NEXT")
+        wait_for("resumed queue", lambda: dest.status.title == "Three")
+    print("PASS isolated transfer, private snapshot, paused position, rate and queue")
+
+
 def exercise_cloud(cast, cast_port, origin, player):
     launch(cast, IDS["default"])
     media_request(cast, "LOAD", queueData={"id": "collection"})
@@ -2120,6 +2179,8 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
     if name == "eme":
         import eme
         return eme.exercise(cast, origin)
+    if name == "transfer":
+        return exercise_transfer(cast, cast_port, origin)
     if name == "cloud":
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
@@ -2376,6 +2437,8 @@ def run(
     force_relay=False,
     live_receiver=False,
 ):
+    if name == "transfer" and (chrome or kodi or android):
+        raise SystemExit("transfer requires two headless desktop receivers")
     if live_receiver and not (chrome or kodi) and not shutil.which("ffmpeg"):
         raise SystemExit("Headless --live-receiver requires ffmpeg")
     with ExitStack() as stack:
@@ -2385,7 +2448,7 @@ def run(
         origin.page = (
             "/direct" if name in ("default", "queue", "controls", "stitched", "gap", "gapless") else "/index.html"
         )
-        if name in ("load","cloud","ads","vast","tracks","live","stitched","blob","mse"):
+        if name in ("load","cloud","transfer","ads","vast","tracks","live","stitched","blob","mse"):
             origin.page = "/" + name
         origin.visibility = []
         origin.subtitle_visible = lambda: origin.visibility[-1:] == ["/subtitle-on"]

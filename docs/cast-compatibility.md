@@ -334,6 +334,32 @@ that requires new authorization may therefore require a fresh LOAD.
 Playback created directly by a script without a Cast queue item has no
 descriptor to resolve after completion.
 
+### Buffered stream transfer since the audit
+
+A dynamic receiver enables [stream transfer](https://developers.google.com/cast/docs/web_receiver/core_features#stream_transfer)
+with the STREAM_TRANSFER command. During buffered playback the initiating
+sender can request STORE_SESSION. The host builds a LOAD from the original
+queue item, content position, pause state, rate and active tracks. The
+snapshot includes the current playlist, repeat mode and selected index.
+The receiver can customize it with the SESSION_STATE interceptor. RESUME_SESSION
+on the destination runs the resume interceptor and submits the result through
+the regular LOAD path with the destination request ID.
+
+Snapshots are private. They can contain sender URLs, custom data and fields
+added by the receiver. The default snapshot excludes top-level sender
+credentials and resolved player URLs. The initiating Cast connection and
+media session must match. Disconnect, replacement and session end invalidate
+access. An oversized snapshot gets INVALID_REQUEST instead of a partial
+playlist. An app needing authentication can obtain credentials on the
+destination or implement its own transfer callbacks.
+
+The [sender tests](../tools/sender/README.md) transfer a three-item playlist
+between isolated receivers, using a local script and Google's downloaded
+Default Media Receiver page in separate runs. The harness stops the source
+and delivers the snapshot. Live-edge offsets, transfers during client ads,
+cloud orchestration and transfers of script-only playback without a sender
+LOAD remain outside this coverage.
+
 ### Remaining audit checks
 
 - **Status and errors.** Preserve request correlation, distinguish unsolicited

@@ -106,7 +106,7 @@ def main():
     test = sub.add_parser("test")
     test.add_argument(
         "scenario",
-        choices=[*IDS, "custom", "reference", "queue", "controls", "vast", "live", "stitched", "tracks", "load", "cloud", "ads", "blob", "eme", *MSE_SCENARIOS, "gap", "gapless"],
+        choices=[*IDS, "custom", "reference", "queue", "controls", "vast", "live", "stitched", "tracks", "load", "cloud", "transfer", "ads", "blob", "eme", *MSE_SCENARIOS, "gap", "gapless"],
         nargs="?",
     )
     test.add_argument(
@@ -211,19 +211,21 @@ def main():
         if args.scenario == "reference" and not args.reference:
             parser.error("reference needs --reference CHECKOUT")
         if args.live_receiver and (
-            args.scenario not in ("default", "queue", "controls") or args.android
+            args.scenario not in ("default", "queue", "controls", "transfer") or args.android
         ):
             parser.error(
-                "--live-receiver requires default, queue or controls on desktop"
+                "--live-receiver requires default, queue, controls or transfer on desktop"
             )
         scenarios = [*IDS, "queue", "controls", "vast", "live", "stitched"]
         if args.dynamic:
             scenarios.extend(["custom", "tracks", "load", "cloud", "ads", "blob"])
+            if not (args.chrome or args.kodi or args.android):
+                scenarios.append("transfer")
         for name in scenarios if args.all else [args.scenario]:
             run(
                 name,
                 args.chrome,
-                args.dynamic or name in ("custom", "reference", "tracks", "load", "cloud", "ads", "blob", "eme", *MSE_SCENARIOS),
+                args.dynamic or name in ("custom", "reference", "tracks", "load", "cloud", "transfer", "ads", "blob", "eme", *MSE_SCENARIOS),
                 args.cors,
                 args.reference,
                 args.android,

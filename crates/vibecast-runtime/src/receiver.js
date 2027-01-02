@@ -335,7 +335,8 @@
     // User actions are implemented by the receiver, independently of decoder capabilities.
     const actions = interceptors.has("USER_ACTION") ? supported & actionCommands : 0;
     // The current break enables skip at its threshold, after the static mask is applied.
-    return configured ? (available & (supported | Command.SKIP_AD)) | actions : available;
+    return configured ? (available & (supported | Command.SKIP_AD)) | actions
+      : available & ~Command.STREAM_TRANSFER;
   }
   function setCommands(mask, broadcast = true) {
     if (!Number.isInteger(mask) || mask < 0) throw TypeError("invalid command mask");
@@ -373,9 +374,52 @@
     return enforce && (requiredCommands(data) & ~allowed) !== 0;
   }
   const unsupported = () => Object.assign(new ErrorData("INVALID_REQUEST"), {reason:"NOT_SUPPORTED"});
+  class SessionState {}
+  class StoreSessionResponseData {
+    constructor(sessionState) {
+      this.type = "SESSION_STATE";
+      this.requestId = 0;
+      this.sessionState = sessionState;
+    }
+  }
+
+  async function transfer(data, senderId) {
+    if (!(supported & Command.STREAM_TRANSFER)) return unsupported();
+    const {type,requestId} = data;
+    const store = type === "STORE_SESSION";
+    // The host attaches a snapshot from the current queue only for the load owner.
+    const snapshot = data.sessionState;
+    if (store) delete data.sessionState;
+    await emit(new events.RequestEvent("REQUEST_" + type,data,senderId));
+    const intercept = interceptors.get(type);
+    const request = intercept ? await intercept(data) : data;
+    if (request instanceof ErrorData) return request;
+    if (!request) return unsupported();
+    if (store) {
+      if (!snapshot) return new ErrorData("INVALID_PLAYER_STATE");
+      const save = interceptors.get("SESSION_STATE");
+      const state = Object.assign(new SessionState(),snapshot);
+      const result = save ? await save(state) : state;
+      if (result instanceof ErrorData) return result;
+      if (!result?.loadRequestData) return unsupported();
+      return Object.assign(new StoreSessionResponseData(result),{requestId});
+    }
+    const load = request.sessionState?.loadRequestData;
+    if (!load || typeof load !== "object" || Array.isArray(load))
+      return Object.assign(new ErrorData("INVALID_REQUEST"),{reason:"INVALID_PARAMS"});
+    const resumed = {...load,type:"LOAD",requestId};
+    if (credentials.has(senderId)) {
+      resumed.credentials = credentials.get(senderId);
+      resumed.credentialsType = "cloud";
+    }
+    return queue.initialize(resumed);
+  }
+
   async function interceptMedia(data, senderId) {
     let {type, requestId, mediaSessionId} = data;
     if (senderId != null && type === "LOAD") return queue.initialize(data);
+    if (senderId != null && (type === "STORE_SESSION" || type === "RESUME_SESSION"))
+      return transfer(data,senderId);
     if (senderId == null && type === "QUEUE_CHANGE") queue.change(data);
     if (senderId != null && (type === "QUEUE_NEXT" || type === "QUEUE_PREV")) {
       data.jump = type === "QUEUE_NEXT" ? 1 : -1;
@@ -957,6 +1001,8 @@
         GetStatusOptions: Object.freeze({NO_METADATA:1, NO_QUEUE_ITEMS:2}),
         MessageType: messageTypes, StreamType: names, MediaInformation: Empty,
         MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command,
+        SessionState, StoreSessionResponseData, StoreSessionRequestData:requestClass("STORE_SESSION"),
+        ResumeSessionRequestData:requestClass("RESUME_SESSION"),
         UserAction, UserActionContext, UserActionState,
         UserActionRequestData: requestClass("USER_ACTION"),
         CustomCommandRequestData: requestClass("CUSTOM_COMMAND"),
