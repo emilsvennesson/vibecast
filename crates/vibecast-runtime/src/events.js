@@ -4,6 +4,27 @@ globalThis.__playerEvents = (() => {
   class Event {
     constructor(type) { this.type = type; }
   }
+  // CAF's numeric codes are separate from HTML MediaError and player-specific codes.
+  const DetailedErrorCode = Object.freeze({
+    MEDIA_UNKNOWN:100, MEDIA_ABORTED:101, MEDIA_DECODE:102, MEDIA_NETWORK:103,
+    MEDIA_SRC_NOT_SUPPORTED:104, SOURCE_BUFFER_FAILURE:110,
+    MEDIAKEYS_UNKNOWN:200, MEDIAKEYS_NETWORK:201, MEDIAKEYS_UNSUPPORTED:202, MEDIAKEYS_WEBCRYPTO:203,
+    NETWORK_UNKNOWN:300, SEGMENT_NETWORK:301, HLS_NETWORK_MASTER_PLAYLIST:311,
+    HLS_NETWORK_PLAYLIST:312, HLS_NETWORK_NO_KEY_RESPONSE:313, HLS_NETWORK_KEY_LOAD:314,
+    HLS_NETWORK_INVALID_SEGMENT:315, HLS_SEGMENT_PARSING:316, DASH_NETWORK:321, DASH_NO_INIT:322,
+    SMOOTH_NETWORK:331, SMOOTH_NO_MEDIA_DATA:332, MANIFEST_UNKNOWN:400, HLS_MANIFEST_MASTER:411,
+    HLS_MANIFEST_PLAYLIST:412, DASH_MANIFEST_UNKNOWN:420, DASH_MANIFEST_NO_PERIODS:421,
+    DASH_MANIFEST_NO_MIMETYPE:422, DASH_INVALID_SEGMENT_INFO:423, SMOOTH_MANIFEST:431,
+    SEGMENT_UNKNOWN:500, TEXT_UNKNOWN:600, APP:900, BREAK_CLIP_LOADING_ERROR:901,
+    BREAK_SEEK_INTERCEPTOR_ERROR:902, IMAGE_ERROR:903, LOAD_INTERRUPTED:904, LOAD_FAILED:905,
+    MEDIA_ERROR_MESSAGE:906, GENERIC:999,
+  });
+  class ErrorEvent extends Event {
+    constructor(detailedErrorCode, error, reason, severity, triggeredByEventType) {
+      super("ERROR");
+      Object.assign(this,{detailedErrorCode,error,reason,severity,triggeredByEventType});
+    }
+  }
   class LiveStatusEvent extends Event {
     constructor(type, liveSeekableRange) {
       super(type);
@@ -112,7 +133,7 @@ globalThis.__playerEvents = (() => {
       "REQUEST_STORE_SESSION", "REQUEST_USER_ACTION", "REQUEST_VOLUME_CHANGE",
     ]),
   };
-  return {ErrorSeverity:Object.freeze({UNKNOWN:0, RECOVERABLE:1, CRITICAL:2}),
+  return {DetailedErrorCode, ErrorEvent, ErrorSeverity:Object.freeze({UNKNOWN:0, RECOVERABLE:1, CRITICAL:2}),
     EventType, EndedReason, category, Event, LiveStatusEvent, TracksChangedEvent, BreaksEvent, RequestEvent, MediaStatusEvent, MediaElementEvent, MediaPauseEvent,
     MediaFinishedEvent, BufferingEvent, LoadEvent, MediaInformationChangedEvent};
 })();

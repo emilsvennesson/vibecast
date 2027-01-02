@@ -3265,6 +3265,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn player_listener_failures_are_isolated_and_reported_once() {
+        use vibecast_sdk::{IdleReason, PlayerState};
+        let (_server, resolver) = fixture(r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          const seen=[];
+          p.addEventListener("PLAYING", async () => { throw Error("listener"); });
+          p.addEventListener("PLAYING", () => seen.push("playing"));
+          p.addEventListener("ERROR", () => { throw Error("recursive"); });
+          p.addEventListener(f.events.category.CORE, e => {
+            if (e instanceof f.events.ErrorEvent && e instanceof f.events.Event)
+              seen.push([e.type,e.detailedErrorCode,e.triggeredByEventType,e.error?.message,e.severity]);
+            if (e.type==="MEDIA_FINISHED") seen.push(e.endedReason);
+          });
+          p.setMessageInterceptor("LOAD", r=>{
+            if (r.media.contentId==="verify" && JSON.stringify(seen)!==JSON.stringify([
+              ["ERROR",900,"PLAYING","listener",null], "playing",
+              ["ERROR",100,null,null,2], "ERROR"
+            ])) throw Error();
+            r.media.contentUrl="https://media.example/test";
+            return r;
+          });
+          c.start();
+        "#).await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        app.session
+            .resolve_media(&ctx, &load("initial"))
+            .await
+            .unwrap();
+        for player_state in [PlayerState::Playing, PlayerState::Idle, PlayerState::Idle] {
+            app.session
+                .on_playback_update(
+                    &ctx,
+                    PlaybackState {
+                        player_state,
+                        current_time: 2.,
+                        duration: Some(8.),
+                        idle_reason: (player_state == PlayerState::Idle)
+                            .then_some(IdleReason::Error),
+                    },
+                )
+                .await;
+        }
+        app.session
+            .resolve_media(&ctx, &load("verify"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn playback_events_report_buffer_edges_pause_and_natural_end() {
         use vibecast_sdk::{IdleReason, PlayerState::*};
         let (_server,resolver)=fixture(r#"

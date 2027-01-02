@@ -370,6 +370,20 @@ and delivers the snapshot. Live windows and decoder clocks are simulated.
 Transfers during client ads, cloud orchestration and transfers of script-only
 playback without a sender LOAD remain outside this coverage.
 
+### Receiver error reporting
+
+CAF receivers can enumerate the five message error types, twenty reasons,
+forty [detailed error codes](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.events#.DetailedErrorCode)
+and three severities. The load fixture returns structured ErrorData for LOAD
+and SEEK and checks that the original sender request ID wins.
+
+A terminal player failure produces a critical [ErrorEvent](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.events.ErrorEvent)
+before MEDIA_FINISHED. The shared clock reports only the idle reason, so the
+runtime uses MEDIA_UNKNOWN and keeps player diagnostics private. A throwing
+or rejecting player listener produces APP with the local exception and
+triggering event type. Other listeners still run. Failures inside ERROR
+listeners do not generate recursive events.
+
 ### Remaining audit checks
 
 - **Status and errors.** Preserve request correlation, distinguish unsolicited

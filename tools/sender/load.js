@@ -2,12 +2,22 @@
 const context = cast.framework.CastReceiverContext.getInstance();
 const player = context.getPlayerManager();
 const {Command, ErrorData, ErrorType, ErrorReason} = cast.framework.messages;
+const {ErrorEvent, DetailedErrorCode, ErrorSeverity} = cast.framework.events;
+player.addEventListener("ERROR", e => {
+  if (e instanceof ErrorEvent && e.severity === ErrorSeverity.CRITICAL &&
+      e.detailedErrorCode === DetailedErrorCode.MEDIA_UNKNOWN && e.error === undefined)
+    context.setApplicationState("Playback failed");
+});
 const beforeStart = player.getSupportedMediaCommands() | player.getCurrentSupportedMediaCommands();
 function reject(type) {
-  return Object.assign(new ErrorData(type), {
+  const data = new ErrorData(type);
+  if (!("reason" in data) || data.requestId !== 0 || data.reason !== undefined ||
+      ErrorReason.UNKNOWN_REASON !== undefined || ErrorType.UNKNOWN_TYPE !== undefined ||
+      !Object.values(ErrorReason).includes("DUPLICATE_REQUEST_ID")) throw Error();
+  return Object.assign(data, {
     reason: ErrorReason.NOT_AVAILABLE_IN_REGION, requestId:-1,
-    severity:cast.framework.events.ErrorSeverity.RECOVERABLE,
-    detailedErrorCode:100, playerErrorCode:42, itemId:7,
+    severity:ErrorSeverity.RECOVERABLE,
+    detailedErrorCode:DetailedErrorCode.DASH_NO_INIT, playerErrorCode:42, itemId:7,
     customData:{fixture:true}, privateField:"fixture-secret",
   });
 }

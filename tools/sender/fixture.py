@@ -590,7 +590,7 @@ def respond(ws, origin):
             "windowRelative": origin.page == "/mse" or getattr(origin, "relative_clock", False),
             **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
         }
-        if origin.page == "/mse" or hasattr(origin, "report_position"):
+        if origin.page in ("/mse", "/load") or hasattr(origin, "report_position"):
             def report_position(status, time, base=report):
                 data = dict(base, playerState=status, currentTime=time)
                 if status == "IDLE":
@@ -1742,7 +1742,7 @@ def exercise_load(cast, origin, cast_port, player):
     app_name = cast.status.display_name
     def check_error(reply):
         assert reply["reason"] == "NOT_AVAILABLE_IN_REGION"
-        assert reply["severity"] == 1 and reply["detailedErrorCode"] == 100
+        assert reply["severity"] == 1 and reply["detailedErrorCode"] == 322
         assert reply["playerErrorCode"] == 42 and reply["itemId"] == 7
         assert reply["customData"] == {"fixture": True}
         assert "privateField" not in reply
@@ -1906,8 +1906,11 @@ def exercise_load(cast, origin, cast_port, player):
             wait_for("silent sender timeout", lambda: cast.status.status_text == "Sender timed out", 8)
             assert time.monotonic() - started >= 4.9
             assert media_request(cast, "GET_STATUS")["status"][0]["playerState"] == "PLAYING"
-    mc.stop()
-    wait_for("stop", lambda: mc.status.player_state == "IDLE")
+        origin.report_error()
+        wait_for("receiver playback error", lambda: cast.status.status_text == "Playback failed")
+    else:
+        mc.stop()
+    wait_for("idle after playback", lambda: mc.status.player_state == "IDLE")
     print("PASS load fields, queue context, dynamic breaks, two senders, seek and status interception")
 
 

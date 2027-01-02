@@ -64,9 +64,17 @@
         if (set?.delete(fn) && !set.size) this.delete(type);
       }
     }
-    async fire(type, event) {
+    async fire(type, event, onError) {
       const set = this.get(type);
-      if (set) for (const fn of [...set]) if (set.has(fn)) await fn(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        if (!set.has(fn)) continue;
+        try { await fn(event); }
+        catch (error) {
+          if (!onError) throw error;
+          await onError(error);
+        }
+      }
     }
   }
   class SystemEvent { constructor(type) { this.type = type; } }
@@ -145,8 +153,12 @@
   delete globalThis.__playerEvents;
   async function emit(event) {
     Object.assign(event, state);
-    await listeners.fire(event.type, event);
-    await listeners.fire("ALL", event);
+    // A broken player listener must not interrupt playback or recursively report itself.
+    const type = event.type;
+    const failure = type === "ERROR" ? noop : error =>
+      emit(new events.ErrorEvent(events.DetailedErrorCode.APP,error,undefined,undefined,type));
+    await listeners.fire(type, event, failure);
+    await listeners.fire("ALL", event, failure);
   }
   class LiveSeekableRange {
     constructor(start,end,isMovingWindow,isLiveDone) {
@@ -182,6 +194,11 @@
         await element("PLAYING");
       }
       if (status === "PAUSED") await emit(new events.MediaPauseEvent(time,false));
+      if (status === "IDLE" && idleReason === "ERROR") {
+        // The shared playback state carries no portable decoder error details.
+        await emit(new events.ErrorEvent(events.DetailedErrorCode.MEDIA_UNKNOWN,
+          undefined,undefined,events.ErrorSeverity.CRITICAL));
+      }
       if (status === "IDLE" && previousMedia) {
         const reason = {FINISHED:"END_OF_STREAM", ERROR:"ERROR", INTERRUPTED:"INTERRUPTED"};
         if (idleReason === "FINISHED") await element("ENDED");
@@ -269,7 +286,12 @@
     return text;
   }
   class ErrorData {
-    constructor(type) { this.type = type; this.requestId = 0; }
+    constructor(type) {
+      this.type = type;
+      this.requestId = 0;
+      this.reason = this.detailedErrorCode = this.playerErrorCode = this.severity =
+        this.customData = this.itemId = undefined;
+    }
   }
   async function prepareLoad(data, intercept, preload) {
     config = {...defaults};
@@ -1010,7 +1032,14 @@
         LoadOptions: Empty, ContentFilteringMode:values("FILTER_EXPLICIT"),
         LoadByEntityRequestData: requestClass("LOAD_BY_ENTITY"),
         SetCredentialsRequestData: requestClass("SET_CREDENTIALS"),
-        ErrorType: names, ErrorReason: names, ErrorData,
+        ErrorType: values("INVALID_PLAYER_STATE LOAD_FAILED LOAD_CANCELLED INVALID_REQUEST ERROR"),
+        ErrorReason: values([
+          "INVALID_COMMAND INVALID_PARAMS INVALID_MEDIA_SESSION_ID INVALID_REQUEST_ID SKIP_LIMIT_REACHED",
+          "NOT_SUPPORTED LANGUAGE_NOT_SUPPORTED END_OF_QUEUE DUPLICATE_REQUEST_ID VIDEO_DEVICE_REQUIRED",
+          "PREMIUM_ACCOUNT_REQUIRED APP_ERROR AUTHENTICATION_EXPIRED CONCURRENT_STREAM_LIMIT",
+          "PARENTAL_CONTROL_RESTRICTED CONTENT_FILTERED NOT_AVAILABLE_IN_REGION CONTENT_ALREADY_PLAYING",
+          "INVALID_REQUEST GENERIC_LOAD_ERROR",
+        ].join(" ")), ErrorData,
       },
     },
   };
