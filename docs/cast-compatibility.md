@@ -400,9 +400,13 @@ listeners do not generate recursive events.
   receiver remains unverified.
 - **State and size.** Complete media status custom data, video information,
   active/loading/preloaded item IDs, extended status and break status.
-  Budget for serialized bytes including the envelope. Dropping items above
-  a count of 20 cannot guarantee the [frame limit](../cast/cast-proto/src/framing.rs)
-  for large metadata. Test paging, omitted fields and subsequent GET_STATUS.
+  The [router](../cast/cast-receiver/src/router.rs) checks the encoded
+  protobuf envelope before and after application callbacks. If a loading
+  status exceeds the [frame limit](../cast/cast-proto/src/framing.rs), it
+  drops a duplicate `extendedStatus.media` first. The queue fixture checks
+  the title, loading state and session ID with a 34 KB UTF-8 title. It also
+  checks GET_STATUS omission of oversized items and individual retrieval
+  after a multi-item page exceeds the limit.
 - **Sender interoperability.** Exercise discovery, launch, join, reconnect,
   two independent request counters, one sender leaving, last-sender policy,
   replacement, suspend/resume and application stop. Check media versus

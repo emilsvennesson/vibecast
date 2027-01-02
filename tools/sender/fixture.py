@@ -1573,6 +1573,29 @@ def exercise_queue(cast, origin, player, cast_port):
     def ids():
         return media_request(cast, "QUEUE_GET_ITEM_IDS", "QUEUE_ITEM_IDS")["itemIds"]
 
+    if not player:
+        # The loading response repeats the active media in extendedStatus.
+        title = "å" * 17000
+        loading = []
+
+        class LoadingObserver(BaseController):
+            def receive_message(self, message, data):
+                for status in data.get("status", []):
+                    if status.get("loadingItemId"):
+                        loading.append(status)
+                return False
+
+        observer = LoadingObserver(MEDIA)
+        cast.register_handler(observer)
+        try:
+            media_request(cast, "QUEUE_LOAD", items=[item(title)])
+            wait_for("large title playing", lambda: mc.status.title == title and mc.status.player_state == "PLAYING")
+            assert loading and loading[0]["extendedStatus"]["playerState"] == "LOADING"
+            assert loading[0]["media"]["metadata"]["title"] == title
+            assert loading[0]["extendedStatus"]["mediaSessionId"] == mc.status.media_session_id
+        finally:
+            cast.unregister_handler(observer)
+
     if not origin.dash and player:
         second = item("Old successor", preloadTime=65)
         second["media"]["contentUrl"] = origin.root + "/second.wav"

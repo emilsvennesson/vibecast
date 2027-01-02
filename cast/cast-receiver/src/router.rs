@@ -106,6 +106,27 @@ fn outbound(
         return Ok(message);
     }
     if data["type"] == "MEDIA_STATUS" {
+        // LOADING often repeats the current media. Keep the loading state and
+        // session ID even if only one copy of the metadata fits.
+        if let Some(statuses) = data.get_mut("status").and_then(Value::as_array_mut) {
+            let mut changed = false;
+            for status in statuses {
+                if status["media"].is_object()
+                    && status["media"] == status["extendedStatus"]["media"]
+                {
+                    if let Some(extended) = status["extendedStatus"].as_object_mut() {
+                        extended.remove("media");
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                message = build(data)?;
+                if cast_proto::checked_size(&message).is_ok() {
+                    return Ok(message);
+                }
+            }
+        }
         // Keep playback controls usable. Queue IDs and items are independently pageable.
         for keys in [
             &["items"][..],
