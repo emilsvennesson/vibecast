@@ -1,0 +1,220 @@
+// Exercise the shipped adapter without starting a browser or accessing a CDM.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+
+const source = readFileSync(new URL("../assets/eme.js",import.meta.url),"utf8");
+const profile = {
+  keySystem:"example.fixture",
+  configuration:{sessionTypes:["temporary"],distinctiveIdentifier:"not-allowed",persistentState:"not-allowed"},
+};
+const target = {documentId:"doc",elementId:1,keysId:2};
+
+function fixture() {
+  const frames = [];
+  const video = Object.assign(new EventTarget(),{
+    mediaKeys:null,
+    async setMediaKeys(keys) { this.mediaKeys = keys; },
+  });
+  const sessions = [];
+  const nativeKeys = {
+    createSession(type) {
+      assert.equal(type,"temporary");
+      const closed = Promise.withResolvers();
+      const session = Object.assign(new EventTarget(),{
+        closed:closed.promise,
+        keyStatuses:new Map(),
+        expiration:NaN,
+        async generateRequest(kind,bytes) {
+          assert.equal(kind,"cenc");
+          assert.deepEqual([...bytes],[1,2]);
+          this.sessionId = "native-" + sessions.length;
+          this.dispatchEvent(Object.assign(new Event("message"),{
+            messageType:"license-request",message:Uint8Array.of(0,255).buffer,
+          }));
+        },
+        async update(bytes) {
+          if (bytes[0] !== 1) throw new TypeError("private diagnostic");
+          this.keyStatuses.set(Uint8Array.of(7).buffer,"usable");
+          this.expiration = 42;
+          this.dispatchEvent(new Event("keystatuseschange"));
+        },
+        async close() { closed.resolve("closed-by-application"); },
+      });
+      sessions.push(session);
+      return session;
+    },
+  };
+  const navigator = {
+    async requestMediaKeySystemAccess(system,[config]) {
+      if (system !== profile.keySystem) throw new Error("unavailable");
+      assert.equal(config.persistentState,"not-allowed");
+      return {getConfiguration:()=>config,createMediaKeys:async()=>nativeKeys};
+    },
+  };
+  const Adapter = runInNewContext(source+"\nBrowserEme",{navigator,isSecureContext:true,DOMException,atob,btoa});
+  const adapter = new Adapter(video,[profile],frame=>frames.push(frame.reply));
+  let id = 0;
+  async function command(name,params={},origin="https://receiver.example") {
+    const requestId = ++id;
+    await adapter.handle({type:"eme",documentId:"doc",origin,requestId,operation:{name,...params}});
+    return frames.find(f=>f.requestId === requestId)?.result;
+  }
+  async function attach() {
+    assert.equal((await command("createMediaKeys",{...profile,keysId:2})).type,"done");
+    assert.equal((await command("setMediaKeys",{elementId:1,keysId:2})).type,"done");
+  }
+  return {Adapter,adapter,attach,command,video,nativeKeys,sessions,frames,navigator};
+}
+
+test("probe and create require temporary sessions and no identifiers",async()=>{
+  const {Adapter,command} = fixture();
+  const profiles = await Adapter.profiles(["unavailable",profile.keySystem]);
+  assert.equal(profiles.length,1);
+  const configuration = {...profile.configuration,persistentState:"required"};
+  assert.equal((await command("createMediaKeys",{...profile,configuration,keysId:2})).value,"NotSupportedError");
+  assert.equal((await command("load",{keysId:2,handle:1,sessionId:"prior"})).value,"NotSupportedError");
+});
+
+test("DASH binds only to the same CDM and stops on stale attachments",async()=>{
+  const {adapter,attach,command,video,nativeKeys} = fixture();
+  await attach();
+  assert.equal(video.mediaKeys,nativeKeys);
+  const player = {configure(config) { this.config = config; return true; }};
+  const stream = {eme:target,contentType:"application/dash+xml"};
+  for (const mismatch of [{documentId:"old"},{elementId:2},{keysId:3}]) {
+    assert.throws(()=>adapter.configure(player,{...stream,eme:{...target,...mismatch}}));
+  }
+  assert.throws(()=>adapter.configure(player,{...stream,drm:{}}));
+  assert.equal((await command("setMediaKeys",{keysId:null,elementId:1},"https://other.example")).type,"error");
+  adapter.configure(player,stream);
+  const process = player.config.manifest.dash.manifestPreprocessorTXml;
+  const track = {children:[{tagName:"ContentProtection"},{tagName:"SegmentTemplate"}]};
+  process({children:[track]});
+  assert.equal(track.children.length,1);
+  assert.equal(track.children[0].tagName,"SegmentTemplate");
+  let duplicate = 0;
+  video.addEventListener("encrypted",()=>duplicate++);
+  video.dispatchEvent(new Event("encrypted"));
+  assert.equal(duplicate,0);
+  await adapter.release("doc");
+  assert.equal(video.mediaKeys,null);
+  assert.throws(()=>process(track));
+  adapter.configure(player,{});
+  assert.equal(player.config.manifest.dash.manifestPreprocessorTXml,undefined);
+  video.dispatchEvent(new Event("encrypted"));
+  assert.equal(duplicate,1);
+});
+
+test("native session events, rejected updates and release use the attached keys",async()=>{
+  const {adapter,attach,command,frames,sessions,video} = fixture();
+  await attach();
+  const generate = handle => command("generateRequest",{
+    keysId:2,handle,sessionType:"temporary",initDataType:"cenc",initData:"AQI=",
+  });
+  assert.equal((await generate(5)).value,"native-1");
+  assert.equal(frames.at(-2).result.type,"session");
+  assert.equal(frames.at(-1).result.value.message,"AP8=");
+  assert.equal((await command("update",{handle:5,response:"AA=="})).value,"TypeError");
+  assert.equal(frames.some(f=>f.result.value?.name==="statuses"),false);
+  assert.equal(JSON.stringify(frames).includes("private diagnostic"),false);
+  assert.equal((await command("update",{handle:5,response:"AQ=="})).type,"done");
+  const statuses = frames.find(f=>f.result.value?.name==="statuses").result.value;
+  assert.equal(statuses.entries[0][0],"Bw==");
+  assert.equal(statuses.entries[0][1],"usable");
+  assert.equal(statuses.handle,5);
+  await command("close",{handle:5});
+  assert.ok(frames.some(f=>f.result.value?.reason==="closed-by-application"));
+  await generate(6);
+  const count = frames.length;
+  await adapter.dispose();
+  await sessions[1].closed;
+  sessions[1].dispatchEvent(new Event("keystatuseschange"));
+  assert.equal(frames.length,count);
+  assert.equal(video.mediaKeys,null);
+});
+
+test("the player registers probed profiles and loads on the exact element that received MediaKeys",async()=>{
+  const {video,nativeKeys,navigator,adapter} = fixture();
+  await adapter.dispose();
+  Object.assign(video,{buffered:[],pause() {}});
+  const messages = [], loads = [];
+  let socket;
+  class Socket extends EventTarget {
+    static OPEN = 1;
+    readyState = 1;
+    constructor() {
+      super();
+      socket = this;
+      queueMicrotask(()=>this.dispatchEvent(new Event("open")));
+    }
+    send(data) { messages.push(JSON.parse(data)); }
+  }
+  class Player extends EventTarget {
+    static isBrowserSupported() { return true; }
+    static probeSupport() { return {drm:{[profile.keySystem]:true}}; }
+    attach(element) { this.element = element; }
+    getNetworkingEngine() { return null; }
+    getVariantTracks() { return []; }
+    getTextTracks() { return []; }
+    isTextTrackVisible() { return false; }
+    getConfiguration() { return {abr:{enabled:true}}; }
+    configure(config) { this.config = config; return true; }
+    isLive() { return false; }
+    trickPlay() {}
+    load() {
+      loads.push({element:this.element,keys:this.element.mediaKeys,
+        parser:this.config.manifest.dash.manifestPreprocessorTXml});
+    }
+  }
+  const element = () => Object.assign(new EventTarget(),{
+    dataset:{},appendChild() {},prepend() {},replaceChildren() {},
+  });
+  const document = {getElementById:id=>id==="video" ? video : element(),
+    head:element(),createElement:element,createTextNode:element,querySelectorAll:()=>[]};
+  const window = {document,location:new URL("https://player.example/"),navigator,WebSocket:Socket,
+    isSecureContext:true,DOMException,atob,btoa,setInterval() {},shaka:{Player,polyfill:{installAll() {}}}};
+  window.window = window;
+  const player = readFileSync(new URL("../assets/player.js",import.meta.url),"utf8");
+  runInNewContext(source+"\n"+player,window);
+  const tick = () => new Promise(resolve=>setImmediate(resolve));
+  await tick();
+  assert.equal(messages[0].player.capabilities.emeProfiles[0].keySystem,profile.keySystem);
+  async function send(command) {
+    socket.dispatchEvent(new MessageEvent("message",{data:JSON.stringify(command)}));
+    await tick();
+  }
+  const base = {type:"eme",documentId:"doc",origin:"https://receiver.example"};
+  await send({...base,requestId:1,operation:{name:"createMediaKeys",keysId:2,...profile}});
+  await send({...base,requestId:2,operation:{name:"setMediaKeys",elementId:1,keysId:2}});
+  assert.equal(messages.at(-1).reply.result.type,"done");
+  const stream = {url:"https://player.example/media/index.mpd",contentType:"application/dash+xml",eme:target};
+  await send({type:"load",sessionId:"cast",media:{autoplay:false,streams:[stream]}});
+  assert.equal(loads[0].element,video);
+  assert.equal(loads[0].keys,nativeKeys);
+  assert.equal(typeof loads[0].parser,"function");
+  assert.equal(messages.at(-1).playerState,"PAUSED",JSON.stringify(messages.at(-1)));
+  await send({type:"emeRelease",documentId:"doc"});
+  assert.equal(video.mediaKeys,null);
+});
+
+test("release during native attachment detaches and suppresses late replies",async()=>{
+  const {adapter,command,frames,video} = fixture();
+  await command("createMediaKeys",{...profile,keysId:2});
+  const started = Promise.withResolvers(), proceed = Promise.withResolvers();
+  video.setMediaKeys = async keys => {
+    if (keys) {
+      started.resolve();
+      await proceed.promise;
+    }
+    video.mediaKeys = keys;
+  };
+  const attaching = command("setMediaKeys",{keysId:2,elementId:1});
+  await started.promise;
+  const released = adapter.release("doc");
+  proceed.resolve();
+  await Promise.all([attaching,released]);
+  assert.equal(video.mediaKeys,null);
+  assert.equal(frames.length,1);
+});

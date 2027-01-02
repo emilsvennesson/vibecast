@@ -6,7 +6,8 @@ Step 3 includes initialization data events, configuration selection and
 player-backed MediaKeys and MediaKeySession operations. Step 4 has
 headless coverage using a simulated player and a loopback license service.
 Step 2 needs a player CDM and remains unverified under headless testing.
-Direct EME support in production player adapters remains pending.
+The browser adapter implements temporary sessions for generated DASH.
+Native decryption and playback on a real device remain unverified.
 
 ## Current MP4 coverage
 
@@ -69,9 +70,8 @@ and preserves the caller's original content type in `getConfiguration()`.
 Only single-codec capability entries are currently supported.
 
 The WPT player supplies a synthetic Clear Key negotiation profile for
-temporary CENC sessions with AVC and AAC. Production players currently
-advertise license forwarding only. No direct profiles are enabled for them,
-so well-formed access requests reject with `NotSupportedError`. The [WPT player](crates/vibecast-runtime/src/worker/wpt/eme.rs)
+temporary CENC sessions with AVC and AAC. Players that advertise only
+license forwarding reject direct access with `NotSupportedError`. The [WPT player](crates/vibecast-runtime/src/worker/wpt/eme.rs)
 simulates temporary session creation and key ID requests. It cannot install
 a license or decrypt samples.
 
@@ -192,20 +192,45 @@ CDM results. A player can also use the HTTP proxy for license transport.
 - Correlate commands and acknowledgments with the actual playback session.
   Forward CDM messages, key status changes, expiration, errors and closure.
 
-The browser adapter should use native EME on the element Shaka plays.
-Verify that Shaka and the adapter share one session owner before claiming
-support. A second independent CDM session cannot establish that the playback
-session has usable keys.
+### Browser adapter
+
+The [adapter](crates/vibecast-bridge/assets/eme.js) probes key systems
+reported by Shaka using the browser's own EME API in a secure context.
+The initial probe covers CENC, AVC and AAC. It requests temporary sessions
+without persistent state or distinctive identifiers. Downloaded receivers
+share the browser player's web origin, so the adapter declines persistent
+licenses even when the underlying CDM supports them.
+
+Attach MediaKeys before loading a generated presentation. The adapter
+supports one attached media element at a time. It checks the stream binding
+against the native video element before and after Shaka loads. For that
+stream only, the DASH preprocessor leaves license acquisition to the receiver
+by excluding ContentProtection nodes from Shaka's parser tree. The served
+MPD and encrypted samples retain their protection data. The receiver already
+gets its initialization data from the corresponding MSE append. The browser
+adapter consumes the duplicate encrypted event on the bound element to
+avoid [Shaka's missing DRM information error](https://github.com/shaka-project/shaka-player/blob/v4.16.3/lib/drm/drm_engine.js#L555-L580).
+An ordinary load restores the default parser.
+
+Run `node --test crates/vibecast-bridge/tests/eme.test.mjs` with Node 24.
+The headless tests use the shipped player code with simulated DOM, Shaka,
+socket and EME APIs. They check registration, native API call ordering,
+element identity, stale handles, rejected updates and teardown. A separate headless check used
+[Shaka 4.16.3 TXml](https://github.com/shaka-project/shaka-player/blob/v4.16.3/lib/util/tXml.js)
+on the generated two-track MPD. The preprocessed tree retained both segment
+templates. The original MPD retained all six protection entries. Full Shaka
+loading, CDM ownership during reload and successful decoding still require
+an authorized playback test. The browser integration is experimental.
 
 ## Expected player differences
 
-| Workflow | Stock Kodi with license proxy | Browser with direct EME, proposed |
+| Workflow | Stock Kodi with license proxy | Browser with direct EME, experimental |
 | --- | --- | --- |
 | License requested while opening encrypted media | Good initial candidate | Supported if the browser grants access |
 | License required before the app supplies media | Can stall because the player needs media to initiate DRM | Can request a license from supplied initialization data |
 | App waits for `keystatuseschange` | No authoritative callback through HTTP | Forward native events |
 | Renewal and key rotation | Depends on player-generated requests and session correlation | Forward native messages and status changes |
-| Persistent licenses | No general playback-session lifecycle control through the proxy | Depends on browser and CDM policy |
+| Persistent licenses | No general playback-session lifecycle control through the proxy | Disabled for shared-origin safety |
 
 The proxy does not impose a resolution limit. Widevine L1, secure decoding,
 HDCP, codec support, entitlement and service policy still govern quality.

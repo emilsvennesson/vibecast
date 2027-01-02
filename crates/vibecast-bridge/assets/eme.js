@@ -1,0 +1,237 @@
+// The bridge bundles this file before player.js. Each socket owns a separate
+// set of document handles. Never log operation payloads or native error text.
+class BrowserEme {
+  static async profiles(systems) {
+    if (!globalThis.isSecureContext || !navigator.requestMediaKeySystemAccess) return [];
+    const profiles = [];
+    for (const keySystem of systems) {
+      try {
+        const capabilities = codecs => codecs.map(contentType => ({contentType,encryptionScheme:"cenc"}));
+        const access = await navigator.requestMediaKeySystemAccess(keySystem,[{
+          initDataTypes:["cenc","keyids"], sessionTypes:["temporary"],
+          distinctiveIdentifier:"not-allowed", persistentState:"not-allowed",
+          videoCapabilities:capabilities(['video/mp4; codecs="avc1.4d401e"','video/mp4; codecs="avc1.640028"']),
+          audioCapabilities:capabilities(['audio/mp4; codecs="mp4a.40.2"']),
+        }]);
+        const configuration = access.getConfiguration();
+        if (BrowserEme.temporary(configuration)) profiles.push({keySystem,configuration});
+      } catch {
+        // This player does not offer that joint capability.
+      }
+    }
+    return profiles;
+  }
+
+  static temporary(config) {
+    return config.persistentState === "not-allowed" && config.distinctiveIdentifier === "not-allowed" &&
+      config.sessionTypes.length === 1 && config.sessionTypes[0] === "temporary";
+  }
+
+  constructor(video, profiles, send) {
+    this.video = video;
+    this.systems = new Set(profiles.map(profile => profile.keySystem));
+    this.send = send;
+    this.documents = new Map();
+    this.closing = new WeakSet();
+    this.attached = null;
+    this.changes = Promise.resolve();
+    this.onEncrypted = event => {
+      // The receiver already got the init data from the same MSE append.
+      // Shaka's clear-stream listener would report a second DRM owner.
+      if (this.playing && this.matches(this.playing)) event.stopImmediatePropagation();
+    };
+    video.addEventListener("encrypted",this.onEncrypted,true);
+  }
+
+  matches(target) {
+    const a = this.attached;
+    return a && a.documentId === target.documentId && a.elementId === target.elementId &&
+      a.keysId === target.keysId && this.video.mediaKeys === a.keys;
+  }
+
+  // This preprocessor operates only on Shaka's parser tree for a bound
+  // presentation. The MPD, encrypted samples and CDM stay unchanged.
+  configure(player, stream) {
+    const target = stream.eme;
+    if (target && (stream.drm || stream.contentType !== "application/dash+xml" || !this.matches(target))) {
+      throw new DOMException("Missing MediaKeys attachment","InvalidStateError");
+    }
+    if (!target && this.attached) throw new DOMException("MediaKeys in use","InvalidStateError");
+    if (!target && !this.external) return;
+    this.playing = target;
+    const external = node => {
+      if (!this.matches(target)) throw new DOMException("Detached MediaKeys","InvalidStateError");
+      if (!node.children) return;
+      node.children = node.children.filter(child => child.tagName !== "ContentProtection");
+      for (const child of node.children) external(child);
+    };
+    if (!player.configure({drm:{servers:undefined, advanced:undefined, clearKeys:undefined},
+        manifest:{dash:{manifestPreprocessorTXml:target ? external : undefined}}})) {
+      throw new DOMException("Unsupported DASH configuration","NotSupportedError");
+    }
+    this.external = Boolean(target);
+  }
+
+  static encode(data) {
+    const bytes = new Uint8Array(data);
+    if (bytes.toBase64) return bytes.toBase64();
+    let result = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      result += String.fromCharCode(...bytes.subarray(i,i + 8192));
+    }
+    return btoa(result);
+  }
+
+  static decode(text) {
+    return Uint8Array.fromBase64 ? Uint8Array.fromBase64(text) : Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  }
+
+  change(fn) {
+    const next = this.changes.then(fn);
+    this.changes = next.catch(() => {});
+    return next;
+  }
+
+  release(documentId) {
+    const doc = this.documents.get(documentId);
+    if (!doc) return;
+    this.documents.delete(documentId);
+    doc.released = true;
+    for (const session of doc.sessions.values()) void session.close().catch(() => {});
+    doc.sessions.clear();
+    doc.keys.clear();
+    return this.change(async () => {
+      if (this.attached?.documentId !== documentId) return;
+      if (this.video.mediaKeys === this.attached.keys) await this.video.setMediaKeys(null);
+      this.attached = null;
+      this.playing = null;
+    });
+  }
+
+  async dispose() {
+    this.video.removeEventListener("encrypted",this.onEncrypted,true);
+    await Promise.allSettled([...this.documents.keys()].map(id => this.release(id)));
+    await this.changes;
+  }
+
+  async handle(command) {
+    const {documentId,origin,requestId,operation:op} = command;
+    if (command.type === "emeRelease") return this.release(documentId);
+    let doc = this.documents.get(documentId);
+    if (!doc && op.name === "createMediaKeys") {
+      doc = {documentId,origin,keys:new Map(),sessions:new Map(),released:false};
+      this.documents.set(documentId,doc);
+    }
+    const reply = (id,result) => {
+      if (!doc?.released) this.send({type:"emeReply",documentId,reply:{requestId:id,result}});
+    };
+    try {
+      if (!doc || doc.origin !== origin) throw new DOMException("Invalid document","InvalidStateError");
+      // The receiver needs the session ID before it can consume its first event.
+      let early = op.name === "generateRequest" ? [] : null;
+      const event = data => {
+        if (early) early.push(data);
+        else reply(0,{type:"event",value:{handle:op.handle,...data}});
+      };
+      const result = await this.execute(doc,op,event);
+      reply(requestId,result);
+      const buffered = early;
+      early = null;
+      if (buffered) buffered.forEach(event);
+    } catch (error) {
+      const known = ["TypeError","NotSupportedError","InvalidStateError","QuotaExceededError","NotAllowedError","AbortError"];
+      reply(requestId,{type:"error",value:known.includes(error.name) ? error.name : "OperationError"});
+    }
+  }
+
+  async execute(doc,op,event) {
+    const {keysId,elementId,handle} = op;
+    const keys = doc.keys.get(keysId);
+    const session = doc.sessions.get(handle);
+    const invalid = () => new DOMException("Invalid handle","InvalidStateError");
+    const unsupported = () => new DOMException("Unsupported operation","NotSupportedError");
+    switch (op.name) {
+      case "createMediaKeys": {
+        if (keys || !this.systems.has(op.keySystem) || !BrowserEme.temporary(op.configuration)) throw unsupported();
+        if (doc.keys.size >= 32) throw new DOMException("MediaKeys limit","QuotaExceededError");
+        const access = await navigator.requestMediaKeySystemAccess(op.keySystem,[op.configuration]);
+        if (!BrowserEme.temporary(access.getConfiguration())) throw unsupported();
+        const native = await access.createMediaKeys();
+        if (!doc.released) doc.keys.set(keysId,native);
+        break;
+      }
+      case "setMediaKeys":
+        await this.change(async () => {
+          if (doc.released || (keysId !== null && !keys)) throw invalid();
+          if (this.attached && (this.attached.documentId !== doc.documentId ||
+              this.attached.elementId !== elementId)) throw new DOMException("Element busy","QuotaExceededError");
+          if (this.video.mediaKeys && this.video.mediaKeys !== this.attached?.keys) throw invalid();
+          await this.video.setMediaKeys(keys || null);
+          this.attached = keys ? {documentId:doc.documentId,elementId,keysId,keys} : null;
+        });
+        break;
+      case "setServerCertificate":
+        if (!keys) throw invalid();
+        return {type:"certificate",value:await keys.setServerCertificate(BrowserEme.decode(op.certificate))};
+      case "getStatusForPolicy":
+        if (!keys?.getStatusForPolicy) throw unsupported();
+        return {type:"policy",value:await keys.getStatusForPolicy({minHdcpVersion:op.minHdcpVersion})};
+      case "generateRequest": {
+        if (!keys || session) throw invalid();
+        if (op.sessionType !== "temporary") throw unsupported();
+        if (doc.sessions.size >= 64) throw new DOMException("Session limit","QuotaExceededError");
+        const native = keys.createSession(op.sessionType);
+        doc.sessions.set(handle,native);
+        const emit = data => {
+          if (doc.sessions.get(handle) === native) event(data);
+        };
+        native.addEventListener("message", e => {
+          emit({name:"message",messageType:e.messageType,message:BrowserEme.encode(e.message)});
+        });
+        native.addEventListener("keystatuseschange", () => {
+          const entries = Array.from(native.keyStatuses, ([id,status]) => [BrowserEme.encode(id),status]);
+          emit({name:"expiration",expiration:Number.isFinite(native.expiration) ? native.expiration : null});
+          emit({name:"statuses",entries});
+        });
+        native.closed.then(reason => {
+          // Older implementations resolve closed without a reason.
+          const fallback = this.closing.has(native) ? "closed-by-application" : "internal-error";
+          emit({name:"closed",reason:reason || fallback});
+          doc.sessions.delete(handle);
+        });
+        try {
+          await native.generateRequest(op.initDataType,BrowserEme.decode(op.initData));
+          if (doc.released) await native.close();
+          return {type:"session",value:native.sessionId};
+        } catch (error) {
+          doc.sessions.delete(handle);
+          throw error;
+        }
+      }
+      case "update":
+        if (!session) throw invalid();
+        await session.update(BrowserEme.decode(op.response));
+        if (doc.sessions.has(handle)) {
+          event({name:"expiration",expiration:Number.isFinite(session.expiration) ? session.expiration : null});
+        }
+        break;
+      case "remove":
+        if (!session) throw invalid();
+        await session.remove();
+        break;
+      case "close":
+        if (!session) throw invalid();
+        this.closing.add(session);
+        try {
+          await session.close();
+        } catch (error) {
+          this.closing.delete(session);
+          throw error;
+        }
+        break;
+      default:
+        throw unsupported();
+    }
+    return {type:"done"};
+  }
+}

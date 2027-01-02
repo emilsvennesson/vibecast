@@ -1,6 +1,8 @@
 (() => {
   const app = {
     ws: null,
+    emeProfiles: [],
+    eme: null,
     reconnectTimer: null,
     activeSessionId: null,
     activeLoad: null,
@@ -242,6 +244,7 @@
         name: "Browser",
         capabilities: {
           platform: "browser",
+          emeProfiles: app.emeProfiles,
           preload: true,
           gaplessAudio: Boolean(window.AudioContext),
           playbackRateRange: [50, 200],
@@ -957,7 +960,10 @@
   // DRM configuration
   // ---------------------------------------------------------------------------
 
-  function configureDrm(player, drm) {
+  function configureDrm(player, stream) {
+    const drm = stream.drm;
+    app.eme.configure(player,stream);
+    if (stream.eme) return true;
     player.configure({
       drm: { servers: {}, advanced: {}, clearKeys: {} },
       manifest: { dash: { keySystemsByURI: {} } },
@@ -974,7 +980,7 @@
       return false;
     }
 
-    pushLog("info", "  drm: " + keySystem + " -> " + drm.licenseUrl);
+    pushLog("info", "  drm: " + keySystem);
 
     const servers = {};
     servers[keySystem] = drm.licenseUrl;
@@ -1013,17 +1019,9 @@
     net.registerRequestFilter(function (type, request) {
       if (type === RequestType.SEGMENT) return;
       const typeName = TYPE_NAMES[type] || String(type);
-      const uri = Array.isArray(request.uris) ? request.uris[0] : "?";
       const bodyLen = request.body ? request.body.byteLength : 0;
-      const headers = {};
-      if (request.headers) {
-        for (const [k, v] of Object.entries(request.headers)) {
-          headers[k] = v;
-        }
-      }
-      pushLog("net", ">> " + typeName + " " + uri + " (" + bodyLen + "B)", {
+      pushLog("net", ">> " + typeName + " (" + bodyLen + "B)", {
         method: request.method || "GET",
-        headers: Object.keys(headers).length > 0 ? headers : undefined,
         bodyLength: bodyLen,
       });
     });
@@ -1033,7 +1031,7 @@
       const typeName = TYPE_NAMES[type] || String(type);
       const dataLen = response.data ? response.data.byteLength : 0;
       const redirected = response.originalUri !== response.uri;
-      pushLog("net", "<< " + typeName + " " + (response.status || "?") + " " + response.uri + " (" + dataLen + "B)" + (redirected ? " (redirect)" : ""));
+      pushLog("net", "<< " + typeName + " " + (response.status || "?") + " (" + dataLen + "B)" + (redirected ? " (redirect)" : ""));
     });
   }
 
@@ -1200,7 +1198,7 @@
       }).catch(() => { if (queue.next === next) queue.next = null; });
       return;
     }
-    if (!app.player?.preload || !stream || stream.drm || app.player.drmInfo()) return;
+    if (!app.player?.preload || !stream || stream.drm || stream.eme || app.eme?.attached || app.player.drmInfo()) return;
     const start = command.media.startTime;
     const manager = app.player.preload(stream.url, start, stream.contentType).catch(() => null);
     pendingPreload = {id: command.preloadId, url: stream.url, start, manager};
@@ -1311,7 +1309,7 @@
       await stopPlayback(previousSessionId, "INTERRUPTED");
     }
 
-    if (pendingPreload && (pendingPreload.url !== firstUrl ||
+    if (pendingPreload && (firstStream.eme || pendingPreload.url !== firstUrl ||
         pendingPreload.start !== media.startTime)) cancelPreload();
     app.activeSessionId = command.sessionId;
     app.activeLoad = command;
@@ -1325,6 +1323,7 @@
 
     try {
       const player = await ensurePlayer();
+      await app.eme.changes;
       if (app.activeLoad !== command) return;
       if (await loadAudio(command, player) || app.activeLoad !== command) return;
       sendStateReport(command.sessionId, "BUFFERING", null, true);
@@ -1351,7 +1350,7 @@
           drmSystem: drm && typeof drm.system === "string" ? drm.system : null,
         });
 
-        if (!configureDrm(player, drm)) {
+        if (!configureDrm(player, stream)) {
           lastErrorMessage = "Unsupported DRM key system for stream " + (i + 1);
           pushLog("err", lastErrorMessage);
           continue;
@@ -1392,6 +1391,7 @@
             await player.load(streamUrl, startTime, streamType || undefined);
           }
           if (app.activeLoad !== command) return;
+          if (stream.eme && !app.eme.matches(stream.eme)) throw new Error("MediaKeys detached");
           pushLog("info", "Stream " + (i + 1) + " loaded OK");
           refreshTrackControls();
           loaded = true;
@@ -1562,6 +1562,10 @@
     const url = wsUrl();
     const socket = new WebSocket(url);
     app.ws = socket;
+    const eme = new BrowserEme(videoEl,app.emeProfiles,frame => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
+    });
+    app.eme = eme;
     setConnected(false);
 
     socket.addEventListener("open", () => {
@@ -1578,11 +1582,15 @@
       if (typeof event.data !== "string") return;
       try {
         const command = JSON.parse(event.data);
+        if (command.type === "eme" || command.type === "emeRelease") {
+          void eme.handle(command).catch(() => pushLog("err","EME command failed"));
+          return;
+        }
         void handleCommand(command).catch((error) => {
           pushLog("err", "Command failed: " + (error instanceof Error ? error.message : String(error)));
         });
       } catch {
-        pushLog("err", "Malformed WS payload: " + event.data.slice(0, 200));
+        pushLog("err", "Malformed WS payload");
       }
     });
 
@@ -1590,7 +1598,8 @@
       socket.close();
     });
 
-    socket.addEventListener("close", () => {
+    socket.addEventListener("close", async () => {
+      await eme.dispose();
       cancelClip();
       cancelPreload();
       if (app.ws === socket) app.ws = null;
@@ -1657,6 +1666,7 @@
       const support = await shaka.Player.probeSupport();
       const drm = support.drm || {};
       const systems = Object.keys(drm);
+      app.emeProfiles = await BrowserEme.profiles(systems.filter(ks => drm[ks]));
       if (systems.length === 0) {
         pushLog("err", "DRM support: NONE");
       } else {
