@@ -27,7 +27,8 @@ nonzero if any page fails, cannot start or has incomplete results. The
 Rust test stays ignored in ordinary offline Cargo runs.
 
 The MP4 tests use FFmpeg to compare decoded samples before and after DASH
-packaging for FLAC and MPEG-2 AAC-LC. On macOS they also require the
+packaging for FLAC and MPEG-2 AAC-LC. They also switch between two AAC
+tracks and decode the segments referenced by each DASH manifest. On macOS they also require the
 AudioToolbox encoder for HE-AAC with explicit SBR signaling. A separate
 test checks the short-frame WPT timeline and DASH addressing
 directly. FFprobe can interpret its unsigned 4,096,000,000 Hz timescale

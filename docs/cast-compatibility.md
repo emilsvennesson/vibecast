@@ -591,7 +591,12 @@ zero-byte MSE update. Dedicated workers and transferable
 `MediaSourceHandle` objects remain unsupported. The runtime exposes empty
 `textTracks` lists for MSE. It does not parse in-band text tracks.
 
-The current engine supports one audio track and one video track.
+The current engine stores at most two tracks per presentation. Alongside
+the usual audio/video pair, a single MP4 SourceBuffer can carry two audio
+tracks, for example `audio/mp4; codecs="opus,opus"`. The first starts
+enabled. The alternate retains its own language, samples and DASH URLs.
+Track IDs preserve selection across repeated initialization segments.
+A video plus two audio tracks exceeds the current limit.
 `AudioTrack.enabled` and `VideoTrack.selected` control which tracks appear
 in the next DASH manifest. A multiplexed buffer stays in
 `activeSourceBuffers` while either track is active. Disabling tracks keeps

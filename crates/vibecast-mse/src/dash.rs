@@ -80,10 +80,7 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     let mut starts = vec![0.];
     // Establish audio boundaries first. A multiplexed configuration change
     // can start audio just before the first picture of the new clip.
-    for kind in ["audio", "video"] {
-        let Some(track) = state.tracks.get(kind).filter(|t| !t.disabled) else {
-            continue;
-        };
+    for (kind, track) in state.tracks.iter().filter(|(_, t)| !t.disabled) {
         let audio_boundaries = &starts[..];
         let mut changes = Vec::new();
         for pair in track.segments.windows(2) {
@@ -138,7 +135,7 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
 
 fn write_track(
     xml: &mut Writer<Vec<u8>>,
-    kind: &str,
+    key: &str,
     track: &Track,
     start: f64,
     stop: Option<f64>,
@@ -163,8 +160,9 @@ fn write_track(
         return Ok(());
     }
     let limit = stop.map_or(u64::MAX, ticks);
-    let slice_audio = kind == "audio" && (offset > 0 || stop.is_some());
     let init = track.config(f.init_id).unwrap();
+    let kind = super::media_kind(key);
+    let slice_audio = kind == "audio" && (offset > 0 || stop.is_some());
     let shift = if kind == "audio" && offset > 0 && init.delay == 0 && !init.decoder_pre_skip() {
         init.media_time
     } else {
@@ -174,11 +172,11 @@ fn write_track(
         .checked_add(shift)
         .ok_or(std::io::ErrorKind::InvalidData)?;
     let prefix = if shift != 0 {
-        format!("audio-init{}-raw", init.id)
+        format!("{key}-init{}-raw", init.id)
     } else if init.id == 0 {
-        kind.to_owned()
+        key.to_owned()
     } else {
-        format!("{kind}-init{}", init.id)
+        format!("{key}-init{}", init.id)
     };
     let (init_ext, media_ext, container) = if init.codec == "vorbis" {
         ("init.webm", "webm", "webm")
@@ -200,7 +198,7 @@ fn write_track(
         .write_inner_content(|w| {
             let mut rep = w
                 .create_element("Representation")
-                .with_attribute(("id", kind))
+                .with_attribute(("id", key))
                 .with_attribute(("codecs", init.codec.as_str()))
                 .with_attribute(("bandwidth", bandwidth.to_string().as_str()));
             if let Some((width, height)) = init.dimensions {

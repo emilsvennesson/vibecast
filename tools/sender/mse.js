@@ -318,6 +318,24 @@ context.addCustomMessageListener(namespace,async event=>{
             lossless.buffered.start(0) !== 0 || lossless.buffered.end(0) !== 1.25)
           throw Error("FLAC timeline");
         other.removeSourceBuffer(lossless);
+        step = "alternate MP4 audio";
+        const dual = other.addSourceBuffer('audio/mp4; codecs="mp4a.40.2,mp4a.40.2"');
+        const pair = await (await fetch("/dual.mp4")).arrayBuffer();
+        await append(dual,pair);
+        const [main,alt] = dual.audioTracks;
+        if (audio.audioTracks.length !== 2 || audio.audioTracks.getTrackById(alt.id) !== alt ||
+            main.language !== "eng" || alt.language !== "swe" || !main.enabled || alt.enabled)
+          throw Error("audio track metadata");
+        main.enabled = false;
+        if (other.activeSourceBuffers.length) throw Error("inactive audio buffer");
+        alt.enabled = true;
+        await append(dual,pair);
+        if (other.activeSourceBuffers[0] !== dual || !audio.buffered.length ||
+            dual.audioTracks[1] !== alt || !alt.enabled || main.enabled)
+          throw Error("alternate selection lost on reappend");
+        other.removeSourceBuffer(dual);
+        if (audio.audioTracks.length || dual.audioTracks.length || main.sourceBuffer || alt.sourceBuffer)
+          throw Error("stale audio tracks");
       }
       step = "WebM audio";
       const opusType = 'audio/webm; codecs="opus"';

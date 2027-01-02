@@ -72,6 +72,14 @@ def generate(stack, origin, rolling, muxed, switch):
             command[command.index("-g") + 1] = "60"
         if origin.rate_switch:
             command.extend(["-ar", "32000", "-ac", "2"])
+            origin.fragments["dual.mp4"] = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440",
+                "-f", "lavfi", "-i", "sine=frequency=880", "-t", "1",
+                "-map", "0:a", "-map", "1:a", "-c:a", "aac",
+                "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=swe",
+                "-movflags", "+empty_moov+default_base_moof+frag_keyframe+skip_trailer",
+                "-frag_duration", "320000", "-f", "mp4", "pipe:1",
+            ], timeout=20)
             origin.fragments["audio.flac.mp4"] = subprocess.check_output([
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100",
                 "-t", "1.25", "-ac", "2", "-c:a", "flac", "-strict", "experimental",

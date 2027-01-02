@@ -16,6 +16,16 @@ use symphonia_common::mpeg::audio::{AudioObjectType, AudioSpecificConfig};
 use timing::Timeline;
 pub use webm::WebmCodecs;
 
+// A slot identifies the stored samples and DASH URLs. Two slots can
+// have the same media type without sharing initialization or timing.
+fn media_kind(slot: &str) -> &str {
+    if slot == "audio2" {
+        "audio"
+    } else {
+        slot
+    }
+}
+
 enum InputFormat {
     Mp4,
     Webm(WebmCodecs),
@@ -597,7 +607,7 @@ impl State {
                 b.end = a.end;
             }
         }
-        // One audio and one video track at most. Only their intersection plays.
+        // At most two tracks. Only their intersection plays.
         let mut common = Vec::new();
         let (mut i, mut j) = (0, 0);
         while let (Some(a), Some(b)) = (first.get(i), second.get(j)) {
@@ -817,7 +827,8 @@ impl Presentation {
             return None;
         }
         if kind == "mux" {
-            let before = ["audio", "video"].map(|kind| {
+            let slots = ["audio", "audio2", "video"];
+            let before = slots.map(|kind| {
                 state
                     .tracks
                     .get(kind)
@@ -828,7 +839,7 @@ impl Presentation {
                 InputFormat::Mp4 if state.webm_mux.is_none() => state.append_mux(data, window)?,
                 _ => return None,
             }
-            for (kind, len) in ["audio", "video"].into_iter().zip(before) {
+            for (kind, len) in slots.into_iter().zip(before) {
                 if let Some(track) = state.tracks.get_mut(kind) {
                     track.last_growth = track.segments.len().saturating_sub(len);
                 }
@@ -867,17 +878,16 @@ impl Presentation {
     /// Duration in movie seconds, or infinity if initialization omitted it.
     /// No value is available until the initialization segment is complete.
     pub fn initial_duration(&self, kind: &str) -> Option<f64> {
-        let kind = if kind == "mux" { "video" } else { kind };
-        Some(
-            self.0
-                .lock()
-                .ok()?
+        let state = self.0.lock().ok()?;
+        let track = if kind == "mux" {
+            state
                 .tracks
-                .get(kind)?
-                .init
-                .as_ref()?
-                .duration,
-        )
+                .get("video")
+                .or_else(|| state.tracks.get("audio"))
+        } else {
+            state.tracks.get(kind)
+        }?;
+        Some(track.init.as_ref()?.duration)
     }
 
     /// Discard one buffer, including initialization and any incomplete box.
@@ -1020,10 +1030,11 @@ impl Presentation {
         let (stem, ext) = name.split_once('.')?;
         let (kind, idx) = stem.split_once('-').unwrap_or((stem, ""));
         let track = state.tracks.get(kind)?;
+        let audio = media_kind(kind) == "audio";
         let webm = matches!(ext, "init.webm" | "webm");
         let mime = if webm {
             "audio/webm"
-        } else if kind == "audio" {
+        } else if audio {
             "audio/mp4"
         } else {
             "video/mp4"
@@ -1068,7 +1079,7 @@ impl Presentation {
                 };
                 let scale = u128::from(init.scale);
                 let (address, shift) = match address.strip_prefix("raw-") {
-                    Some(raw) if kind == "audio" && init.delay == 0 => (raw, init.media_time),
+                    Some(raw) if audio && init.delay == 0 => (raw, init.media_time),
                     Some(_) => return None,
                     None => (address, 0),
                 };
@@ -1086,7 +1097,7 @@ impl Presentation {
                 };
                 let start = lower.parse::<u64>().ok()?;
                 let end = fields.next()?.parse::<u64>().ok()?;
-                if kind != "audio" || fields.next().is_some() || time < start || time >= end {
+                if !audio || fields.next().is_some() || time < start || time >= end {
                     return None;
                 }
                 if f.start == time && f.end <= end {

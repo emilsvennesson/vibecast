@@ -136,3 +136,86 @@ fn mpeg2_aac_lc() {
 fn he_aac() {
     audio("aac_at", &["-profile:a", "4", "-b:a", "48k"], "mp4a.40.5");
 }
+
+#[test]
+#[ignore = "requires ffmpeg"]
+fn alternate_audio_tracks() {
+    let output = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880",
+            "-t",
+            "1",
+            "-map",
+            "0:a",
+            "-map",
+            "1:a",
+            "-c:a",
+            "aac",
+            "-metadata:s:a:0",
+            "language=eng",
+            "-metadata:s:a:1",
+            "language=swe",
+            "-movflags",
+            "+empty_moov+default_base_moof+frag_keyframe+skip_trailer",
+            "-frag_duration",
+            "320000",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let source = Presentation::default();
+    for chunk in output.stdout.chunks(513) {
+        source.append("mux", chunk).unwrap();
+    }
+    assert_eq!(source.track_info("audio"), Some((1, "eng".into())));
+    assert_eq!(source.track_info("audio2"), Some((2, "swe".into())));
+    assert!(source.initial_duration("mux").is_some());
+    source.end().unwrap();
+    let mut samples = Vec::new();
+    for (number, key) in ["audio", "audio2"].into_iter().enumerate() {
+        if number == 1 {
+            source.select_track("audio", false);
+            source.select_track("audio2", true);
+        }
+        let mpd = source.read(source.entry()).unwrap().0;
+        let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+        let mut sets = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("AdaptationSet"));
+        let set = sets.next().unwrap();
+        assert!(sets.next().is_none());
+        assert_eq!(set.attribute("contentType"), Some("audio"));
+        let template = set
+            .descendants()
+            .find(|n| n.has_tag_name("SegmentTemplate"))
+            .unwrap();
+        let init = template.attribute("initialization").unwrap();
+        assert_eq!(init, format!("{key}.mp4"));
+        let mut bytes = source.read(init).unwrap().0.to_vec();
+        for segment in template.descendants().filter(|n| n.has_tag_name("S")) {
+            let path = template
+                .attribute("media")
+                .unwrap()
+                .replace("$Time$", segment.attribute("t").unwrap());
+            let (data, mime) = source.read(&path).unwrap();
+            assert_eq!(mime, "audio/mp4");
+            bytes.extend_from_slice(&data);
+        }
+        let pcm = common::pcm("mov", &bytes);
+        assert!(pcm.len() >= 44100 * 4);
+        samples.push(pcm);
+    }
+    assert!(samples[0] != samples[1]);
+}

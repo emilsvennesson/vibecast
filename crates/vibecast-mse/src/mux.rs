@@ -43,9 +43,8 @@ impl State {
                 b"ftyp" if pos == 0 => (),
                 b"moov" if pending.get(4..8) == Some(b"ftyp") => {
                     let moov = Moov::decode(&mut &pending[pos..end]).ok()?;
-                    // A video/mp4 buffer without a codecs parameter may
-                    // carry video alone or video plus AAC. Keep its track set
-                    // stable across subsequent initialization segments.
+                    // Two slots allow video with audio or two audio tracks.
+                    // Keep the first init's order even if a later moov reorders tracks.
                     if !(1..=2).contains(&moov.trak.len()) {
                         return None;
                     }
@@ -67,7 +66,25 @@ impl State {
                         single.encode(&mut bytes).ok()?;
                         let mut init = Init::parse(kind, single)?;
                         init.bytes = bytes.into();
-                        tracks.insert(kind.to_string(), init);
+                        let id = init.defaults.track_id;
+                        let existing = self.tracks.iter().find(|(_, track)| {
+                            track
+                                .init
+                                .as_ref()
+                                .is_some_and(|old| old.defaults.track_id == id)
+                        });
+                        let key = match existing {
+                            Some((key, _)) => key.as_str(),
+                            None if kind == "audio" && tracks.contains_key(kind) => "audio2",
+                            None => kind,
+                        };
+                        if tracks
+                            .values()
+                            .any(|other: &Init| other.defaults.track_id == id)
+                        {
+                            return None;
+                        }
+                        tracks.insert(key.to_owned(), init);
                     }
                     if tracks.len() != moov.trak.len() {
                         return None;
@@ -175,7 +192,7 @@ impl State {
         tracks: std::collections::BTreeMap<String, Init>,
         pending: usize,
     ) -> Option<()> {
-        if !tracks.contains_key("video")
+        if !(tracks.contains_key("video") || tracks.contains_key("audio2"))
             || (!self.tracks.is_empty() && !self.tracks.keys().eq(tracks.keys()))
         {
             return None;
@@ -196,10 +213,12 @@ impl State {
             return None;
         }
         for (kind, init) in tracks {
-            self.tracks
-                .entry(kind)
-                .or_default()
-                .initialize(init, &mut total);
+            let alternate = kind == "audio2";
+            let track = self.tracks.entry(kind).or_default();
+            if track.init.is_none() {
+                track.disabled = alternate;
+            }
+            track.initialize(init, &mut total);
         }
         self.used = total;
         if let Some(t) = self.timelines.get_mut("mux") {

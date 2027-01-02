@@ -1,19 +1,19 @@
-// The current fMP4 engine exposes at most one track of each kind per element.
 // A SourceBuffer and its media element share track objects, but not lists.
 globalThis.__installMediaTracks = (SourceBuffer, changed) => {
   const info = __mediaTrackInfo, select = __selectMediaTrack;
   delete globalThis.__mediaTrackInfo;
   delete globalThis.__selectMediaTrack;
-  const owner = Symbol(), active = Symbol();
+  const owner = Symbol(), active = Symbol(), slot = Symbol();
   const notify = (target,type,track) => Promise.resolve().then(() =>
     target.dispatchEvent({type,target,track}));
   class Track {
-    constructor(buffer,id,language) {
+    constructor(buffer,key,id,language,enabled) {
       this[owner] = buffer;
-      this[active] = true;
+      this[slot] = key;
+      this[active] = enabled;
       this.id = id;
       this.language = language;
-      this.kind = "main";
+      this.kind = enabled ? "main" : "alternative";
       this.label = "";
     }
 
@@ -23,7 +23,7 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
     track[active] = value;
     const buffer = track.sourceBuffer;
     if (!buffer) return;
-    select(buffer.source.id,kind,value);
+    select(buffer.source.id,track[slot],value);
     changed(buffer);
     const key = kind+"Tracks";
     notify(buffer[key],"change");
@@ -38,8 +38,8 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
     set selected(value) { toggle(this,"video",!!value); }
   }
   class TrackList extends EventTarget {
-    get length() { return this[0] ? 1 : 0; }
-    getTrackById(id) { return this[0]?.id === String(id) ? this[0] : null; }
+    get length() { return this[1] ? 2 : this[0] ? 1 : 0; }
+    getTrackById(id) { return [...this].find(t=>t.id === String(id)) ?? null; }
     [Symbol.iterator]() { return Array.prototype.values.call(this); }
   }
   class AudioTrackList extends TrackList {}
@@ -67,30 +67,32 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
     }
   }
   function add(buffer) {
-    for (const kind of ["audio","video"]) {
+    for (const name of ["audio","audio2","video"]) {
+      const kind = name === "video" ? "video" : "audio";
       if (buffer.kind !== kind && buffer.kind !== "mux") continue;
       const Type = kind === "audio" ? AudioTrack : VideoTrack;
-      const details = info(buffer.source.id,kind);
+      const details = info(buffer.source.id,name);
       if (!details) continue;
-      const track = new Type(buffer,...details);
       const key = kind+"Tracks";
+      const track = new Type(buffer,name,...details,!buffer[key].length);
       for (const list of [buffer[key],buffer.source.element[key]]) {
-        list[0] = track;
+        list[list.length] = track;
         notify(list,"addtrack",track);
       }
     }
   }
   function remove(buffer) {
     for (const key of ["audioTracks","videoTracks"]) {
-      const track = buffer[key][0];
-      if (!track) continue;
-      track[owner] = null;
+      const removed = [...buffer[key]];
       const elementList = buffer.source.element[key];
-      for (const list of [buffer[key],elementList]) {
-        delete list[0];
-        notify(list,"removetrack",track);
+      for (const [i,track] of removed.entries()) {
+        track[owner] = null;
+        for (const list of [buffer[key],elementList]) {
+          delete list[i];
+          notify(list,"removetrack",track);
+        }
       }
-      if (track[active]) notify(elementList,"change");
+      if (removed.some(track=>track[active])) notify(elementList,"change");
     }
   }
   return {add,remove};
