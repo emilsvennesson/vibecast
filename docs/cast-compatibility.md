@@ -1451,7 +1451,11 @@ Android TV performance.
 
 With no partial input pending, the parser takes ownership of that snapshot.
 Compatible fragmented MP4 can share the same allocation through DASH
-reads. Clipping, timestamp changes and demultiplexing can require new output.
+reads. The parser drops its handle when the input is exhausted. An MP4 or
+WebM header sharing an allocation with media gets its own copy so keeping
+the configuration after eviction cannot pin the whole append. Fragments
+from one batch can still share storage until the last reference is released.
+Clipping, timestamp changes and demultiplexing can require new output.
 The WebM remuxer writes video and Opus packet slices into the final MP4
 payload without first concatenating the compressed samples.
 

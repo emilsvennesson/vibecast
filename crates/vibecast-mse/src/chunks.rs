@@ -241,5 +241,10 @@ mod tests {
         assert_eq!(p.ranges("audio"), [0., 0.04]);
         assert!(p.remove("audio", 0., 0.02));
         assert_eq!(p.ranges("audio"), [0.02, 0.04]);
+        let last = p.read("audio-960.m4s").unwrap().0;
+        assert!(p.remove("audio", 0.02, 0.04));
+        assert!(p.read("audio.mp4").is_some());
+        // The long-lived init must not pin the removed packet batch.
+        assert!(last.is_unique());
     }
 }

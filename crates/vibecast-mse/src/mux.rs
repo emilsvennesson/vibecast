@@ -132,7 +132,7 @@ impl State {
                         return None;
                     }
                     self.install_mux(tracks, pending.len() - end)?;
-                    let _ = pending.split_to(end);
+                    let _ = super::take_prefix(pending, end);
                     parser.scanned = 0;
                     continue;
                 }
@@ -190,13 +190,13 @@ impl State {
                         pending.len() - end,
                         window,
                     )?;
-                    let _ = pending.split_to(end);
+                    let _ = super::take_prefix(pending, end);
                     parser.scanned = 0;
                     continue;
                 }
                 kind if super::standalone_box(kind) && parser.fragment.is_none() => {
                     if pos == 0 {
-                        let _ = pending.split_to(end);
+                        let _ = super::take_prefix(pending, end);
                         continue;
                     }
                 }

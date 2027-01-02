@@ -263,7 +263,7 @@ impl Input {
                     duration,
                 } = frame;
                 if duration == 0 {
-                    let _ = self.pending.split_to(size);
+                    let _ = super::take_prefix(&mut self.pending, size);
                     continue;
                 }
                 if self.config != Some(config) {
@@ -292,7 +292,7 @@ impl Input {
             if skip > b.len() {
                 break;
             }
-            let _ = self.pending.split_to(skip);
+            let _ = super::take_prefix(&mut self.pending, skip);
         }
         if samples.is_empty() {
             return Some(None);

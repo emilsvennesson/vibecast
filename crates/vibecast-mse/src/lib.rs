@@ -62,6 +62,26 @@ fn enqueue(pending: &mut BytesMut, data: Cow<'_, [u8]>) {
     pending.extend_from_slice(&data);
 }
 
+// split_to(len) leaves an empty handle sharing the allocation. Drop that
+// reference at the end of a batch so eviction can release the backing store.
+fn take_prefix(pending: &mut BytesMut, len: usize) -> BytesMut {
+    if len == pending.len() {
+        std::mem::take(pending)
+    } else {
+        pending.split_to(len)
+    }
+}
+
+// Initialization data can outlive every media fragment from the same append.
+fn take_header(pending: &mut BytesMut, len: usize) -> Bytes {
+    let header = take_prefix(pending, len).freeze();
+    if header.is_unique() {
+        header
+    } else {
+        Bytes::copy_from_slice(&header)
+    }
+}
+
 enum InputFormat {
     Mp4,
     Webm(WebmCodecs),
@@ -667,14 +687,14 @@ impl Track {
                     if self.init.as_ref().is_some_and(|old| !old.accepts(&init)) {
                         return None;
                     }
-                    init.bytes = self.pending.split_to(self.scanned).freeze();
+                    init.bytes = take_header(&mut self.pending, self.scanned);
                     self.initialize(init, used);
                     timeline.pending_init = false;
                     self.scanned = 0;
                 }
                 kind if standalone_box(kind) && self.fragment.is_none() => {
                     if self.scanned == len {
-                        let _ = self.pending.split_to(len);
+                        let _ = take_prefix(&mut self.pending, len);
                         *used -= len;
                         self.scanned = 0;
                     }
@@ -721,7 +741,7 @@ impl Track {
                         moof,
                         rewrite,
                     } = *self.fragment.take()?;
-                    let bytes = self.pending.split_to(self.scanned).freeze();
+                    let bytes = take_prefix(&mut self.pending, self.scanned).freeze();
                     self.scanned = 0;
                     *used -= bytes.len();
                     if self.init.as_ref()?.protection.is_some()
@@ -2174,6 +2194,8 @@ mod tests {
         assert_eq!(served, fragment(0));
         assert_eq!(served.as_ptr(), allocation);
         assert_eq!(source.read("video-0.m4s").unwrap().0.as_ptr(), allocation);
+        assert!(source.remove("video", 0., 1.));
+        assert!(served.is_unique(), "empty parser still owns evicted data");
     }
 
     #[test]

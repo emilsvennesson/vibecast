@@ -235,8 +235,7 @@ impl Input {
                 EBML if self.scanned == len => continue,
                 SEGMENT if self.scanned > len => continue,
                 TRACKS if self.scanned > len => {
-                    // Do not retain the backing allocation of an entire movie.
-                    let header = Bytes::copy_from_slice(&self.pending.split_to(self.scanned));
+                    let header = super::take_header(&mut self.pending, self.scanned);
                     self.scanned = 0;
                     let keys = encryption::key_ids(&header[header.len() - len + prefix..])?;
                     if events.groups.len() + keys.len() > 128 {
@@ -249,7 +248,7 @@ impl Input {
                     return Some(Some(output));
                 }
                 CLUSTER if self.scanned == len => {
-                    let cluster = self.pending.split_to(len);
+                    let cluster = super::take_prefix(&mut self.pending, len);
                     self.scanned = 0;
                     self.sequence = self.sequence.wrapping_add(1);
                     return self.cluster(&cluster, codec).map(Some);
@@ -257,7 +256,7 @@ impl Input {
                 // Info, SeekHead, Cues, Tags, Void and CRC-32.
                 0x1549a966 | 0x114d9b74 | 0x1c53bb6b | 0x1254c367 | 0xec | 0xbf => {
                     if self.scanned == len {
-                        let _ = self.pending.split_to(len);
+                        let _ = super::take_prefix(&mut self.pending, len);
                         self.scanned = 0;
                     }
                 }
