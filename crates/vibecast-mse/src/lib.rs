@@ -1673,6 +1673,61 @@ mod tests {
     }
 
     #[test]
+    fn video_replacement_holds_the_last_decodable_picture_only_over_lost_dependencies() {
+        // Decode order I P B P B. Replacing the second P also discards
+        // the trailing B that was displayed before it.
+        for (lost_pts, replace, expected_end) in [
+            (3072, true, 3584),  // A continuous prefix followed by the lost B picture.
+            (3328, true, 3072),  // A pre-existing hole before the lost B picture.
+            (3072, false, 3072), // Explicit removal leaves the gap intact.
+        ] {
+            let source = Presentation::default();
+            let mut video = track();
+            let init = video.init.as_mut().unwrap();
+            init.media_time = 0;
+            init.scale = 1024;
+            init.dimensions = Some((320, 180));
+            source
+                .0
+                .lock()
+                .unwrap()
+                .tracks
+                .insert("video".into(), video);
+            let samples = [0, 2048, 1024, 4096, lost_pts]
+                .into_iter()
+                .enumerate()
+                .map(|(i, pts)| mp4_atom::TrunEntry {
+                    size: Some(2),
+                    duration: Some(1024),
+                    cts: Some(pts - i as i64 * 1024),
+                    flags: Some(if i == 0 { 0x02000000 } else { 0x01010000 }),
+                })
+                .collect();
+            let original = remux::fragment(1, 1, 0, samples, b"abcdefghij").unwrap();
+            source.append("video", &original).unwrap();
+            if replace {
+                source.append("video", &fragment(3584)).unwrap();
+            } else {
+                assert!(source.remove("video", 3.5, f64::INFINITY));
+            }
+            let prefix = source.read("video-0.m4s").unwrap().0;
+            assert!(prefix.ends_with(b"abcdef"));
+            let moof = Moof::decode(&mut prefix.as_ref()).unwrap();
+            let mut times = Vec::new();
+            let state = source.0.lock().unwrap();
+            let init = state.tracks["video"].init.as_ref().unwrap();
+            let retained = init
+                .fragment(&moof, |s| times.push((s.timestamp, s.duration)))
+                .unwrap();
+            assert_eq!(retained.end, expected_end);
+            assert_eq!(
+                times,
+                [(0, 1024), (2048, expected_end as u32 - 2048), (1024, 1024)]
+            );
+        }
+    }
+
+    #[test]
     fn replacement_discards_dependent_video_until_the_next_sync_sample() {
         let source = Presentation::default();
         let mut video = track();

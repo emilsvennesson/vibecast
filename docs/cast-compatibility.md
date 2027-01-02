@@ -734,7 +734,14 @@ ranges coalesce gaps shorter than the previous frame. Overlapping appends
 replace complete samples and drop dependent frames until the next sync
 sample. When a replacement starts inside the last retained video frame,
 the receiver shortens its display duration without changing the compressed
-sample. A multiplexed replacement validates both tracks before publishing
+sample. A replacement can also discard B pictures presented before a
+removed reference picture. Within that fragment the receiver holds the
+last decodable picture through the interval that the discarded pictures
+covered continuously. It leaves pre-existing holes and explicit removals
+alone. The retained pictures keep their presentation timestamps. A brief
+freeze can still be visible at the switch.
+
+A multiplexed replacement validates both tracks before publishing
 either edit. When a replacement starts inside an existing mono or stereo
 AAC-LC frame, the [non-crossfading splice algorithm](https://www.w3.org/TR/media-source-2/#sourcebuffer-audio-splice-frame-algorithm)
 replaces the overlapping frame with silence up to the new timestamp.

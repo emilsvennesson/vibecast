@@ -237,6 +237,8 @@ impl Track {
             let mut cut = None;
             let mut splice = None;
             let mut resume = None;
+            let mut last_picture: Option<Sample> = None;
+            let mut lost = Vec::new();
             // A replacement may use a coarser clock. End the old picture
             // on the last representable tick at or before the new start.
             let boundary = if let Some(next) = replacement.filter(|_| init.dimensions.is_some()) {
@@ -269,6 +271,17 @@ impl Track {
                 if (t >= start || same_frame) && cut.is_none() {
                     cut = Some(sample);
                 }
+                if replacing
+                    && init.dimensions.is_some()
+                    && !same_frame
+                    && sample.timestamp < boundary
+                {
+                    if cut.is_some() {
+                        lost.push((sample.timestamp, sample.duration));
+                    } else if last_picture.is_none_or(|p| sample.timestamp > p.timestamp) {
+                        last_picture = Some(sample);
+                    }
+                }
                 if sample.sync && t >= end && resume.is_none() {
                     resume = Some(sample);
                 }
@@ -280,15 +293,16 @@ impl Track {
             if resume.is_some_and(|s| s.index == 0) {
                 break;
             }
+            let retained = splice.filter(|s| keep_prefix && cut.is_none_or(|c| s.index < c.index));
             if let Some(sample) =
-                splice.filter(|s| keep_prefix && cut.is_none_or(|c| s.index < c.index))
+                retained.or_else(|| hold_picture(last_picture?, &mut lost, boundary))
             {
                 let count = cut.map_or_else(
                     || moof.traf[0].trun.iter().map(|run| run.samples.len()).sum(),
                     |sample| sample.index,
                 );
                 let mut prefix = moof.clone();
-                shorten_frame(&mut prefix, sample, boundary)?;
+                resize_frame(&mut prefix, sample, boundary)?;
                 let offset = cut.map_or(payload.len(), |s| s.offset);
                 kept.push(piece(
                     init,
@@ -336,9 +350,30 @@ impl Track {
     }
 }
 
-fn shorten_frame(moof: &mut Moof, sample: Sample, end: u64) -> Option<()> {
+// Cutting a reference picture also drops later-decoded B pictures whose
+// presentation precedes the cut. Hold the last decodable picture only
+// through the interval those discarded pictures continuously covered.
+fn hold_picture(picture: Sample, lost: &mut [(u64, u32)], boundary: u64) -> Option<Sample> {
+    let mut end = picture.timestamp.checked_add(picture.duration.into())?;
+    if end >= boundary || lost.is_empty() || boundary - picture.timestamp > u64::from(u32::MAX) {
+        return None;
+    }
+    lost.sort_unstable();
+    for &(pts, duration) in lost.iter() {
+        if pts > end {
+            return None;
+        }
+        end = end.max(pts.checked_add(duration.into())?);
+        if end >= boundary {
+            return Some(picture);
+        }
+    }
+    None
+}
+
+fn resize_frame(moof: &mut Moof, sample: Sample, end: u64) -> Option<()> {
     let duration = u32::try_from(end.checked_sub(sample.timestamp)?).ok()?;
-    let shift = i64::from(sample.duration.checked_sub(duration)?);
+    let shift = i64::from(sample.duration) - i64::from(duration);
     let mut base = 0;
     for run in &mut moof.traf.first_mut()?.trun {
         let next = base + run.samples.len();
