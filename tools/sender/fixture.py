@@ -117,7 +117,7 @@ class Origin(BaseHTTPRequestHandler):
                     <Tracking event="progress" offset="90%">{root}/track/90</Tracking>
                     <Tracking event="progress" offset="00:00:03">{root}/track/unexpected</Tracking>
                     <Tracking event="thirdQuartile">{root}/track/75</Tracking>
-                    <Tracking event="complete">{root}/track/end-[ADPLAYHEAD]</Tracking>
+                    <Tracking event="complete">{root}/track/end-[ADPLAYHEAD]-[CONTENTPLAYHEAD]</Tracking>
                     <Tracking event="skip">{root}/track/unexpected</Tracking>
                   </TrackingEvents>
                 </Linear></Creative></Creatives></InLine></Ad></VAST></v:VASTAdData></v:AdSource>
@@ -129,7 +129,7 @@ class Origin(BaseHTTPRequestHandler):
                     <Creatives>{creative(2)}{creative(1)}</Creatives>
                   </InLine></Ad>
                   {spot("replacement")}
-                  <Ad><Wrapper><VASTAdTagURI>{root}/reserve.xml</VASTAdTagURI></Wrapper></Ad>
+                  <Ad><Wrapper><VASTAdTagURI>{root}/reserve.xml?at=[CONTENTPLAYHEAD]</VASTAdTagURI></Wrapper></Ad>
                   <Ad sequence="3"><InLine><Error>{root}/track/pod-failure-[ERRORCODE]</Error>
                     <Creatives><Creative><Linear><Duration>00:00:02</Duration><MediaFiles>
                       <MediaFile type="audio/wav" bitrate="320">{root}/ad-error.wav</MediaFile>
@@ -152,7 +152,7 @@ class Origin(BaseHTTPRequestHandler):
                   <VASTAdTagURI>{root}/failed.xml</VASTAdTagURI>
                 </Wrapper></Ad></VAST></v:VASTAdData></v:AdSource>
               </v:AdBreak></v:VMAP>""".encode()
-        elif self.path == "/reserve.xml":
+        elif self.path == "/reserve.xml?at=00%3A00%3A45.000":
             self.server.reserve_requests += 1
             mime = "application/xml"
             body = f"""<VAST><Ad><InLine><AdTitle>reserve</AdTitle>
@@ -162,7 +162,7 @@ class Origin(BaseHTTPRequestHandler):
               </Linear></Creative></Creatives></InLine></Ad></VAST>""".encode()
         elif self.path == "/empty.xml":
             mime = "application/xml"
-            body = f"<VAST><Error>{root}/track/empty-[ERRORCODE]</Error></VAST>".encode()
+            body = f"<VAST><Error>{root}/track/empty-[ERRORCODE]-[CONTENTPLAYHEAD]</Error></VAST>".encode()
         elif self.path == "/failed.xml":
             mime = "application/xml"
             body = f"""<VAST><Ad><InLine><Error>{root}/track/failed-[ERRORCODE]</Error>
@@ -910,7 +910,9 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
             assert breaks[index]["breakClipIds"] == [f"GENERATED:{index}"]
             if index == 1:
                 assert not breaks[2]["isWatched"]
-            expected.extend(["25", "50", "75", "half-second", "90", "end-00%3A00%3A02.000"])
+            insertion = 12 if index == 1 else 36
+            expected.extend(["25", "50", "75", "half-second", "90",
+                             f"end-00%3A00%3A02.000-00%3A00%3A{insertion}.000"])
         session_id = entry["mediaSessionId"]
         origin.pod_attempts.clear()
         media_request(peer, "SEEK", currentTime=47)
@@ -940,7 +942,7 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
             media_request(peer, "SKIP_AD")
         wait_for("programme after mixed pod", lambda: playing(None) and
                  47 <= status(cast)["currentTime"] < 50)
-        expected.extend(["empty-303", "wrapper-empty-303", "first-wrapper", "inline", "start",
+        expected.extend(["empty-303-00%3A00%3A45.000", "wrapper-empty-303", "first-wrapper", "inline", "start",
                          "skip", "replacement", "pod-failure-405", "reserve", "last", "part-1", "part-2"])
         media_request(peer, "SEEK", currentTime=52)
         wait_for("programme after failed ad", lambda: playing(None) and

@@ -15,6 +15,15 @@ pub(super) enum Trigger {
     End,
 }
 
+// A post-roll has a sentinel position of -1. Use the actual programme end
+// for both the sender's clock and ad requests.
+fn break_position(br: &Value, resume: f64) -> f64 {
+    br["position"]
+        .as_f64()
+        .filter(|t| *t >= 0.)
+        .unwrap_or(resume)
+}
+
 struct Clip {
     status: ClientBreak,
     media: PlaybackMedia,
@@ -31,6 +40,7 @@ pub(super) struct Resolution {
     replacement: Option<Replacement>,
     generation: i64,
     request: i64,
+    resume_time: f64,
     groups: Vec<(Value, Vec<Value>)>,
     generated: Vec<(String, String, Vec<vast::Ad>)>,
     failures: Vec<String>,
@@ -38,10 +48,11 @@ pub(super) struct Resolution {
 }
 
 impl Resolution {
-    fn new(generation: i64, request: i64, ads: &AdSchedule) -> Self {
+    fn new(generation: i64, request: i64, ads: &AdSchedule, resume_time: f64) -> Self {
         Self {
             generation,
             request,
+            resume_time,
             groups: vec![],
             replacement: None,
             generated: vec![],
@@ -91,6 +102,7 @@ impl Resolution {
             return;
         }
         for (br, clips) in &mut self.groups {
+            let content_time = break_position(br, self.resume_time);
             let intercepted = app
                 .resolve_break_clips(ctx, br.clone(), std::mem::take(clips))
                 .await;
@@ -102,7 +114,7 @@ impl Resolution {
                 let (Some(id), Some(key)) = (br["id"].as_str(), clip["id"].as_str()) else {
                     continue;
                 };
-                let mut generated = resolver.resolve(request).await;
+                let mut generated = resolver.resolve(request, content_time).await;
                 assign_ids(&mut generated);
                 clips.extend(generated.iter().map(|ad| ad.clip.clone()));
                 self.generated.push((id.into(), key.into(), generated));
@@ -404,7 +416,7 @@ impl DeviceHub {
         // Ignore late reports from the programme as well as late resolutions
         // after another LOAD or STOP. The ordered worker runs receiver JS off-hub.
         c.generation += 1;
-        let mut job = Resolution::new(c.generation, request, ads);
+        let mut job = Resolution::new(c.generation, request, ads, stitched.main.start_time);
         job.groups = groups;
         if c.player_state == PlayerState::Playing && !stitched.post {
             self.player
@@ -462,8 +474,7 @@ impl DeviceHub {
                         .iter()
                         .find(|br| br["id"] == clip.status.break_id)
                 })
-                .and_then(|br| br["position"].as_f64())
-                .filter(|t| *t >= 0.)
+                .map(|br| break_position(br, stitched.main.start_time))
                 .unwrap_or(stitched.main.start_time);
             stitched.active_tracking = stitched
                 .generated
@@ -549,7 +560,8 @@ impl DeviceHub {
                     // Invalidate duplicate failures before the worker fetches
                     // a replacement. A later stop or load cancels its result.
                     c.generation += 1;
-                    let mut job = Resolution::new(c.generation, 0, &info.ads);
+                    let mut job =
+                        Resolution::new(c.generation, 0, &info.ads, stitched.main.start_time);
                     job.replacement = Some(Replacement {
                         break_id: status.break_id.clone(),
                         clip_id: status.break_clip_id.clone(),

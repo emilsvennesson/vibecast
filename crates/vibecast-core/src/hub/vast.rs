@@ -71,7 +71,7 @@ impl From<reqwest::Error> for Failure {
 struct Errors(Vec<String>);
 
 impl Errors {
-    fn collect(&mut self, node: Node<'_, '_>) {
+    fn collect(&mut self, node: Node<'_, '_>, content_time: f64) {
         let remaining = 32 - self.0.len();
         self.0.extend(
             node.children()
@@ -79,7 +79,7 @@ impl Errors {
                 .filter_map(|n| n.text().map(str::trim))
                 .filter(|url| valid_url(url))
                 .take(remaining)
-                .map(str::to_owned),
+                .map(|url| content_url(url, content_time)),
         );
     }
 
@@ -108,21 +108,32 @@ fn request_macros(mut url: String) -> String {
     url
 }
 
-fn playhead(urls: &mut [String], position: f64) {
-    for url in urls.iter_mut().filter(|url| url.contains("[ADPLAYHEAD]")) {
-        let ms = (position * 1000.).round() as u64;
-        let clock = format!(
-            "{:02}%3A{:02}%3A{:02}.{:03}",
-            ms / 3_600_000,
-            ms / 60_000 % 60,
-            ms / 1000 % 60,
-            ms % 1000
-        );
-        *url = url.replace("[ADPLAYHEAD]", &clock);
+fn clock(position: f64) -> String {
+    let ms = (position * 1000.).round() as u64;
+    format!(
+        "{:02}%3A{:02}%3A{:02}.{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+fn content_url(url: &str, position: f64) -> String {
+    if url.contains("[CONTENTPLAYHEAD]") {
+        url.replace("[CONTENTPLAYHEAD]", &clock(position))
+    } else {
+        url.to_owned()
     }
 }
 
-async fn response(request: &Value) -> Result<String, Failure> {
+fn playhead(urls: &mut [String], position: f64) {
+    for url in urls.iter_mut().filter(|url| url.contains("[ADPLAYHEAD]")) {
+        *url = url.replace("[ADPLAYHEAD]", &clock(position));
+    }
+}
+
+async fn response(request: &Value, content_time: f64) -> Result<String, Failure> {
     if let Some(xml) = request["adsResponse"].as_str() {
         return (xml.len() <= MAX_XML)
             .then(|| xml.to_owned())
@@ -137,7 +148,7 @@ async fn response(request: &Value) -> Result<String, Failure> {
         .redirect(reqwest::redirect::Policy::limited(3))
         .timeout(Duration::from_secs(4))
         .build()?;
-    let url = request_macros(url.to_owned());
+    let url = request_macros(content_url(url, content_time));
     if !valid_url(&url) {
         return Err(Failure::Wrapper);
     }
@@ -273,7 +284,7 @@ pub(super) async fn schedule(media: &mut PlaybackMedia) -> Deferred {
     if !ads.breaks.is_empty() || !ads.break_clips.is_empty() {
         return Deferred::default();
     }
-    let Ok(xml) = response(&request).await else {
+    let Ok(xml) = response(&request, media.start_time).await else {
         return Deferred::default();
     };
     vmap(&xml, media.duration, ads)
@@ -412,6 +423,7 @@ impl Cue {
 #[derive(Clone, Default)]
 pub(super) struct Tracking {
     errors: Errors,
+    content_time: f64,
     events: Vec<(Cue, String, u32)>,
     group: Option<uuid::Uuid>,
     duration: f64,
@@ -453,7 +465,8 @@ impl Tracking {
         }
         if let Some(url) = node.text().map(str::trim).filter(|s| valid_url(s)) {
             if let Some(cue) = Cue::parse(node) {
-                self.events.push((cue, url.into(), sequence));
+                self.events
+                    .push((cue, content_url(url, self.content_time), sequence));
             }
         }
     }
@@ -733,7 +746,7 @@ fn linear_ad(
     tracking
         .events
         .retain(|(_, _, scope)| *scope == 0 || *scope == sequence);
-    tracking.errors.collect(ad);
+    tracking.errors.collect(ad, tracking.content_time);
     tracking.duration = duration;
     tracking.collect(ad, Some(linear));
     Ok(Ad {
@@ -802,10 +815,13 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    pub(super) async fn resolve(&mut self, request: Value) -> Vec<Ad> {
+    pub(super) async fn resolve(&mut self, request: Value, content_time: f64) -> Vec<Ad> {
         self.document(
             request,
-            Tracking::default(),
+            Tracking {
+                content_time,
+                ..Default::default()
+            },
             Rules {
                 depth: 0,
                 multiple: true,
@@ -847,16 +863,17 @@ impl<'a> Resolver<'a> {
             return vec![];
         }
         self.requests -= 1;
-        let xml = match tokio::time::timeout_at(self.deadline, response(&request))
-            .await
-            .unwrap_or(Err(Failure::Timeout))
-        {
-            Ok(xml) => xml,
-            Err(code) => {
-                tracking.errors.report(code, self.failures);
-                return vec![];
-            }
-        };
+        let xml =
+            match tokio::time::timeout_at(self.deadline, response(&request, tracking.content_time))
+                .await
+                .unwrap_or(Err(Failure::Timeout))
+            {
+                Ok(xml) => xml,
+                Err(code) => {
+                    tracking.errors.report(code, self.failures);
+                    return vec![];
+                }
+            };
         let Some(doc) = parse(&xml) else {
             let code = if xml.trim().is_empty() {
                 Failure::NoAd
@@ -888,7 +905,7 @@ impl<'a> Resolver<'a> {
             }
         }
         if pod.is_empty() && singles.is_empty() {
-            tracking.errors.collect(root);
+            tracking.errors.collect(root, tracking.content_time);
             tracking.errors.report(Failure::NoAd, self.failures);
             return vec![];
         }
@@ -953,13 +970,13 @@ impl<'a> Resolver<'a> {
                 }
                 Err(err) => {
                     let mut errors = parent.errors.clone();
-                    errors.collect(inline);
+                    errors.collect(inline, parent.content_time);
                     errors.report(err, self.failures);
                 }
             }
         } else if let Some(w) = child(ad, "Wrapper") {
             let mut tracking = parent.clone();
-            tracking.errors.collect(w);
+            tracking.errors.collect(w, tracking.content_time);
             if rules.depth == 5 {
                 tracking.errors.report(Failure::Limit, self.failures);
             } else if let Some(url) = text(w, "VASTAdTagURI") {
@@ -985,7 +1002,7 @@ mod tests {
 
     async fn resolve_fixture(request: Value, caps: &PlayerCapabilities) -> (Vec<Ad>, Vec<String>) {
         let mut errors = vec![];
-        let clips = Resolver::new(caps, &mut errors).resolve(request).await;
+        let clips = Resolver::new(caps, &mut errors).resolve(request, 0.).await;
         (clips, errors)
     }
 
@@ -1149,7 +1166,7 @@ mod tests {
         let caps = PlayerCapabilities::default();
         let mut errors = vec![];
         let mut resolver = Resolver::new(&caps, &mut errors);
-        let clips = resolver.resolve(json!({"adsResponse": xml})).await;
+        let clips = resolver.resolve(json!({"adsResponse": xml}), 0.).await;
         assert_eq!(clips.len(), 2);
         assert!(clips[0].reserves.available());
         let mut failures = vec![];
@@ -1330,7 +1347,7 @@ mod tests {
             ..Default::default()
         };
         t.collect_linear(doc.root_element(), 0);
-        t.errors.collect(doc.root_element());
+        t.errors.collect(doc.root_element(), 0.);
         t.report(PlayerState::Playing, 1., false);
         assert_eq!(
             t.report(PlayerState::Paused, 3723.004, false),

@@ -568,8 +568,14 @@ The host expands [`[ADPLAYHEAD]`](https://iabtechlab.com/wp-content/uploads/2019
 from the latest confirmed creative position before tracking interception.
 Completion uses the creative duration. Ad tag and tracking requests expand
 [`[TIMESTAMP]` and `[CACHEBUSTING]`](https://iabtechlab.com/wp-content/uploads/2019/04/VAST_4.2_final_23April2019.pdf#page=86)
-at dispatch using UTC and a random eight-digit number. Other macros such as
-`[CONTENTPLAYHEAD]` remain unresolved.
+at dispatch using UTC and a random eight-digit number.
+[`[CONTENTPLAYHEAD]`](https://iabtechlab.com/wp-content/uploads/2019/04/VAST_4.2_final_23April2019.pdf#page=87)
+uses the programme start position for the initial VMAP request and the
+break's insertion point for VAST tags, wrapper requests and tracking.
+A post-roll uses the reported programme end. The simulated sender verifies
+that a seek to 47 seconds resolves a replacement wrapper and an error beacon
+at the 45-second insertion point. Repeated mid-rolls report their own
+programme positions alongside the ad clock.
 
 [VAST error URLs](https://iabtechlab.com/wp-content/uploads/2022/09/VAST_4.3.pdf#page=30)
 use the same receiver tracking interceptor and HTTP delivery. The host
