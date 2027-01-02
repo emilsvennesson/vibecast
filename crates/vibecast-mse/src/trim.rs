@@ -514,8 +514,8 @@ fn piece(
     let mut moof = original.clone();
     let traf = moof.traf.first_mut()?;
     // Sample-indexed auxiliary boxes would also need to be sliced.
-    if init.protection.is_some() {
-        cenc::retain_samples(traf, from.map_or(0, |s| s.index), count)?;
+    if let Some(protection) = &init.protection {
+        protection.retain_samples(traf, from.map_or(0, |s| s.index), count)?;
     } else if !traf.sbgp.is_empty()
         || !traf.sgpd.is_empty()
         || !traf.subs.is_empty()
@@ -563,7 +563,7 @@ pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
     let mut bytes = Vec::new();
     moof.encode(&mut bytes).ok()?;
     moof.traf[0].trun[0].data_offset = Some(i32::try_from(bytes.len() + 8).ok()?);
-    if moof.traf[0].senc.is_some() {
+    if !moof.traf[0].saio.is_empty() {
         let [saio] = moof.traf[0].saio.as_mut_slice() else {
             return None;
         };

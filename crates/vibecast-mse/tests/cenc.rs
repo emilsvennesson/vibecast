@@ -635,3 +635,42 @@ fn clear_track_with_version_one_pssh_still_plays() {
     assert!(!source.has_encrypted_media());
     assert!(source.read(source.entry()).is_some());
 }
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn inline_edits_preserve_optional_tables_and_sample_records() {
+    for (kind, start, end, keep) in [("audio", 0.512, 1.024, 26..50), ("video", 0., 0.5, 0..12)] {
+        let input = clip(kind);
+        let samples = records(&input[offset(&input, b"moof")..]).0;
+        let expected = &samples[keep];
+        for (sizes, offsets) in [(false, false), (true, false), (false, true)] {
+            let mut bytes = input.clone();
+            for (present, tag) in [(sizes, b"saiz"), (offsets, b"saio")] {
+                if !present {
+                    let pos = offset(&input, tag);
+                    bytes[pos + 4..pos + 8].copy_from_slice(b"free");
+                }
+            }
+            let source = Presentation::default();
+            source
+                .append_window(kind, &bytes, vibecast_mse::TimeRange { start, end })
+                .unwrap();
+            let output = first_segment(&source);
+            let moof = Moof::decode(&mut output.as_slice()).unwrap();
+            let traf = &moof.traf[0];
+            assert_eq!(traf.saiz.len(), usize::from(sizes));
+            assert_eq!(traf.saio.len(), usize::from(offsets));
+            let data = &traf.senc.as_ref().unwrap().data;
+            assert_eq!(data[..4], (expected.len() as u32).to_be_bytes());
+            assert!(data[4..].iter().eq(expected.iter().flat_map(|s| s.1)));
+            assert!(box_bytes(&output, b"mdat")[8..]
+                .iter()
+                .eq(expected.iter().flat_map(|s| s.0)));
+            let replay = Presentation::default();
+            replay
+                .append(kind, &input[..offset(&input, b"sidx")])
+                .unwrap();
+            replay.append(kind, &output).unwrap();
+        }
+    }
+}

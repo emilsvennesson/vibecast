@@ -337,7 +337,6 @@ impl Protection {
         for run in &traf.trun {
             for sample in run.samples.iter() {
                 let before = input.len();
-                input = input.get(self.iv_size..)?;
                 let size = match sizes {
                     Some(s) if s.default_sample_info_size == 0 => {
                         Some(*s.sample_info_size.get(index)?)
@@ -346,22 +345,20 @@ impl Protection {
                     None => None,
                 }
                 .map(usize::from);
-                if subsamples.unwrap_or_else(|| size.is_some_and(|n| n > self.iv_size)) {
-                    let pairs = u16::decode(&mut input).ok()?;
+                let has_pairs =
+                    subsamples.unwrap_or_else(|| size.is_some_and(|n| n > self.iv_size));
+                let mut pairs = self.read_record(&mut input, has_pairs)?;
+                if !pairs.is_empty() {
                     let mut length = 0u64;
-                    for _ in 0..pairs {
-                        length += u64::from(u16::decode(&mut input).ok()?);
-                        length += u64::from(u32::decode(&mut input).ok()?);
+                    while !pairs.is_empty() {
+                        length += u64::from(u16::decode(&mut pairs).ok()?);
+                        length += u64::from(u32::decode(&mut pairs).ok()?);
                     }
-                    if pairs != 0
-                        && length
-                            != u64::from(
-                                sample
-                                    .size
-                                    .or(traf.tfhd.default_sample_size)
-                                    .unwrap_or(default_size),
-                            )
-                    {
+                    let sample_size = sample
+                        .size
+                        .or(traf.tfhd.default_sample_size)
+                        .unwrap_or(default_size);
+                    if length != u64::from(sample_size) {
                         return None;
                     }
                 }
@@ -381,7 +378,7 @@ pub(super) fn editable(mut moof: &[u8]) -> Option<()> {
     while !moof.is_empty() {
         let (tag, mut body) = next(&mut moof)?;
         match &tag {
-            b"mfhd" => (),
+            b"mfhd" | b"free" => (),
             b"traf" => {
                 while !body.is_empty() {
                     let (tag, _) = next(&mut body)?;
@@ -394,6 +391,7 @@ pub(super) fn editable(mut moof: &[u8]) -> Option<()> {
                             | b"sbgp"
                             | b"saiz"
                             | b"saio"
+                            | b"free"
                             | b"senc"
                     ) {
                         return None;
@@ -435,51 +433,59 @@ fn records_offset(moof: &[u8], raw: &[u8]) -> Option<u64> {
     Some((records.as_ptr() as usize - moof.as_ptr() as usize) as u64)
 }
 
-pub(super) fn retain_samples(traf: &mut Traf, skip: usize, count: usize) -> Option<()> {
-    let [sizes] = traf.saiz.as_mut_slice() else {
-        return None;
-    };
-    let senc = traf.senc.as_mut()?;
-    let total = sizes.sample_count as usize;
-    let end = skip.checked_add(count.min(total.checked_sub(skip)?))?;
-    let offset = |index: usize| {
-        if sizes.default_sample_info_size == 0 {
-            sizes
-                .sample_info_size
-                .get(..index)?
-                .iter()
-                .try_fold(4usize, |sum, &n| sum.checked_add(usize::from(n)))
-        } else {
-            index
-                .checked_mul(usize::from(sizes.default_sample_info_size))?
-                .checked_add(4)
+impl Protection {
+    // Consume one IV and return the clear/encrypted byte-count pairs.
+    fn read_record<'a>(&self, input: &mut &'a [u8], subsamples: bool) -> Option<&'a [u8]> {
+        *input = input.get(self.iv_size..)?;
+        if !subsamples {
+            return Some(&[]);
         }
-    };
-    let records = offset(skip)?..offset(end)?;
-    let retained = u32::try_from(end - skip).ok()?;
-    let mut data = retained.to_be_bytes().to_vec();
-    data.extend_from_slice(senc.data.get(records)?);
-    senc.data = data;
-    if sizes.default_sample_info_size == 0 {
-        sizes.sample_info_size = sizes.sample_info_size.get(skip..end)?.to_vec();
+        let count = usize::from(u16::decode(input).ok()?);
+        let (pairs, rest) = input.split_at_checked(count * 6)?;
+        *input = rest;
+        Some(pairs)
     }
-    sizes.sample_count = retained;
-    // Keep the description table and its indices. Intersect each mapping
-    // run with the retained sample interval, including ungrouped samples.
-    for group in &mut traf.sbgp {
-        if group.grouping_type != FourCC::new(b"seig") {
-            return None;
+
+    pub(super) fn retain_samples(&self, traf: &mut Traf, skip: usize, count: usize) -> Option<()> {
+        let senc = traf.senc.as_mut()?;
+        let mut input = senc.data.as_slice();
+        let total = u32::decode(&mut input).ok()? as usize;
+        let end = skip.checked_add(count.min(total.checked_sub(skip)?))?;
+        let mut advance = |n: usize| {
+            for _ in 0..n {
+                self.read_record(&mut input, senc.use_subsamples)?;
+            }
+            Some(senc.data.len() - input.len())
+        };
+        let records = advance(skip)?..advance(end - skip)?;
+        let retained = u32::try_from(end - skip).ok()?;
+        let mut data = retained.to_be_bytes().to_vec();
+        data.extend_from_slice(senc.data.get(records)?);
+        senc.data = data;
+        if let Some(sizes) = traf.saiz.first_mut() {
+            if sizes.default_sample_info_size == 0 {
+                sizes.sample_info_size = sizes.sample_info_size.get(skip..end)?.to_vec();
+            }
+            sizes.sample_count = retained;
         }
-        let mut start = 0u64;
-        group.entries.retain_mut(|run| {
-            let stop = start + u64::from(run.sample_count);
-            run.sample_count = stop.min(end as u64).saturating_sub(start.max(skip as u64)) as u32;
-            start = stop;
-            run.sample_count != 0
-        });
-        if start > total as u64 {
-            return None;
+        // Keep the description table and its indices. Intersect each mapping
+        // run with the retained sample interval, including ungrouped samples.
+        for group in &mut traf.sbgp {
+            if group.grouping_type != FourCC::new(b"seig") {
+                return None;
+            }
+            let mut start = 0u64;
+            group.entries.retain_mut(|run| {
+                let stop = start + u64::from(run.sample_count);
+                run.sample_count =
+                    stop.min(end as u64).saturating_sub(start.max(skip as u64)) as u32;
+                start = stop;
+                run.sample_count != 0
+            });
+            if start > total as u64 {
+                return None;
+            }
         }
+        Some(())
     }
-    Some(())
 }

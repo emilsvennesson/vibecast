@@ -188,7 +188,9 @@ The CENC integration tests use the pinned encrypted AAC and AVC clips.
 They compare each emitted initialization and all media fragments byte for
 byte with the input, verify DASH key IDs and PSSH boxes and reject invalid
 sample metadata. For removal and shifted append windows they compare each
-retained sample and encryption record to the original. Unsupported splices
+retained sample and encryption record to the original. Inline AAC and AVC
+cuts are also reappended with each combination of optional offset and
+size tables. Unsupported splices
 must leave the buffered fragment intact. A combined fixture tests splitting
 two protected tracks, rejecting a corrupt second track and reappending each
 output. These tests require no license or content keys and do not exercise

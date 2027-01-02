@@ -19,8 +19,10 @@ PSSH boxes under their system UUIDs. The parser accepts inline version 0
 `senc` records or auxiliary records addressed by `saiz` and `saio` within
 the same track fragment. It checks record boundaries, 8- or 16-byte IVs,
 sample counts and subsample sizes. When both forms are present their
-offsets and sizes must agree. Fragments with only one form can pass
-through intact. Edits that require rebuilding both forms remain unsupported. The tests verify 8-byte IVs, subsample mappings, distinct audio
+offsets and sizes must agree. Inline records can be edited with either, both or
+neither auxiliary table present. Edits preserve the original choice of
+tables. Fragments with only auxiliary records pass through intact and
+cannot yet be edited. The tests verify 8-byte IVs, subsample mappings, distinct audio
 and video KIDs and rejection of corrupt metadata. See the [test command](tools/wpt/README.md).
 
 For supported single-track fragments, removal and append windows keep each
