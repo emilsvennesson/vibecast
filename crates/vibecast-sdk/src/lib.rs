@@ -100,8 +100,8 @@ pub use types::{
 
 // Re-export the Cast protocol types apps need so they depend on this crate only.
 pub use cast_messages::{
-    IdleReason, LoadRequest, MediaImage, MediaInfo, MediaMetadata, PlayerState, QueueItem,
-    StreamType, Track, TrackType,
+    DisconnectReason, IdleReason, LoadRequest, MediaImage, MediaInfo, MediaMetadata, PlayerState,
+    QueueItem, StreamType, Track, TrackType,
 };
 
 // Re-export the HTTP header types used in the license proxy API so app crates
@@ -341,6 +341,16 @@ pub trait AppSession: Send + Sync {
 
     /// Called when a sender leaves the app transport.
     async fn on_sender_disconnected(&self, _ctx: &AppContext, _sender_id: &str) {}
+
+    /// Reason-aware variant of the disconnect callback.
+    async fn on_sender_disconnected_with_reason(
+        &self,
+        ctx: &AppContext,
+        sender_id: &str,
+        _reason: DisconnectReason,
+    ) {
+        self.on_sender_disconnected(ctx, sender_id).await;
+    }
 
     /// Customize an upstream media request, including child playlists.
     async fn network_request(

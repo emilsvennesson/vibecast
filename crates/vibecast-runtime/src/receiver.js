@@ -897,7 +897,7 @@
       const senderId = event.senderId;
       const connected = event.type === "SENDER_CONNECTED";
       const change = connected ? new SenderConnectedEvent(senderId,event.userAgent)
-        : new SenderDisconnectedEvent(senderId,senders.get(senderId)?.userAgent);
+        : new SenderDisconnectedEvent(senderId,senders.get(senderId)?.userAgent,event.reason);
       if (connected) senders.set(senderId, {id: senderId, userAgent:change.userAgent});
       else senders.delete(senderId);
       const callback = event.type === "SENDER_CONNECTED" ? "onSenderConnected" : "onSenderDisconnected";

@@ -19,6 +19,7 @@ from urllib.request import Request, urlopen
 
 from pychromecast.controllers import BaseController
 from pychromecast.error import RequestFailed
+from pychromecast.socket_client import NS_CONNECTION
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect as websocket
 from websockets.sync.server import serve
@@ -1512,6 +1513,11 @@ def exercise_load(cast, origin, cast_port):
             wait_for("decoded media", lambda: mc.status.current_time > 1)
         with connect("127.0.0.1", cast_port) as peer:
             peer.media_controller.block_until_active(timeout=5)
+            # An unknown connection extension must not unsubscribe this sender.
+            peer.socket_client.send_message(
+                peer.status.transport_id, NS_CONNECTION, {"type": "FIXTURE_EXTENSION"},
+                no_add_request_id=True,
+            )
             status = media_request(peer, "GET_STATUS")
             current = status["status"][0]
             assert current["media"]["contentId"] == item

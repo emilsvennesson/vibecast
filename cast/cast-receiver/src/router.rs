@@ -3,7 +3,7 @@ use crate::DeviceIdentity;
 use async_trait::async_trait;
 use cast_messages::*;
 use cast_proto::CastMessage;
-use cast_transport::{namespace as ns, ConnectionHandle, ServerEvent};
+use cast_transport::{namespace as ns, ConnectionHandle, DisconnectCause, ServerEvent};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -231,6 +231,10 @@ pub trait Handler: Send + Sync + 'static {
         volume: Volume,
     ) -> Result<Application, SessionError>;
     async fn event(&mut self, session: &str, event: Event);
+    /// Override to observe the reason. Existing handlers still receive Disconnected.
+    async fn disconnected(&mut self, session: &str, sender: Sender, _reason: DisconnectReason) {
+        self.event(session, Event::Disconnected(sender)).await;
+    }
     async fn next_input(&mut self) -> Self::Input {
         std::future::pending().await
     }
@@ -313,7 +317,16 @@ impl<H: Handler> Router<H> {
         if self.pending.as_ref().is_some_and(|p| p.connection == id) {
             self.pending = None;
         }
-        self.connections.remove(&id);
+        let reason = match self
+            .connections
+            .remove(&id)
+            .and_then(|h| h.disconnect_cause())
+        {
+            Some(DisconnectCause::Eof) => DisconnectReason::TransportClosed,
+            Some(DisconnectCause::Reset) => DisconnectReason::TransportAborted,
+            Some(DisconnectCause::Framing) => DisconnectReason::Error,
+            _ => DisconnectReason::Unknown,
+        };
         self.subscriptions.retain(|(conn, _), _| *conn != id);
         for (sid, session) in &self.sessions {
             let mut gone = Vec::new();
@@ -328,7 +341,7 @@ impl<H: Handler> Router<H> {
                 })
             });
             for sender in gone {
-                self.host.event(sid, Event::Disconnected(sender)).await;
+                self.host.disconnected(sid, sender, reason).await;
             }
         }
     }
@@ -358,9 +371,10 @@ impl<H: Handler> Router<H> {
                     self.subscriptions
                         .insert((conn_id, source), RECEIVER_0.to_string());
                 }
-                _ => {
+                Ok(ConnectionMessage::Close(_)) => {
                     self.subscriptions.remove(&(conn_id, source));
                 }
+                Err(_) => (),
             },
             ns::RECEIVER => self.handle_receiver(conn_id, &source, payload).await,
             ns::DISCOVERY => {
@@ -596,21 +610,28 @@ impl<H: Handler> Router<H> {
             id: message.source_id,
         };
         let event = if message.namespace == ns::CONNECTION {
-            if let Ok(ConnectionMessage::Connect(request)) =
-                serde_json::from_value::<ConnectionMessage>(data)
-            {
-                session.peers.send_modify(|p| {
-                    p.entry(sender.clone()).or_insert_with(|| Peer {
-                        handle: handle.clone(),
-                        user_agent: request.user_agent.map(Arc::from),
+            match serde_json::from_value::<ConnectionMessage>(data) {
+                Ok(ConnectionMessage::Connect(request)) => {
+                    session.peers.send_modify(|p| {
+                        p.entry(sender.clone()).or_insert_with(|| Peer {
+                            handle: handle.clone(),
+                            user_agent: request.user_agent.map(Arc::from),
+                        });
                     });
-                });
-                Event::Connected(sender)
-            } else {
-                session.peers.send_modify(|p| {
-                    p.remove(&sender);
-                });
-                Event::Disconnected(sender)
+                    Event::Connected(sender)
+                }
+                Ok(ConnectionMessage::Close(_)) => {
+                    if session
+                        .peers
+                        .send_if_modified(|p| p.remove(&sender).is_some())
+                    {
+                        self.host
+                            .disconnected(&id, sender, DisconnectReason::RequestedBySender)
+                            .await;
+                    }
+                    return;
+                }
+                Err(_) => return,
             }
         } else if session.app.namespaces.contains(&message.namespace)
             && session.peers.borrow().contains_key(&sender)

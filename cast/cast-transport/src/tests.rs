@@ -161,16 +161,33 @@ async fn non_local_messages_are_forwarded_as_events() {
 
 #[tokio::test]
 async fn dropping_client_emits_disconnected() {
-    let (client, mut events, _handle) = connect(dummy_auth()).await;
+    let (client, mut events, handle) = connect(dummy_auth()).await;
+    assert_eq!(handle.disconnect_cause(), None);
     drop(client);
 
     match events.recv().await.unwrap() {
         ServerEvent::Disconnected { id, peer } => {
             assert_eq!(id, 1);
             assert_eq!(&*peer, "test-peer");
+            assert_eq!(handle.disconnect_cause(), Some(crate::DisconnectCause::Eof));
         }
         other => panic!("expected Disconnected, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn invalid_frame_reports_protocol_failure() {
+    use tokio::io::AsyncWriteExt;
+    let (mut client, mut events, handle) = connect(dummy_auth()).await;
+    client.get_mut().write_all(&[0; 4]).await.unwrap();
+    assert!(matches!(
+        events.recv().await,
+        Some(ServerEvent::Disconnected { .. })
+    ));
+    assert_eq!(
+        handle.disconnect_cause(),
+        Some(crate::DisconnectCause::Framing)
+    );
 }
 
 #[tokio::test]

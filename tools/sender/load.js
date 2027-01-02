@@ -21,7 +21,8 @@ context.addEventListener("SENDER_CONNECTED", event => {
     connected.add(sender.id);
 });
 context.addEventListener("SENDER_DISCONNECTED", event => {
-  if (event.userAgent === "PyChromecast" && !context.getSender(event.senderId) &&
+  if (event.reason === cast.framework.system.DisconnectReason.REQUESTED_BY_SENDER &&
+      event.userAgent === "PyChromecast" && !context.getSender(event.senderId) &&
       connected.delete(event.senderId)) disconnected++;
 });
 const breaks = player.getBreakManager();

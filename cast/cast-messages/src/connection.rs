@@ -57,3 +57,20 @@ pub enum ConnectionMessage {
     #[serde(rename = "CLOSE")]
     Close(CloseRequest),
 }
+
+/// Reason for a sender leaving an application, as reported to the receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
+pub enum DisconnectReason {
+    /// The sender explicitly closed the virtual connection.
+    RequestedBySender,
+    /// The peer closed the stream without a virtual close.
+    TransportClosed,
+    /// The peer reset the stream.
+    TransportAborted,
+    /// The transport rejected an invalid frame.
+    Error,
+    /// No reliable cause is available.
+    Unknown,
+}

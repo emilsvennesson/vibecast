@@ -133,7 +133,11 @@ now reports the user agent supplied by the sender's application CONNECT.
 Each virtual connection keeps its own value, independently of the configured
 receiver user agent. Both legacy and CAF connection and disconnection events
 use the same snapshot. An omitted user agent yields an empty string.
-Large message support remains disabled and disconnect reasons remain unknown.
+The [disconnect reason](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system#DisconnectReason)
+distinguishes an explicit virtual CLOSE, transport EOF, a peer reset and a
+protocol framing error. Other I/O failures remain UNKNOWN. Unsupported
+connection messages leave the subscription intact. Large message support
+remains disabled.
 The [load fixture](../tools/sender/load.js) checks two simultaneous senders
 and the removal of one before another connects.
 

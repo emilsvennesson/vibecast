@@ -4,8 +4,8 @@ mod vast;
 use async_trait::async_trait;
 use cast_media::{Command, MediaSession as Coordinator, PreloadKey};
 use cast_messages::{
-    IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, MediaInfo, MediaMetadata,
-    PlayerState, Volume,
+    DisconnectReason, IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, MediaInfo,
+    MediaMetadata, PlayerState, Volume,
 };
 use cast_receiver::{
     namespace as ns, Application, Channel, DeviceIdentity, Event, Handler, Sender, SessionError,
@@ -245,6 +245,7 @@ enum AppJob {
         sender_id: String,
     },
     SenderDisconnected {
+        reason: DisconnectReason,
         ctx: AppContext,
         sender_id: String,
     },
@@ -356,8 +357,13 @@ async fn run_app_session(
             AppJob::SenderConnected { ctx, sender_id } => {
                 app.on_sender_connected(&ctx, &sender_id).await;
             }
-            AppJob::SenderDisconnected { ctx, sender_id } => {
-                app.on_sender_disconnected(&ctx, &sender_id).await;
+            AppJob::SenderDisconnected {
+                ctx,
+                sender_id,
+                reason,
+            } => {
+                app.on_sender_disconnected_with_reason(&ctx, &sender_id, reason)
+                    .await;
             }
             AppJob::Message {
                 ctx,
@@ -860,6 +866,24 @@ impl Handler for DeviceHub {
         })
     }
 
+    async fn disconnected(&mut self, id: &str, sender: Sender, reason: DisconnectReason) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        let Some(sender_id) = session.sender_ids.remove(&sender) else {
+            return;
+        };
+        let ctx = Self::callback_context(session, None);
+        let _ = session
+            .jobs
+            .send(AppJob::SenderDisconnected {
+                ctx,
+                sender_id,
+                reason,
+            })
+            .await;
+    }
+
     async fn event(&mut self, id: &str, event: Event) {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
@@ -927,14 +951,8 @@ impl Handler for DeviceHub {
                     .await;
             }
             Event::Disconnected(sender) => {
-                let Some(sender_id) = session.sender_ids.remove(&sender) else {
-                    return;
-                };
-                let ctx = Self::callback_context(session, None);
-                let _ = session
-                    .jobs
-                    .send(AppJob::SenderDisconnected { ctx, sender_id })
-                    .await;
+                self.disconnected(id, sender, DisconnectReason::Unknown)
+                    .await
             }
             Event::Stopped => self.stop_session(id).await,
         }

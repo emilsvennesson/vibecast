@@ -715,8 +715,21 @@ impl AppSession for Session {
     }
 
     async fn on_sender_disconnected(&self, ctx: &AppContext, id: &str) {
+        self.on_sender_disconnected_with_reason(ctx, id, vibecast_sdk::DisconnectReason::Unknown)
+            .await;
+    }
+
+    async fn on_sender_disconnected_with_reason(
+        &self,
+        ctx: &AppContext,
+        id: &str,
+        reason: vibecast_sdk::DisconnectReason,
+    ) {
         let _ = self
-            .dispatch(ctx, json!({"type":"SENDER_DISCONNECTED","senderId":id}))
+            .dispatch(
+                ctx,
+                json!({"type":"SENDER_DISCONNECTED","senderId":id,"reason":reason}),
+            )
             .await;
     }
 

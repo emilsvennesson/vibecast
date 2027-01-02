@@ -5,7 +5,7 @@
 //! a sender concurrently with the read loop. Device-auth and heartbeat are
 //! answered locally; every other message is forwarded as a [`ServerEvent`].
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as _;
@@ -31,12 +31,26 @@ pub struct AuthMaterial {
     pub crl: Option<Vec<u8>>,
 }
 
+/// Why the transport stopped reading messages.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DisconnectCause {
+    /// The peer ended the stream.
+    Eof,
+    /// The peer reset the connection.
+    Reset,
+    /// A frame could not be decoded.
+    Framing,
+    /// No more specific cause is known.
+    Unknown,
+}
+
 /// A cloneable handle for sending messages to one connected sender.
 #[derive(Clone, Debug)]
 pub struct ConnectionHandle {
     id: u64,
     peer: Arc<str>,
     tx: mpsc::Sender<CastMessage>,
+    cause: Arc<OnceLock<DisconnectCause>>,
 }
 
 impl ConnectionHandle {
@@ -44,6 +58,12 @@ impl ConnectionHandle {
     #[must_use]
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    /// Available before the corresponding disconnected event is sent.
+    #[must_use]
+    pub fn disconnect_cause(&self) -> Option<DisconnectCause> {
+        self.cause.get().copied()
     }
 
     /// Best-effort peer address, for logging.
@@ -135,6 +155,7 @@ pub async fn run_connection<S>(
         id,
         peer: Arc::clone(&peer),
         tx,
+        cause: Arc::default(),
     };
 
     // Writer task: drains outbound messages onto the wire. Aborted on drop.
@@ -155,21 +176,27 @@ pub async fn run_connection<S>(
         return;
     }
 
-    loop {
+    let cause = loop {
         match reader.next().await {
             Some(Ok(message)) => {
                 if !dispatch(message, &auth, &handle, &events).await {
-                    break;
+                    break DisconnectCause::Unknown;
                 }
             }
-            Some(Err(FramingError::Io(_))) => break, // transport disconnect
+            Some(Err(FramingError::Io(err))) => {
+                break match err.kind() {
+                    std::io::ErrorKind::ConnectionReset => DisconnectCause::Reset,
+                    _ => DisconnectCause::Unknown,
+                }
+            }
             Some(Err(err)) => {
                 tracing::warn!(peer = %peer, error = %err, "framing error, closing");
-                break;
+                break DisconnectCause::Framing;
             }
-            None => break, // clean EOF
+            None => break DisconnectCause::Eof,
         }
-    }
+    };
+    let _ = handle.cause.set(cause);
 
     tracing::info!(peer = %peer, "connection closed");
     let _ = events.send(ServerEvent::Disconnected { id, peer }).await;

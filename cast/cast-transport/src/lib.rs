@@ -16,6 +16,8 @@ mod server;
 #[cfg(test)]
 mod tests;
 
-pub use connection::{run_connection, AuthMaterial, ConnectionHandle, ServerEvent};
+pub use connection::{
+    run_connection, AuthMaterial, ConnectionHandle, DisconnectCause, ServerEvent,
+};
 pub use error::CastError;
 pub use server::CastServer;
