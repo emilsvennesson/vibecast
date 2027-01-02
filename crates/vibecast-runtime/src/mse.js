@@ -484,7 +484,14 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   }
   function play(el) {
     const active = attached.get(el);
-    if (!active || active.sent) return false;
+    if (!active) return false;
+    if (el.ended) {
+      // The player released its load, but the MediaSource still owns the data.
+      active.sent = false;
+      el.ended = false;
+      if (el.currentTime >= el.duration) el.currentTime = 0;
+    }
+    if (active.sent) return false;
     active.requested = true;
     el.paused = false;
     start(active);

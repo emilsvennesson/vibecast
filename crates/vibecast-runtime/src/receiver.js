@@ -103,7 +103,7 @@
       await emit(new events.LiveStatusEvent("LIVE_ENDED",copyRange()));
   }
   let loading = false;
-  async function reportEvents(previous) {
+  async function reportEvents(previous, previousMedia) {
     const {playerState:status, currentTime:time, idleReason} = state;
     const before = previous.playerState;
     const element = type => emit(new events.MediaElementEvent(type,time));
@@ -119,13 +119,16 @@
         await element("PLAYING");
       }
       if (status === "PAUSED") await emit(new events.MediaPauseEvent(time,false));
-      if (status === "IDLE" && media) {
+      if (status === "IDLE" && previousMedia) {
         const reason = {FINISHED:"END_OF_STREAM", ERROR:"ERROR", INTERRUPTED:"INTERRUPTED"};
         if (idleReason === "FINISHED") await element("ENDED");
         await emit(new events.MediaFinishedEvent(time,reason[idleReason] ?? "STOPPED"));
-        loading = false;
-        tracks.reset(); liveRange = null;
-        media = publicId = null;
+        // An ended listener may have started a new load synchronously.
+        if (media === previousMedia) {
+          loading = false;
+          tracks.reset(); liveRange = null;
+          media = publicId = null;
+        }
       }
     }
     if (state.duration != null && previous.duration !== state.duration)
@@ -887,8 +890,9 @@
     } else if (event.type === "state") {
       const previous = state;
       state = event.data;
+      const previousMedia = media;
       reportMedia(previous.playerState);
-      await reportEvents(previous);
+      await reportEvents(previous, previousMedia);
     }
   };
 })();

@@ -65,10 +65,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, default=ROOT / "target/wpt" / REVISION)
     parser.add_argument("pages", nargs="*", help="HTML filenames under media-source (default all)")
-    parser.add_argument("--decode", action="store_true", help="decode static DASH tracks with ffprobe")
+    parser.add_argument("--decode", action=argparse.BooleanOptionalAction, default=True,
+                        help="decode static DASH tracks with ffprobe (default on)")
     args = parser.parse_args()
     if args.decode and not shutil.which("ffprobe"):
-        parser.error("--decode requires ffprobe")
+        parser.error("install ffprobe or use --no-decode for startup checks")
     checkout(args.checkout)
     root = args.checkout / "media-source"
     pages = [p.relative_to(root).as_posix() for p in root.rglob("*.html")

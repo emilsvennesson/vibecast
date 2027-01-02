@@ -507,8 +507,9 @@ the entire file in memory and does not provide MediaSource.
 
 The [WPT runner](../tools/wpt/README.md) runs upstream Media Source tests
 against the receiver runtime. Run `python3 tools/wpt/mse.py` from the
-repository root to see failures and incomplete pages. Add `--decode` to
-drive static DASH playback tests with frame timestamps from FFprobe.
+repository root to see failures and incomplete pages. Static DASH playback
+tests use decoded frame timestamps from FFprobe by default. Pass
+`--no-decode` for startup checks without FFprobe.
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
 accepts clear AVC and AAC-LC fMP4 in separate buffers or one multiplexed

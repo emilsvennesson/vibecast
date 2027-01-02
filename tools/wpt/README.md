@@ -1,10 +1,10 @@
 # Media Source Web Platform Tests
 
-Run from the repository root with Python 3 and the workspace Rust toolchain.
+Run from the repository root with Python 3.9+, FFprobe and the workspace Rust toolchain.
 
 ```sh
 python3 tools/wpt/mse.py
-python3 tools/wpt/mse.py URL-createObjectURL.html
+python3 tools/wpt/mse.py --no-decode URL-createObjectURL.html
 python3 tools/wpt/mse.py --decode mediasource-play.html mediasource-config-change-mp4-av-framesize.html
 python3 tools/wpt/mse.py mediasource-closed.html mediasource-remove.html
 ```
@@ -28,8 +28,9 @@ The default run discovers HTML testharness pages recursively and generates
 window wrappers for .window.js and .any.js. This is a compatibility probe.
 It excludes visual reftests, worker variants and the HTTPS WPT server.
 
-The default mode stops after receiver startup. Add `--decode` with FFprobe
-on PATH to drive pending playback tests. For a single autoplay load with
+The default mode uses FFprobe on PATH to drive pending playback tests.
+Use `--no-decode` to stop after receiver startup. The runner follows up
+to four consecutive loads, including replays. For each autoplay load with
 continuous buffered media and a static MPD, the test player reads the
 generated initialization and media segments for each DASH representation.
 FFprobe decodes each track from a temporary file. The runner checks frame

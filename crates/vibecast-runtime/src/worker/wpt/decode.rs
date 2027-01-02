@@ -7,9 +7,21 @@ use vibecast_mse::Presentation;
 
 pub(super) fn play(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     ctx.drain_jobs().map_err(|_| Error::Script)?;
-    if !ctx.eval::<bool, _>("!!globalThis.wptReport && !wptReport.complete")? {
-        return Ok(None);
+    let mut total = 0;
+    // Allow replay and subsequent loads, bounding work for looping pages.
+    for _ in 0..4 {
+        if !ctx.eval::<bool, _>("!!globalThis.wptReport && !wptReport.complete")? {
+            break;
+        }
+        let Some(count) = play_load(ctx, host)? else {
+            break;
+        };
+        total += count;
     }
+    Ok((total > 0).then_some(total))
+}
+
+fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     let actions: String = ctx.eval("__take()")?;
     let response: Value = serde_json::from_str(&actions).map_err(|_| Error::Invalid)?;
     let Some([load]) = response["actions"].as_array().map(Vec::as_slice) else {
