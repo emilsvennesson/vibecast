@@ -13,6 +13,7 @@ PROFILE = {
     "keySystem": "example.fixture",
     "configuration": {
         "initDataTypes": ["cenc"],
+        "audioCapabilities": [{"contentType": "audio/mp4;codecs=mp4a.40.2", "encryptionScheme": "cenc"}],
         "videoCapabilities": [{"contentType": "video/mp4;codecs=avc1.4d401e", "encryptionScheme": "cenc"}],
         "persistentState": "not-allowed",
         "distinctiveIdentifier": "not-allowed",
@@ -25,8 +26,8 @@ SECURE = {
         **PROFILE["configuration"],
         "videoCapabilities": [{**PROFILE["configuration"]["videoCapabilities"][0],
                                "robustness": "HW_SECURE_DECODE"}],
-        "audioCapabilities": [{"contentType": "audio/mp4;codecs=mp4a.40.2",
-                               "robustness": "SW_SECURE_CRYPTO", "encryptionScheme": "cenc"}],
+        "audioCapabilities": [{**PROFILE["configuration"]["audioCapabilities"][0],
+                               "robustness": "SW_SECURE_CRYPTO"}],
     },
 }
 
@@ -39,8 +40,7 @@ PERSISTENT = {
 
 CLEAR_KEY = {
     "keySystem": "org.w3.clearkey",
-    "configuration": {**PROFILE["configuration"], "initDataTypes": ["keyids"],
-                      "audioCapabilities": [{"contentType": "audio/mp4;codecs=mp4a.40.2", "encryptionScheme": "cenc"}]},
+    "configuration": {**PROFILE["configuration"], "initDataTypes": ["keyids"]},
 }
 
 

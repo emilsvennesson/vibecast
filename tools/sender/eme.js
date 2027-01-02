@@ -13,7 +13,13 @@ async function rejects(promise,name) {
     videoCapabilities:[{contentType:type,encryptionScheme:"cenc",robustness:"HW_SECURE_DECODE"}],
     audioCapabilities:[{contentType:'audio/mp4; codecs="mp4a.40.2"',robustness:"SW_SECURE_CRYPTO"}],
   };
-  const request = navigator.requestMediaKeySystemAccess("example.fixture",[candidate]);
+  // The player registered its default profile first. Prefer the receiver's
+  // earlier joint choice even when both tracks have supported fallbacks.
+  const request = navigator.requestMediaKeySystemAccess("example.fixture",[{
+    ...candidate,
+    videoCapabilities:[...candidate.videoCapabilities,{contentType:type}],
+    audioCapabilities:[...candidate.audioCapabilities,{contentType:candidate.audioCapabilities[0].contentType}],
+  }]);
   if (!location.search) {
     await rejects(request,"SecurityError");
     if (document.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("policy");

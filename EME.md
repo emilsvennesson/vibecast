@@ -96,7 +96,16 @@ The [Window binding](crates/vibecast-runtime/src/eme.js) exposes
 documents. The [independent configuration selector](crates/vibecast-eme/src/lib.rs)
 matches candidates in order against individual profiles. Each profile must
 describe capabilities that work together, including codec, encryption
-scheme, robustness, session types and permitted storage. The selector uses
+scheme, robustness, session types and permitted storage. For the first
+satisfiable candidate, vibecast compares the valid profiles in
+[EME configuration order](https://www.w3.org/TR/encrypted-media-2/#get-supported-configuration-and-consent).
+It considers initialization data types, then video, then audio. At the
+first difference it prefers the profile retaining the earlier requested
+entry. Registration order breaks ties. This lets a receiver request a
+specific robustness level followed by a default fallback without losing
+the preferred level to a player that lists its default profile first.
+
+The selector uses
 the [WHATWG MIME parser](https://github.com/servo/rust-url/tree/main/data-url)
 and preserves the caller's original content type in `getConfiguration()`.
 Only single-codec capability entries are currently supported.

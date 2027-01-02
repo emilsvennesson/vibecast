@@ -78,10 +78,24 @@ pub fn select(
         return Err(AccessError::InvalidRequest);
     }
     for candidate in candidates {
+        // In EME order (init data, video, audio), prefer the joint profile
+        // retaining the earliest requested entry where the profiles differ.
+        let mut best = None;
+        let mut retained = Vec::new();
         for profile in profiles.iter().filter(|p| p.key_system == key_system) {
-            if let Some(selected) = candidate.supported_by(&profile.configuration) {
+            let Some((selected, matches)) = candidate.supported_by(&profile.configuration) else {
+                continue;
+            };
+            if matches.iter().all(|&supported| supported) {
                 return Ok(selected);
             }
+            if matches > retained {
+                best = Some(selected);
+                retained = matches;
+            }
+        }
+        if let Some(selected) = best {
+            return Ok(selected);
         }
     }
     Err(AccessError::NotSupported)
@@ -98,14 +112,17 @@ fn requirement(request: Requirement, offered: Requirement) -> Option<Requirement
 }
 
 impl Configuration {
-    fn supported_by(&self, profile: &Self) -> Option<Self> {
+    fn supported_by(&self, profile: &Self) -> Option<(Self, Vec<bool>)> {
         if self.audio_capabilities.is_empty() && self.video_capabilities.is_empty() {
             return None;
         }
         let mut selected = self.clone();
-        selected
-            .init_data_types
-            .retain(|t| !t.is_empty() && profile.init_data_types.contains(t));
+        let mut retained = Vec::new();
+        selected.init_data_types.retain(|t| {
+            let supported = !t.is_empty() && profile.init_data_types.contains(t);
+            retained.push(supported);
+            supported
+        });
         if !self.init_data_types.is_empty() && selected.init_data_types.is_empty() {
             return None;
         }
@@ -129,13 +146,15 @@ impl Configuration {
             &mut selected.video_capabilities,
             &profile.video_capabilities,
             "video",
+            &mut retained,
         )?;
         filter(
             &mut selected.audio_capabilities,
             &profile.audio_capabilities,
             "audio",
+            &mut retained,
         )?;
-        Some(selected)
+        Some((selected, retained))
     }
 }
 
@@ -153,7 +172,12 @@ fn media_type(input: &str, kind: &str) -> Option<(String, String)> {
     Some((media.subtype.clone(), codec.to_owned()))
 }
 
-fn filter(requested: &mut Vec<Capability>, offered: &[Capability], kind: &str) -> Option<()> {
+fn filter(
+    requested: &mut Vec<Capability>,
+    offered: &[Capability],
+    kind: &str,
+    retained: &mut Vec<bool>,
+) -> Option<()> {
     if requested.is_empty() {
         return Some(());
     }
@@ -161,18 +185,19 @@ fn filter(requested: &mut Vec<Capability>, offered: &[Capability], kind: &str) -
         return None;
     }
     requested.retain(|item| {
-        let Some(media) = media_type(&item.content_type, kind) else {
-            return false;
-        };
-        offered.iter().any(|available| {
-            if item.robustness != available.robustness
-                || (item.encryption_scheme.is_some()
-                    && item.encryption_scheme != available.encryption_scheme)
-            {
-                return false;
-            }
-            media_type(&available.content_type, kind).as_ref() == Some(&media)
-        })
+        let supported = media_type(&item.content_type, kind).is_some_and(|media| {
+            offered.iter().any(|available| {
+                if item.robustness != available.robustness
+                    || (item.encryption_scheme.is_some()
+                        && item.encryption_scheme != available.encryption_scheme)
+                {
+                    return false;
+                }
+                media_type(&available.content_type, kind).as_ref() == Some(&media)
+            })
+        });
+        retained.push(supported);
+        supported
     });
     (!requested.is_empty()).then_some(())
 }

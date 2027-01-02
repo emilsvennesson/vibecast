@@ -162,3 +162,51 @@ fn optional_is_not_consent_to_use_identifiers() {
         Requirement::Required
     );
 }
+
+#[test]
+fn capability_order_breaks_ties_between_joint_profiles_video_first() {
+    let mut secure = profile();
+    secure.configuration.video_capabilities[0].robustness = "secure".into();
+    secure.configuration.audio_capabilities[0].robustness = "secure".into();
+    let mut candidate = profile().configuration;
+    candidate
+        .video_capabilities
+        .insert(0, secure.configuration.video_capabilities[0].clone());
+    candidate
+        .audio_capabilities
+        .extend(secure.configuration.audio_capabilities.clone());
+    let profiles = [profile(), secure.clone()];
+    let pick = |candidate: &Configuration| {
+        select(SYSTEM, std::slice::from_ref(candidate), &profiles).unwrap()
+    };
+    assert_eq!(pick(&candidate), secure.configuration);
+    candidate.video_capabilities.reverse();
+    candidate.audio_capabilities.reverse();
+    assert_eq!(pick(&candidate), profile().configuration);
+    candidate.video_capabilities.clear();
+    assert_eq!(
+        pick(&candidate).audio_capabilities,
+        secure.configuration.audio_capabilities
+    );
+}
+
+#[test]
+fn keep_jointly_supported_fallbacks_without_skipping_an_earlier_candidate() {
+    let mut broader = profile();
+    let mut extra = broader.configuration.video_capabilities[0].clone();
+    extra.robustness = "secure".into();
+    broader.configuration.video_capabilities.push(extra);
+    let mut candidate = broader.configuration.clone();
+    candidate.label = "preferred".into();
+    let selected = select(SYSTEM, &[candidate.clone(), audio()], &[profile(), broader]).unwrap();
+    assert_eq!(selected, candidate);
+}
+
+#[test]
+fn keep_all_supported_initialization_types_on_the_selected_profile() {
+    let mut both = profile();
+    both.configuration.init_data_types.push("keyids".into());
+    let request = both.configuration.clone();
+    let result = select(SYSTEM, &[request], &[profile(), both]).unwrap();
+    assert_eq!(result.init_data_types, ["cenc", "keyids"]);
+}
