@@ -80,6 +80,7 @@
 #![forbid(unsafe_code)]
 
 mod capabilities;
+mod codec;
 mod context;
 mod error;
 mod license;

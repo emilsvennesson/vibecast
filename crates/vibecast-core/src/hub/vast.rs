@@ -583,27 +583,13 @@ fn supported_codecs(file: Node<'_, '_>, caps: &PlayerCapabilities) -> bool {
     let Some(list) = file.attribute("codec").or_else(|| file.attribute("codecs")) else {
         return true;
     };
-    list.split(',').all(|codec| {
-        let lower = codec.trim().to_ascii_lowercase();
-        let name = match lower.split('.').next().unwrap_or_default() {
-            "avc1" | "avc3" | "h264" => "h264",
-            "hvc1" | "hev1" | "h265" => "hevc",
-            "vp09" => "vp9",
-            "av01" => "av1",
-            "mp4a" if lower.starts_with("mp4a.a5") => "ac3",
-            "mp4a" if lower.starts_with("mp4a.a6") => "eac3",
-            "mp4a" => "aac",
-            "ac-3" => "ac3",
-            "ec-3" => "eac3",
-            "" => return true,
-            other => other,
-        };
-        caps.audio_codecs.iter().any(|c| c == name)
-            || (file
-                .attribute("type")
-                .is_some_and(|t| !t.starts_with("audio/"))
-                && caps.supports_video_codec(name))
-    })
+    let video = file
+        .attribute("type")
+        .is_some_and(|t| !t.starts_with("audio/"));
+    list.trim().is_empty()
+        || list
+            .split(',')
+            .all(|codec| caps.supports_media_codec(codec, video))
 }
 
 fn creatives<'a, 'b: 'a>(ad: Node<'a, 'b>) -> impl Iterator<Item = (u32, Node<'a, 'b>)> {

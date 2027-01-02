@@ -534,9 +534,19 @@ clips. The substitute takes the failed clip's position with a fresh public
 ID. The rest of the pod keeps its order and the Cast session stays active.
 With no usable reserve, playback continues with the next clip or programme.
 
-The resolver filters declared media codecs and dimensions against the player profile,
-then ranks candidates by resolution and bitrate. A failed open can try up
-to seven alternatives with fresh load IDs before advancing to the next ad.
+The resolver filters declared codecs and dimensions before ranking candidates
+by resolution and bitrate. It uses the same [codec matcher](../crates/vibecast-sdk/src/codec.rs)
+as `canDisplayType` and media element probes. Receiver probes include configured
+device overrides. Playback selection uses the registered player's capabilities.
+For a player below 3840×2160, the existing conservative probe policy excludes
+AVC level 5.1 and HEVC level 5 or higher even when dimensions are absent.
+HEVC Main and Main 10 refinements constrain profile compatibility. Audio
+identifiers distinguish AAC-LC, HE-AAC, MPEG-2 AAC, MP3, AC-3 and E-AC-3.
+Output size is a heuristic. Players do not report independent decoder-level
+ceilings, and an omitted codec cannot be checked in advance.
+
+If a rendition fails to open, the host tries up to seven alternatives
+with fresh load IDs before advancing to the next ad.
 If a candidate has a fallback, an end report at zero before half the
 declared duration has elapsed is treated as a failed open. This heuristic
 depends on accurate duration metadata. The sender sees generated IDs,
@@ -594,7 +604,7 @@ resumption, URL privacy and duplicate player reports.
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed receiver error events and additional tracking macros.
-- Handle codec level constraints during rendition selection.
+- Support explicit decoder level limits independent of output resolution.
 
 ### Tracks and live media
 

@@ -1097,6 +1097,23 @@ fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("chunks.js"))?;
         ctx.eval::<(), _>(include_str!("mse.js"))?;
         let fire: Function = ctx.globals().get("__fireEvent")?;
+        ctx.globals().set(
+            "__codecSupport",
+            Function::new(
+                ctx.clone(),
+                |video_codecs: Vec<String>, audio_codecs: Vec<String>, width: u32, height: u32| {
+                    let caps = PlayerCapabilities {
+                        video_codecs,
+                        audio_codecs,
+                        max_resolution: vibecast_sdk::Resolution::new(width, height),
+                        ..Default::default()
+                    };
+                    rquickjs::function::Func::from(move |codec: String, video: bool| {
+                        caps.supports_media_codec(&codec, video)
+                    })
+                },
+            )?,
+        )?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;
         if secure {
             eme::install(&ctx, &host, fire, allowed)?;

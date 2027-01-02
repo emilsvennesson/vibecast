@@ -505,10 +505,8 @@
   const capabilities = keys("audio_assistant bluetooth_supported display_supported hi_res_audio_supported is_dv_supported is_hdr_supported cast_lite_only dpad_input_supported touch_input_supported is_group is_device_registered is_cbcs_supported is_dolby_atmos_supported");
   const information = keys("model_name brand_name os_name os_version environment device_id metadata_from_firmware");
   const namespaces = () => [...new Set([...Object.keys(declared), ...messages.keys()])];
-  const codecs = {
-    avc1:"h264", avc3:"h264", hev1:"hevc", hvc1:"hevc", vp08:"vp8", vp09:"vp9", av01:"av1",
-    mp4a:"aac", "ac-3":"ac3", "ec-3":"eac3",
-  };
+  const supportsCodec = __codecSupport(caps.video,caps.audio,caps.width,caps.height);
+  delete globalThis.__codecSupport;
   // HEVC compatibility flags in codec strings use bit N for profile N.
   // A legacy player that only reports "hevc" has unspecified profiles.
   const hevcProfiles = (caps.video.includes("hevc-main") ? 1 << 1 : 0) |
@@ -524,38 +522,8 @@
     const requested = codec || /codecs\s*=\s*["']?([^"';]+)/i.exec(type)?.[1];
     if (!requested) return true;
     return requested.split(",").every(c => {
-      const parts = c.trim().toLowerCase().split(".");
-      let token = parts[0];
-      if (token === "iamf") {
-        const name = parts.join(".");
-        return mime.endsWith("/mp4") && /^iamf\.\d{3}\.\d{3}\.(opus|flac|mp4a\.40\.2|ipcm)$/.test(name) &&
-          +parts[1] <= 255 && +parts[2] <= 255 && caps.audio.some(c=>c.toLowerCase() === name);
-      }
-      if (token === "mp4a" && parts[1] === "40" && parts[2] === "5") token = "heaac";
-      if (token === "mp4a" && parts[1] === "67") token = "aac-mpeg2";
-      if (token === "mp4a" && ["69","6b"].includes(parts[1])) token = "mp3";
-      if (token === "mp4a" && parts[1] === "a5") token = "ac-3";
-      if (token === "mp4a" && parts[1] === "a6") token = "ec-3";
-      if (token === "av01" && parts.length > 1) {
-        const av1 = /^av01\.([0-2])\.(0\d|1\d|2[0-3]|31)([mh])\.(08|10|12)(?:\.[01]\.(?:000|100|11[0-2])\.\d{2}\.\d{2}\.\d{2}\.[01])?$/.exec(parts.join("."));
-        if (!av1 || (av1[3] === "h" && Number(av1[2]) < 8) ||
-            (av1[4] === "12" && av1[1] !== "2")) return false;
-      }
-      if (codecs[token] === "hevc" && hevcProfiles && parts.length > 1) {
-        if (!/^(?:[0-9]|[12]\d|3[01])$/.test(parts[1]) || !/^[\da-f]{1,8}$/.test(parts[2])) return false;
-        const compatible = (1 << Number(parts[1])) | parseInt(parts[2],16);
-        if (!(compatible & hevcProfiles)) return false;
-      }
-      // Level-only probes omit dimensions. AVC level 5.1 and HEVC level 5
-      // are common UHD decoder checks. Do not claim UHD on an HD output.
-      const level = parts.find(p => /^[lh]\d+$/.test(p));
-      if (caps.width < 3840 || caps.height < 2160) {
-        if (codecs[token] === "hevc" && level && Number(level.slice(1)) >= 150) return false;
-        if (codecs[token] === "h264" && parts[1]?.length === 6 &&
-            parseInt(parts[1].slice(-2),16) >= 51) return false;
-      }
-      const name = codecs[token] || token;
-      return caps.audio.includes(name) || (mime.startsWith("video/") && caps.video.includes(name));
+      if (/^iamf[.]/i.test(c.trim()) && !mime.endsWith("/mp4")) return false;
+      return supportsCodec(c,mime.startsWith("video/"));
     });
   }
   let activeElement, elementMedia, statusContentId, nextLoad = 1;

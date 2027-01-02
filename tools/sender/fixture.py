@@ -132,6 +132,7 @@ class Origin(BaseHTTPRequestHandler):
                   <Ad><Wrapper><VASTAdTagURI>{root}/reserve.xml?at=[CONTENTPLAYHEAD]</VASTAdTagURI></Wrapper></Ad>
                   <Ad sequence="3"><InLine><Error>{root}/track/pod-failure-[ERRORCODE]</Error>
                     <Creatives><Creative><Linear><Duration>00:00:02</Duration><MediaFiles>
+                      <MediaFile type="video/mp4" codec="avc1.640033" bitrate="8000">{root}/terminal-error.wav</MediaFile>
                       <MediaFile type="audio/wav" bitrate="320">{root}/ad-error.wav</MediaFile>
                       <MediaFile type="audio/wav" bitrate="160">{root}/terminal-error.wav</MediaFile>
                     </MediaFiles></Linear></Creative></Creatives>
