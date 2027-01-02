@@ -59,6 +59,8 @@ class Fixture(SimpleHTTPRequestHandler):
                     + b"\nglobalThis.document = globalThis.wptDoc; delete globalThis.wptDoc;")
         elif self.path == "/resources/testharnessreport.js":
             body = Path(__file__).with_name("report.js").read_bytes()
+            if self.server.batch:
+                body += f"\nglobalThis.wptBatch = {json.dumps(self.server.batch)};".encode()
             if self.server.serial:
                 body += b"\n" + Path(__file__).with_name("serial.js").read_bytes()
         else:
@@ -70,14 +72,41 @@ class Fixture(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def run_batches(server, command, env, size):
+    # Keep quotas intact. Each batch starts a fresh receiver realm.
+    names = None
+    start = 0
+    while names is None or start < len(names):
+        server.batch = dict(start=start, end=start + size)
+        run = subprocess.run(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE)
+        rows = [line for line in run.stdout.splitlines() if line.startswith("WPT ")]
+        if len(rows) != 1:
+            raise SystemExit("Missing WPT batch result\n" + run.stdout)
+        report = json.loads(rows[0].split(" ", 2)[2])
+        if not report or run.returncode or not report.get("ok"):
+            raise SystemExit(f"Batch starting at {start} failed: {rows[0]}")
+        if names is None:
+            names = report["registered"]
+            if not names or None in names or len(set(names)) != len(names):
+                raise SystemExit("Batches require uniquely named callback tests")
+        expected = names[start:start + size]
+        if report["registered"] != names or report["executed"] != expected:
+            raise SystemExit("Batch registration changed or page mixes test styles")
+        start += len(expected)
+        print(f"Passed {start}/{len(names)} callback tests in isolated batches")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", action="store_true", help="Run callback-style async tests one at a time")
+    parser.add_argument("--batch-size", type=int, help="Isolate groups of named callback tests on one serial page")
     parser.add_argument("--checkout", type=Path, default=ROOT / "target/wpt" / REVISION)
     parser.add_argument("pages", nargs="*", help="HTML filenames under media-source (default all)")
     parser.add_argument("--decode", action=argparse.BooleanOptionalAction, default=True,
                         help="decode DASH tracks with ffprobe (default on)")
     args = parser.parse_args()
+    if args.batch_size is not None and (args.batch_size < 1 or not args.serial or len(args.pages) != 1):
+        parser.error("--batch-size requires a positive size, --serial and one page")
     if args.decode and not shutil.which("ffprobe"):
         parser.error("install ffprobe or use --no-decode for startup checks")
     checkout(args.checkout)
@@ -105,13 +134,18 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Fixture, directory=args.checkout)) as server:
         server.wrappers = wrappers
         server.serial = args.serial
+        server.batch = None
         threading.Thread(target=server.serve_forever, daemon=True).start()
         env = dict(os.environ, WPT_PORT=str(server.server_port),
                    WPT_DECODE=str(int(args.decode)), WPT_PAGES="\n".join(selected))
-        run = subprocess.run(["cargo", "test", "--locked", "-p", "vibecast-runtime", "--lib",
-                              "worker::wpt::media_source", "--", "--ignored", "--exact", "--nocapture"],
-                             cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE)
-        server.shutdown()
+        command = ["cargo", "test", "--locked", "-p", "vibecast-runtime", "--lib",
+                   "worker::wpt::media_source", "--", "--ignored", "--exact", "--nocapture"]
+        try:
+            if args.batch_size:
+                return run_batches(server, command, env, args.batch_size)
+            run = subprocess.run(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE)
+        finally:
+            server.shutdown()
     reports = {}
     for line in run.stdout.splitlines():
         if line.startswith("WPT "):
