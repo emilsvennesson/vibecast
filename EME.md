@@ -49,7 +49,7 @@ and hooks through the player bridge. The test compares encrypted bytes
 and verifies rejection of an insecure license URL from the request hook.
 It cannot verify CDM behavior or successful license installation.
 
-Other encryption schemes, key rotation and CDM playback still need work.
+Other encryption schemes and CDM playback of rotating streams remain unverified.
 
 ## Encrypted WebCodecs chunks
 
@@ -60,10 +60,9 @@ optional subsample layout. Pairs must cover the whole packet and fit a
 one-byte `saiz` record size. An omitted or empty layout means the entire
 packet is encrypted. VP9 key frames need either a clear frame header or
 explicit `codedWidth` and `codedHeight`. A delta frame with a different
-key ID uses a fragment-local `seig` sample group. Each subsequent fragment
-compares its key ID to the track default, even across append calls.
-Returning to the default needs no override. An IV size change still
-requires a key frame. A new default key ID or IV size on a key frame
+key ID or IV size uses a fragment-local `seig` sample group. Each fragment
+compares both fields to the track defaults, even across append calls.
+Returning to both defaults needs no override. A change on a key frame
 starts a new DASH period.
 
 The [packager](crates/vibecast-mse/src/cenc/chunks.rs) preserves the
@@ -123,9 +122,12 @@ The CENC tests verify byte preservation for rotation within a fragment.
 Vibecast checks [sample group overrides](https://www.w3.org/TR/eme-stream-mp4/#stream-format)
 against the track and fragment description tables. Mapping runs cannot
 extend beyond the sample count. A shortened mapping leaves the remaining
-samples under the default, including after a cut. Decoding the rotating
-fixture remains incomplete. Hardware output protection also
-remains unverified.
+samples under the default, including after a cut. The parser and editor
+use the IV size of each run to locate its records. A metadata test mixes
+8-byte and 16-byte IVs in one fragment, cuts inside the second run and
+reappends the result for both inline and auxiliary-only records.
+[Decoding the rotating fixture](tools/wpt/README.md) remains incomplete.
+Hardware output protection also remains unverified.
 
 ## Encrypted media permissions and sandboxed document origins
 

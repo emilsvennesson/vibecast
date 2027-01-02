@@ -13,7 +13,7 @@ pub(super) struct Protection {
     kid: Uuid,
     headers: Vec<(Uuid, Range<usize>)>,
     iv_size: usize,
-    track_groups: u32,
+    track_groups: Vec<u8>,
 }
 
 fn next<'a>(input: &mut &'a [u8]) -> Option<([u8; 4], &'a [u8])> {
@@ -129,27 +129,28 @@ pub(super) fn write_movie(
     Some(())
 }
 
-// ISO BMFF 8.9. Sample group descriptions can override the default KID.
-// Every supported description must use the same IV layout as the track.
-fn encryption_groups(groups: &[mp4_atom::Sgpd], iv_size: u8) -> Option<u32> {
+// ISO BMFF 8.9. Sample groups may override both the KID and the IV size.
+fn encryption_groups(groups: &[mp4_atom::Sgpd]) -> Option<Vec<u8>> {
     let mut matching = groups
         .iter()
         .filter(|g| g.grouping_type == FourCC::new(b"seig"));
     let Some(group) = matching.next() else {
-        return Some(0);
+        return Some(Vec::new());
     };
     if matching.next().is_some() {
         return None;
     }
+    let mut widths = Vec::new();
     for desc in &group.entries {
         let mp4_atom::AnySampleGroupEntry::UnknownGroupingType(_, data) = &desc.entry else {
             return None;
         };
-        if data.len() != 20 || data[..4] != [0, 0, 1, iv_size] {
+        if data.len() != 20 || data[..3] != [0, 0, 1] || !matches!(data[3], 8 | 16) {
             return None;
         }
+        widths.push(data[3]);
     }
-    u32::try_from(group.entries.len()).ok()
+    Some(widths)
 }
 
 impl Protection {
@@ -235,10 +236,42 @@ impl Protection {
                 kid,
                 headers: headers(init)?,
                 iv_size: usize::from(tenc[7]),
-                track_groups: encryption_groups(groups, tenc[7])?,
+                track_groups: encryption_groups(groups)?,
             },
             codec,
         ))
+    }
+
+    // Keep mappings run-length encoded. An untrusted sample count must
+    // never turn into an allocation of that many IV sizes.
+    fn iv_sizes(&self, traf: &Traf, count: u32) -> Option<impl Iterator<Item = usize>> {
+        let local = encryption_groups(&traf.sgpd)?;
+        let mut groups = traf
+            .sbgp
+            .iter()
+            .filter(|g| g.grouping_type == FourCC::new(b"seig"));
+        let mut remaining = count;
+        let mut runs = Vec::new();
+        if let Some(group) = groups.next() {
+            if groups.next().is_some() {
+                return None;
+            }
+            for run in &group.entries {
+                remaining = remaining.checked_sub(run.sample_count)?;
+                let width = match run.group_description_index {
+                    0 => self.iv_size,
+                    index @ 1..=0xffff => usize::from(*self.track_groups.get(index as usize - 1)?),
+                    0x10000 => return None,
+                    index => usize::from(*local.get((index - 0x10001) as usize)?),
+                };
+                runs.push((width, run.sample_count));
+            }
+        }
+        runs.push((self.iv_size, remaining));
+        Some(
+            runs.into_iter()
+                .flat_map(|(width, n)| std::iter::repeat_n(width, n as usize)),
+        )
     }
 
     pub fn validate(
@@ -291,27 +324,7 @@ impl Protection {
         if sizes.is_some_and(|s| s.sample_count != count) {
             return None;
         }
-        let fragment_groups = encryption_groups(&traf.sgpd, self.iv_size as u8)?;
-        for group in &traf.sbgp {
-            if group.grouping_type != FourCC::new(b"seig") {
-                continue;
-            }
-            // Index zero and any unmapped tail use the default. Track and
-            // fragment tables both start at one, with a bias for fragments.
-            let mut remaining = count;
-            for run in &group.entries {
-                remaining = remaining.checked_sub(run.sample_count)?;
-                let valid = match run.group_description_index {
-                    0 => true,
-                    index @ 1..=0xffff => index <= self.track_groups,
-                    0x10000 => false,
-                    index => index - 0x10000 <= fragment_groups,
-                };
-                if !valid {
-                    return None;
-                }
-            }
-        }
+        let mut widths = self.iv_sizes(traf, count)?;
         let mut index = 0;
         for run in &traf.trun {
             for sample in run.samples.iter() {
@@ -324,9 +337,9 @@ impl Protection {
                     None => None,
                 }
                 .map(usize::from);
-                let has_pairs =
-                    subsamples.unwrap_or_else(|| size.is_some_and(|n| n > self.iv_size));
-                let mut pairs = self.read_record(&mut input, has_pairs)?;
+                let width = widths.next()?;
+                let has_pairs = subsamples.unwrap_or_else(|| size.is_some_and(|n| n > width));
+                let mut pairs = Self::read_record(&mut input, width, has_pairs)?;
                 if !pairs.is_empty() {
                     let mut length = 0u64;
                     while !pairs.is_empty() {
@@ -451,20 +464,20 @@ impl Protection {
         let records = auxiliary_records(traf, moof, index)?;
         // A single senc flag applies to every record. Mixed layouts cannot
         // be moved byte-for-byte into one sample encryption box.
-        let has_pairs = |size: u8| usize::from(size) > self.iv_size;
-        let use_subsamples = if sizes.default_sample_info_size == 0 {
-            let first = has_pairs(*sizes.sample_info_size.first()?);
-            if sizes
-                .sample_info_size
-                .iter()
-                .any(|&n| has_pairs(n) != first)
-            {
-                return None;
-            }
-            first
-        } else {
-            has_pairs(sizes.default_sample_info_size)
-        };
+        let mut layouts = self
+            .iv_sizes(traf, sizes.sample_count)?
+            .enumerate()
+            .map(|(i, width)| {
+                let size = match sizes.default_sample_info_size {
+                    0 => *sizes.sample_info_size.get(i)?,
+                    n => n,
+                };
+                Some(usize::from(size) > width)
+            });
+        let use_subsamples = layouts.next()??;
+        if layouts.any(|layout| layout != Some(use_subsamples)) {
+            return None;
+        }
         let mut data = sizes.sample_count.to_be_bytes().to_vec();
         data.extend_from_slice(records);
         traf.senc = Some(mp4_atom::Senc {
@@ -476,8 +489,8 @@ impl Protection {
     }
 
     // Consume one IV and return the clear/encrypted byte-count pairs.
-    fn read_record<'a>(&self, input: &mut &'a [u8], subsamples: bool) -> Option<&'a [u8]> {
-        *input = input.get(self.iv_size..)?;
+    fn read_record<'a>(input: &mut &'a [u8], width: usize, subsamples: bool) -> Option<&'a [u8]> {
+        *input = input.get(width..)?;
         if !subsamples {
             return Some(&[]);
         }
@@ -488,13 +501,15 @@ impl Protection {
     }
 
     pub(super) fn retain_samples(&self, traf: &mut Traf, skip: usize, count: usize) -> Option<()> {
-        let senc = traf.senc.as_mut()?;
+        let senc = traf.senc.as_ref()?;
         let mut input = senc.data.as_slice();
-        let total = u32::decode(&mut input).ok()? as usize;
+        let total = u32::decode(&mut input).ok()?;
+        let mut widths = self.iv_sizes(traf, total)?;
+        let total = total as usize;
         let end = skip.checked_add(count.min(total.checked_sub(skip)?))?;
         let mut advance = |n: usize| {
             for _ in 0..n {
-                self.read_record(&mut input, senc.use_subsamples)?;
+                Self::read_record(&mut input, widths.next()?, senc.use_subsamples)?;
             }
             Some(senc.data.len() - input.len())
         };
@@ -502,7 +517,7 @@ impl Protection {
         let retained = u32::try_from(end - skip).ok()?;
         let mut data = retained.to_be_bytes().to_vec();
         data.extend_from_slice(senc.data.get(records)?);
-        senc.data = data;
+        traf.senc.as_mut()?.data = data;
         if let Some(sizes) = traf.saiz.first_mut() {
             if sizes.default_sample_info_size == 0 {
                 sizes.sample_info_size = sizes.sample_info_size.get(skip..end)?.to_vec();

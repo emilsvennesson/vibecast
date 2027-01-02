@@ -237,6 +237,13 @@ The single-key control decoded 360 frames. The rotating video still
 produced H.264 errors. The experiment used temporary files for the options
 and left the runner unchanged.
 
+In FFmpeg 8.1.2 the [MOV group readers](https://github.com/FFmpeg/FFmpeg/blob/n8.1.2/libavformat/mov.c#L3810-L3894)
+skip `seig` descriptions and mappings. The [CENC decoder](https://github.com/FFmpeg/FFmpeg/blob/n8.1.2/libavformat/mov.c#L8182-L8208)
+selects a key when initializing the stream's AES-CTR context. Supplying
+multiple keys by ID cannot make that implementation follow sample group
+changes. This limitation is distinct from changing the default ID across
+DASH periods, where the runner opens a new decoder.
+
 A separate GPAC 26.07 experiment used the two public fixture keys and
 then ran FFprobe on the result. Of the 122 video packets overlapping
 `video_512x288_h264-360k_clear_dashinit.mp4`, 121 matched by SHA-256.

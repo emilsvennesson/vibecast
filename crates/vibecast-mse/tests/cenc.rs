@@ -115,6 +115,55 @@ fn trimming_rotating_video_retains_partial_runs_and_ungrouped_samples() {
 
 #[test]
 #[ignore = "requires WPT_ROOT"]
+fn cuts_follow_the_iv_size_of_each_rotation_run() {
+    // Metadata-only fixture. Extend the IVs of the second description
+    // in the first fragment, leaving the encrypted payload untouched.
+    let mut input = clip("rotating");
+    let group = offset(&input, b"sgpd");
+    input[group + 47] = 16;
+    // A valid IV size still has to match the actual auxiliary records.
+    let rejected = Presentation::default();
+    assert!(rejected.append("video", &input).is_none());
+    assert!(rejected.ranges("video").is_empty());
+    let sizes = offset(&input, b"saiz") + 25;
+    let records = offset(&input, b"senc") + 16;
+    let mut pos = records;
+    for i in 0..48 {
+        if matches!(i, 10..20 | 30..40) {
+            input.splice(pos..pos, [0; 8]);
+            input[sizes + i] += 8;
+        }
+        pos += usize::from(input[sizes + i]);
+    }
+    for (tag, field) in [(b"moof", 0), (b"traf", 0), (b"senc", 0), (b"trun", 16)] {
+        let start = offset(&input, tag) + field;
+        let field = &mut input[start..start + 4];
+        let value = u32::from_be_bytes(field[..].try_into().unwrap());
+        field.copy_from_slice(&(value + 160).to_be_bytes());
+    }
+    let keep: usize = input[sizes..sizes + 12]
+        .iter()
+        .map(|&n| usize::from(n))
+        .sum();
+    for inline in [true, false] {
+        let source = Presentation::default();
+        if !inline {
+            input[records - 12..records - 8].copy_from_slice(b"free");
+        }
+        source.append("video", &input).unwrap();
+        assert!(source.remove("video", 0.5, 2.0));
+        let segment = first_segment(&source);
+        assert!(box_bytes(&segment, b"senc")[16..] == input[records..records + keep]);
+        let replay = Presentation::default();
+        replay
+            .append("video", &input[..offset(&input, b"moof")])
+            .unwrap();
+        replay.append("video", &segment).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
 fn fragment_local_key_rotation_survives_dash_packaging() {
     let input = clip("rotating");
     let source = Presentation::default();
@@ -742,13 +791,14 @@ fn encrypted_chunks_keep_ciphertext_and_subsample_offsets_across_appends() {
         .unwrap();
     assert!(p.has_encrypted_media());
     let mut wrong_iv = chunk(false, 100_000, 2, 31);
-    wrong_iv.protection.as_mut().unwrap().iv.truncate(8);
+    wrong_iv.protection.as_mut().unwrap().iv.truncate(7);
     assert!(p.append_encoded(config, &[wrong_iv], window).is_none());
     let mut clear = chunk(false, 100_000, 1, 31);
     clear.protection = None;
     assert!(p.append_encoded(config, &[clear], window).is_none());
-    p.append_encoded(config, &[chunk(false, 100_000, 2, 31)], window)
-        .unwrap();
+    let mut shorter = chunk(false, 100_000, 1, 31);
+    shorter.protection.as_mut().unwrap().iv.truncate(8);
+    p.append_encoded(config, &[shorter], window).unwrap();
     p.append_encoded(
         config,
         &[chunk(false, 200_000, 2, 31), chunk(false, 300_000, 1, 31)],
@@ -795,13 +845,14 @@ fn encrypted_chunks_keep_ciphertext_and_subsample_offsets_across_appends() {
                 traf.saio[0].offsets[0] as usize,
                 offset(&bytes, b"senc") + 16
             );
-            assert_eq!(traf.saiz[0].default_sample_info_size, 24);
+            let width = if count == 1 { 8 } else { 16 };
+            assert_eq!(traf.saiz[0].default_sample_info_size, width + 8);
             if matches!(count, 1 | 2) {
                 let run = &traf.sbgp[0].entries[0];
                 assert_eq!(run.group_description_index, 0x10001);
                 assert_eq!(run.sample_count, 1);
-                let mut expected = vec![0, 0, 1, 16];
-                expected.extend([2; 16]);
+                let mut expected = vec![0, 0, 1, width];
+                expected.extend([count as u8; 16]);
                 assert_eq!(
                     traf.sgpd[0].entries[0].entry,
                     mp4_atom::AnySampleGroupEntry::UnknownGroupingType(
@@ -814,8 +865,9 @@ fn encrypted_chunks_keep_ciphertext_and_subsample_offsets_across_appends() {
             }
             let iv = count as u8;
             let record = &traf.senc.as_ref().unwrap().data;
-            assert_eq!(record[4..20], [iv; 16]);
-            assert_eq!(record[20..], [0, 1, 0, 2, 0, 0, 0, 31]);
+            let end = 4 + usize::from(width);
+            assert_eq!(record[4..end], vec![iv; usize::from(width)]);
+            assert_eq!(record[end..], [0, 1, 0, 2, 0, 0, 0, 31]);
             assert_eq!(
                 bytes[traf.trun[0].data_offset.unwrap() as usize..],
                 [if matches!(count, 1..=3) { 0x86 } else { 0x82 }; 33]
