@@ -455,7 +455,13 @@ def respond(ws, origin):
         if origin.page == "/mse":
             def report_position(status, time, base=report):
                 ws.send(json.dumps(dict(base, playerState=status, currentTime=time)))
+            def report_error(base=report):
+                ws.send(json.dumps({
+                    "type": "error", "sessionId": base["sessionId"], "loadId": base["loadId"],
+                    "code": "DECODE", "message": "Fixture playback failed",
+                }))
             origin.report_position = report_position
+            origin.report_error = report_error
         if state == "IDLE" and position >= 60:
             report["idleReason"] = "FINISHED"
         ws.send(json.dumps(dict(report, playerState=state, currentTime=position)))

@@ -68,6 +68,12 @@ A nonzero net sample shift or a quiet run of at least 48 samples at 48 kHz
 fails the check. This exercises the media bytes without a sound device.
 It cannot detect stalls caused by player scheduling or decoder restarts.
 
+After decoding and seeking, the headless switch scenarios inject a terminal
+player error over the bridge. `mse-switch` and `mse-audio` leave the source
+ended. `mse-vp9` and `mse-webm` reopen it by removing the tail. The receiver
+checks event order, the media error code and rejection of further appends.
+The sender checks the Cast idle reason and expiry of the DASH URL.
+
 To test real players, build the fixture first and run each scenario separately.
 
 ```sh

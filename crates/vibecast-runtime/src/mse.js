@@ -547,11 +547,23 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
     if (!source.sent && source.refill == null) source.requested = false;
     finishPlay(el,"AbortError");
   }
+  function playerFailed(el) {
+    const source = attached.get(el);
+    if (!source) return false;
+    endSeeks.delete(el);
+    source.sent = false;
+    // The player has already terminated this load. The Cast state reports
+    // no finer failure category for media handed off to the decoder.
+    fail(source,"decode");
+    return true;
+  }
   function fail(source,error) {
     const el = source.element;
     if (el.error) return;
-    source[state] = "ended";
-    queue(source,"sourceended");
+    if (source.readyState !== "ended") {
+      source[state] = "ended";
+      queue(source,"sourceended");
+    }
     const unsupported = el.readyState === HTMLMediaElement.HAVE_NOTHING;
     el.networkState = unsupported ? HTMLMediaElement.NETWORK_NO_SOURCE : HTMLMediaElement.NETWORK_IDLE;
     el.error = new MediaError(unsupported ? MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED :
@@ -803,5 +815,5 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
     detach(el);
     queue(el,"error");
   }
-  return {play,pause,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release};
+  return {play,pause,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release,playerFailed};
 };

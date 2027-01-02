@@ -592,6 +592,7 @@
       activeElement = null;
       el.paused = true;
       el.ended = state.idleReason === "FINISHED";
+      if (state.idleReason === "ERROR" && mediaSource.playerFailed(el)) return;
       if (completedSeek) {
         fire("timeupdate");
         fire("seeked");

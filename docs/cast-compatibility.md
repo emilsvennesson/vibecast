@@ -712,7 +712,11 @@ ended and rejects additional appends. A failed parse also signals
 `error` and `updateend` on the affected buffer. Removing or replacing
 the source stops its player and resets the element's playback position.
 The sender harness exercises recovery by attaching a fresh source to
-the same audio element after a network error.
+the same audio element after a network error. A terminal player error on
+an MSE load after metadata maps to `MEDIA_ERR_DECODE` because the Cast
+playback state supplies no more specific cause. An open source fires
+`sourceended` before the element's `error` event. A source already ended
+by the app only fires the element error.
 
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample

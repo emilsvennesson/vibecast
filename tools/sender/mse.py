@@ -450,7 +450,21 @@ def exercise(cast, origin, player, recover):
             mc.seek(time_s)
             wait_for("seek across periods", lambda: abs(mc.status.current_time - time_s) < 1)
             check_sizes(sizes)
-        mc.stop()
+        reopen = origin.vp9
+        channel = send(cast, "urn:x-cast:test.fragments", {"decoderFailure": True, "reopen": reopen})
+        try:
+            wait_for("receiver ready for decoder error", lambda: bool(channel.received))
+            assert "armed" in channel.received, channel.received
+            origin.report_error()
+            wait_for("receiver decoder error", lambda: "decoderError" in channel.received)
+            result = channel.received["decoderError"]
+            assert result.get("valid") and result.get("code") == 3, result
+            assert result["events"] == (["sourceended", "error"] if reopen else ["error"]), result
+            wait_for("failed Cast playback", lambda: mc.status.player_state == "IDLE"
+                     and mc.status.idle_reason == "ERROR")
+            expect_error(origin.mpd_url, 404)
+        finally:
+            cast.unregister_handler(channel)
     else:
         complete = inspect_mpd(origin, 12, True)
         if not origin.muxed:

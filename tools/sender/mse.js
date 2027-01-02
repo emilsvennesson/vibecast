@@ -51,6 +51,24 @@ context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if (event.data.decoderFailure) {
+      step = "prepare decoder failure";
+      if (event.data.reopen) await update(buffers[0],()=>buffers[0].remove(10,Infinity));
+      const events = [];
+      source.onsourceended = ()=>events.push("sourceended");
+      video.onerror = e=>{
+        events.push("error");
+        let rejected = false;
+        try { buffers[0].appendBuffer(new Uint8Array()); }
+        catch (error) { rejected = error.name === "InvalidStateError"; }
+        reply({type:"decoderError",events,code:video.error?.code,
+          valid:e.isTrusted && video.error instanceof MediaError && rejected &&
+            video.paused && !video.ended && !video.seeking &&
+            video.networkState === video.NETWORK_IDLE && source.readyState === "ended"});
+      };
+      reply({type:"armed"});
+      return;
+    }
     if (event.data.transitions) {
       reply({type:"transitions",events:transitions});
       return;
