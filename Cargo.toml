@@ -35,7 +35,7 @@ edition = "2021"
 # The locked cargo-platform dependency of the UniFFI tooling requires Rust 1.91.
 rust-version = "1.91"
 publish = false
-license = "MIT"
+license = "AGPL-3.0-only"
 repository = "https://github.com/emilsvennesson/vibecast"
 
 [workspace.dependencies]

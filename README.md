@@ -163,4 +163,12 @@ chooses which Cast app IDs to accept and how to respond to messages.
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+Copyright © 2026–2027 Nils Emil Svensson.
+
+Vibecast is free software under the [GNU Affero General Public License,
+version 3 only](LICENSE) (`AGPL-3.0-only`). It comes without warranty.
+If you modify Vibecast and let users interact with it over a network,
+offer those users the corresponding source for your running version
+as described in section 13.
+
+See [NOTICE](NOTICE) for historical licensing and third-party notices.

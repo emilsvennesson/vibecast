@@ -20,7 +20,8 @@ RUN cargo build -p vibecast-cli --release --locked
 FROM gcr.io/distroless/cc-debian13:nonroot
 LABEL org.opencontainers.image.source="https://github.com/emilsvennesson/vibecast"
 LABEL org.opencontainers.image.description="Native Google Cast receiver"
-LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
+COPY LICENSE NOTICE /usr/share/doc/vibecast/
 COPY --from=builder /src/target/release/vibecast /usr/local/bin/vibecast
 # CastV2 TLS (8009), eureka HTTP (8008), player bridge (8010). mDNS discovery
 # needs host networking at run time: `docker run --network host ...`.

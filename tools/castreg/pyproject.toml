@@ -1,6 +1,7 @@
 [project]
 name = "castreg"
 version = "0.1.0"
+license = "AGPL-3.0-only"
 description = "Query Google's Cast application registry: resolve a Cast appId to its name, web-receiver URL, and features."
 readme = "README.md"
 requires-python = ">=3.10"

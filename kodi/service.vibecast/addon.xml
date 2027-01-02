@@ -15,7 +15,7 @@
 
   <extension point="xbmc.addon.metadata">
     <platform>all</platform>
-    <license>MIT</license>
+    <license>AGPL-3.0-only</license>
     <summary lang="en_GB">vibecast service for Kodi.</summary>
     <description lang="en_GB">
       Runs a background service that connects Kodi to vibecast playback.
