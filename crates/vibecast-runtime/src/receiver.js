@@ -1,26 +1,18 @@
 // Media-only CAF subset. Playback and the clock belong to the registered player.
 (() => {
-  const timers = new Map();
+  const timers = __timers;
+  delete globalThis.__timers;
   const mediaTasks = [];
   const launches = new Map();
   const messaging = __installMessaging(fn => mediaTasks.push(fn),__fireEvent);
   delete globalThis.__installMessaging;
-  __installFrames(fn=>mediaTasks.push(fn),messaging);
+  const frames = __installFrames(fn=>mediaTasks.push(fn),messaging);
   delete globalThis.__installFrames;
-  let nextTimer = 1;
-  function schedule(fn, delay, repeat, args) {
-    if (typeof fn !== "function" || timers.size >= 192) throw Error("invalid timer");
-    const id = nextTimer++;
-    const ms = Math.min(86400000, Math.max(10, Number(delay) || 0));
-    timers.set(id, {fn, args, due: Date.now() + ms, repeat: repeat ? ms : 0});
-    return id;
-  }
-  globalThis.setTimeout = (fn, delay, ...args) => schedule(fn, delay, false, args);
-  globalThis.setInterval = (fn, delay, ...args) => schedule(fn, delay, true, args);
-  globalThis.clearTimeout = globalThis.clearInterval = id => timers.delete(id);
-  globalThis.__delay = () => mediaTasks.length || launches.size ? 0 : timers.size
-    ? Math.max(0, Math.min(...[...timers.values()].map(t => t.due)) - Date.now())
-    : null;
+  globalThis.__delay = () => {
+    if (mediaTasks.length || launches.size) return 0;
+    const due = [timers.deadline(),frames.deadline()].filter(t=>t!==null);
+    return due.length ? Math.max(0,Math.min(...due)-Date.now()) : null;
+  };
   globalThis.__runMediaTask = () => {
     const task = mediaTasks.shift();
     if (!task) return false;
@@ -28,14 +20,8 @@
     return true;
   };
   globalThis.__tick = () => {
-    const pending = [];
-    const now = Date.now();
-    for (const [id, timer] of [...timers]) {
-      if (!timers.has(id) || timer.due > now) continue;
-      if (timer.repeat) timer.due = now + timer.repeat;
-      else timers.delete(id);
-      pending.push(timer.fn(...timer.args));
-    }
+    const pending = timers.run();
+    frames.run();
     // Script loads are synchronous. Yield between workers so timers and
     // pending media messages can make progress during a burst of launches.
     const launch = launches.entries().next().value;

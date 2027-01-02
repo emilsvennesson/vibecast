@@ -1134,6 +1134,7 @@ fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
         ctx.globals().set("__elements", elements)?;
         data.media_policy.clone().install(&ctx)?;
         ctx.eval::<(), _>(include_str!("browser.js"))?;
+        ctx.eval::<(), _>(include_str!("timers.js"))?;
         ctx.eval::<(), _>(include_str!("fetch.js"))?;
         ctx.eval::<(), _>(include_str!("messaging.js"))?;
         frame::install(&ctx, host.clone(), data.media_policy)?;

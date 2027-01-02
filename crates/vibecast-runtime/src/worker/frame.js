@@ -4,6 +4,8 @@
   const {dispatch,json} = __installMessaging(fn=>Promise.resolve().then(fn),__fireEvent);
   delete globalThis.__installMessaging;
   const outbox = [];
+  const timers = __timers;
+  delete globalThis.__timers;
   const same = origin === parentOrigin;
   const parent = Object.freeze({
     postMessage(data, target="/") {
@@ -26,6 +28,7 @@
     __receive:{value:raw=>dispatch(window,new MessageEvent("message",{
       data:JSON.parse(raw),origin:parentOrigin,source:parent,
     }))},
-    __flush:{value:()=>"[" + outbox.splice(0).join(",") + "]"},
+    __runTimers:{value:timers.run},
+    __flush:{value:()=>`{"due":${timers.deadline()},"messages":[${outbox.splice(0).join(",")}]}`},
   });
 })();

@@ -2690,6 +2690,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn frame_timers_run_async_jobs_and_retire_on_navigation() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const f=document.createElement("iframe");
+            const seen=[];
+            addEventListener("message",e=>seen.push(e.data));
+            const load = html=>new Promise(resolve=>{
+              f.onload=resolve;
+              f.srcdoc=html;
+            });
+            document.body.append(f);
+            await load(`<script>
+              setTimeout(()=>parent.postMessage("stale"), 15);
+            <\/script>`);
+            await load(`<script>
+              clearTimeout(setTimeout(()=>parent.postMessage("cancelled"), 10));
+              let n=0;
+              const timer=setInterval(async label=>{
+                await Promise.resolve();
+                parent.postMessage(label+(++n));
+                if (n===2) {
+                  clearInterval(timer);
+                  setTimeout(()=>parent.postMessage("done"), 15);
+                }
+              },10,"tick");
+            <\/script>`);
+            await new Promise(resolve=>addEventListener("message",e=>{
+              if(e.data==="done") resolve();
+            }));
+            f.remove();
+            r.media.contentUrl="https://cdn.example/"+seen.join("-");
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let media = app
+            .session
+            .resolve_media(&context(), &load("id"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/tick1-tick2-done"
+        );
+    }
+
+    #[tokio::test]
     async fn sandboxed_frames_enforce_script_policy_capacity_and_teardown() {
         let (_server, resolver) = fixture(
             r#"

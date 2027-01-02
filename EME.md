@@ -160,8 +160,10 @@ A connected frame retains its window proxy across navigations. Changes to
 the current URL or a blank document. Each navigation retires the previous
 heap, drops its queued messages and checks the new document's sandbox and
 encrypted-media permissions. Blank documents require no child heap.
-Each scripted frame has a separate QuickJS heap. Its storage, scripts and global
-objects are private. A [sandboxed frame](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-sandbox)
+Each scripted frame has a separate QuickJS heap. Its storage, scripts,
+global objects and [timers](crates/vibecast-runtime/src/timers.js) are private.
+The host wakes a frame at its earliest timer deadline. Navigation or removal
+cancels its timeouts and intervals. A [sandboxed frame](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-sandbox)
 requires `allow-scripts` to execute JavaScript. Without `allow-same-origin`
 its origin is opaque and it cannot access storage or encrypted media.
 

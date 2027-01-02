@@ -4,6 +4,7 @@ globalThis.__installFrames = (enqueue, messages) => {
   const channel = __frameChannel;
   delete globalThis.__frameChannel;
   const active = new WeakMap();
+  const wakeups = new Map();
   const parentOrigin = location.origin;
   let next = 1;
   function connect(node) {
@@ -17,6 +18,7 @@ globalThis.__installFrames = (enqueue, messages) => {
     navigate(node);
   }
   function close(slot) {
+    wakeups.delete(slot);
     if (slot.id) channel(slot.id,"close","","",false);
     slot.id = slot.send = null;
   }
@@ -59,8 +61,13 @@ globalThis.__installFrames = (enqueue, messages) => {
       let replies;
       try {
         const result = channel(id,op,raw,allow,opaque);
-        replies = JSON.parse(result);
+        const batch = JSON.parse(result);
+        replies = batch.messages;
         if (!Array.isArray(replies) || replies.length > 256) throw Error();
+        if (batch.due === null) wakeups.delete(slot);
+        else if (Number.isFinite(batch.due))
+          wakeups.set(slot,{due:batch.due,run:()=>exchange("timer","")});
+        else throw Error();
       } catch {
         messages.dispatch(node,new Event("error"));
         return;
@@ -70,7 +77,7 @@ globalThis.__installFrames = (enqueue, messages) => {
           if (current()) messages.dispatch(window,new MessageEvent("message",{source:slot.proxy,origin,data}));
         });
       }
-      if (op !== "message") messages.dispatch(node,new Event("load"));
+      if (op === "open" || op === "navigate") messages.dispatch(node,new Event("load"));
     }
     enqueue(()=>{
       if (scripts && !blank) exchange(url ? "navigate" : "open",url?.href ?? source);
@@ -89,4 +96,15 @@ globalThis.__installFrames = (enqueue, messages) => {
   const setPolicy = __bindFrames({connect,disconnect,navigate});
   delete globalThis.__bindFrames;
   connect(document);
+  return {
+    deadline:()=>wakeups.size ? Math.min(...[...wakeups.values()].map(item=>item.due)) : null,
+    run() {
+      const now = Date.now();
+      for (const [slot,item] of [...wakeups]) {
+        if (item.due > now || wakeups.get(slot) !== item) continue;
+        wakeups.delete(slot);
+        item.run();
+      }
+    },
+  };
 };

@@ -224,10 +224,16 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/eme-frame":
             mime = "text/html"
             body = b"""<script>
-              navigator.requestMediaKeySystemAccess("example.fixture", [{
-                videoCapabilities:[{contentType:'video/mp4; codecs="avc1.4d401e"'}]
-              }]).then(access => parent.postMessage(access.keySystem, "*"),
-                       error => parent.postMessage(error.name, "*"));
+              setTimeout(async () => {
+                try {
+                  const access = await navigator.requestMediaKeySystemAccess("example.fixture", [{
+                    videoCapabilities:[{contentType:'video/mp4; codecs="avc1.4d401e"'}]
+                  }]);
+                  parent.postMessage(access.keySystem, "*");
+                } catch (error) {
+                  parent.postMessage(error.name, "*");
+                }
+              }, 15);
             </script>"""
         elif self.path == "/broken":
             mime = "text/html"

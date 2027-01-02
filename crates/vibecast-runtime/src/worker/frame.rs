@@ -49,7 +49,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>, policy: MediaPolicy) -> rqu
                     frames.remove(&id);
                     return Some("[]".into());
                 }
-                "message" => (),
+                "message" | "timer" => (),
                 _ => return None,
             }
             frames
@@ -58,6 +58,9 @@ pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>, policy: MediaPolicy) -> rqu
                     if op == "message" {
                         let receive: Function = ctx.globals().get("__receive")?;
                         receive.call::<_, ()>((data,))?;
+                    } else if op == "timer" {
+                        let run: Function = ctx.globals().get("__runTimers")?;
+                        run.call::<_, ()>(())?;
                     }
                     ctx.drain_jobs().map_err(|_| Error::Script)?;
                     let flush: Function = ctx.globals().get("__flush")?;
@@ -103,6 +106,7 @@ fn open(
         };
         ctx.globals().set("origin", origin)?;
         ctx.eval::<(), _>(include_str!("../browser.js"))?;
+        ctx.eval::<(), _>(include_str!("../timers.js"))?;
         ctx.eval::<(), _>(include_str!("../messaging.js"))?;
         ctx.eval::<(), _>(include_str!("frame.js"))?;
         if secure {
