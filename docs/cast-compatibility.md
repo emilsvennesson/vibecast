@@ -845,3 +845,16 @@ For real-app cases, record the receiver revision, sender, player and profile.
 Use only sanitized event names, timings, status and media properties. Turn
 each new failure into a generic fixture. Keep app identifiers and service
 expectations in tests, outside the shared runtime.
+
+## Encrypted playback after the existing receiver and MSE work
+
+Follow the [EME implementation and verification order](../EME.md#implementation-and-verification-order)
+after the preceding work. Start with encrypted fragment preservation, then
+verify direct and generated DASH against an authorized test stream. Build
+the independent EME state machine and JavaScript bindings before testing
+application-managed license exchanges and adding direct session control.
+Finish with real receiver compatibility checks on each player.
+
+Keep FFprobe and FFmpeg in the test harness for clear media. Encrypted
+playback verification requires a player with a CDM. Record license delivery,
+CDM acceptance and decoded playback separately.

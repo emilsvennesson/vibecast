@@ -1,0 +1,118 @@
+# Encrypted Media Extensions in Vibecast
+
+**Status** — Proposed architecture. Full EME and end-to-end Widevine playback
+through generated DASH remain unverified.
+
+## Decision
+
+Implement the [W3C EME API](https://www.w3.org/TR/encrypted-media-2/) for
+downloaded receiver applications. Let each registered player advertise the
+DRM operations it can perform. Start with stock Kodi and InputStream Adaptive
+using Vibecast's license proxy. Use direct session control where available,
+starting with the browser player.
+
+Keep application and player names out of the receiver's DRM decisions.
+The player's content decryption module (CDM) owns the keys and decrypts
+media on the playback device. Vibecast never needs the content keys.
+
+## Responsibilities
+
+| Component | Responsibility |
+| --- | --- |
+| `vibecast-mse` | Preserve encrypted samples, timing, key IDs, initialization data and encryption metadata through buffering and DASH generation. |
+| `vibecast-eme` (proposed) | Implement the EME state machine, capability negotiation, session correlation, promises, events and cancellation independently of QuickJS, Cast and particular players. |
+| `vibecast-runtime` | Expose EME objects to receiver JavaScript and connect media elements to the selected backend. |
+| Player API and bridge | Advertise capabilities, route license exchanges and carry optional session commands and events. |
+| Player adapters | Translate the generic protocol to local playback and CDM interfaces. |
+
+## Two complementary capabilities
+
+### License exchange
+
+The player initiates license acquisition. The proxy carries opaque challenge
+and response bytes. This path can support both ordinary license URLs with
+CAF request and response hooks, and some application-managed EME exchanges.
+
+1. The receiver supplies encrypted DASH and a session-scoped license URL.
+2. The player opens the stream and its CDM generates a challenge.
+3. The proxy associates the request with the current playback generation,
+   stream and, when available, CDM session ID and initialization data.
+4. For a configured license URL, forward the request using the existing
+   hooks. For application-managed EME, deliver a `message` event to the
+   matching session and hold the HTTP request open asynchronously.
+5. The application obtains a license and calls `session.update(response)`.
+   Return those bytes to the waiting player. The player submits them to its CDM.
+
+Keep the JavaScript event loop available while the request is pending.
+Bound waits and cancel outstanding exchanges on stop, replacement or
+disconnect. Reject ambiguous or stale responses. A Cast session ID alone
+cannot identify a CDM session. Never log challenges, licenses or credentials.
+
+**The proxy cannot confirm license installation.** HTTP delivery alone
+cannot justify resolving `update()` as successful, marking keys usable or
+inventing an expiration time. If the backend lacks a required operation,
+reject the unsupported configuration or operation explicitly. Treat
+proxy-only compatibility as partial EME.
+
+### Direct session control
+
+Use the player WebSocket for explicit session operations and authoritative
+CDM results. A player can also use the HTTP proxy for license transport.
+
+- Negotiate key systems, codecs, encryption schemes, robustness, session
+  types, persistent state and output-policy support per player.
+- Support media-key attachment, server certificates, session creation,
+  request generation, updates and closure. Support loading and removing
+  persistent licenses only when the backend allows them.
+- Correlate commands and acknowledgments with the actual playback session.
+  Forward CDM messages, key status changes, expiration, errors and closure.
+
+The browser adapter should use native EME on the element Shaka plays.
+Verify that Shaka and the adapter share one session owner before claiming
+support. A second independent CDM session cannot establish that the playback
+session has usable keys.
+
+## Expected player differences
+
+| Workflow | Stock Kodi with license proxy | Browser with direct EME, proposed |
+| --- | --- | --- |
+| License requested while opening encrypted media | Good initial candidate | Supported if the browser grants access |
+| License required before the app supplies media | Can stall because the player needs media to initiate DRM | Can request a license from supplied initialization data |
+| App waits for `keystatuseschange` | No authoritative callback through HTTP | Forward native events |
+| Renewal and key rotation | Depends on player-generated requests and session correlation | Forward native messages and status changes |
+| Persistent licenses | No general playback-session lifecycle control through the proxy | Depends on browser and CDM policy |
+
+The proxy does not impose a resolution limit. Widevine L1, secure decoding,
+HDCP, codec support, entitlement and service policy still govern quality.
+Verify the actual security level before advertising it. Android alone is
+insufficient evidence of L1.
+
+Keep Kodi-specific configuration in the add-on. The
+[InputStream Adaptive DRM interface](https://github.com/xbmc/inputstream.adaptive/wiki/Integration-DRM)
+can include challenge, session ID, key ID and PSSH in license requests on
+supported versions. Its documentation warns that Android pre-initialization
+may use a different session from playback. Kodi's
+[Python CryptoSession](https://github.com/xbmc/xbmc/blob/b7a559e81ab7413eeb7700d22404976273296be5/xbmc/platform/android/media/drm/MediaDrmCryptoSession.cpp#L80-L112)
+also creates its own session. Neither establishes control over the active
+decoder's session.
+
+## Implementation and verification order
+
+1. Preserve protection signaling and sample encryption metadata in the MSE
+   path. Verify PSSH, key IDs, subsample mappings and offsets after splitting
+   or trimming fragments. Reject transformations that cannot preserve them.
+2. Use an authorized Widevine test stream to compare direct DASH and
+   generated DASH through the existing proxy on Shaka and Kodi on the Shield.
+   Verify decoded playback, seeking and license rejection.
+3. Build the independent EME state machine and JavaScript bindings. Run the
+   applicable [EME Web Platform Tests](https://github.com/web-platform-tests/wpt/tree/master/encrypted-media)
+   and report passing, failing and incomplete cases separately.
+4. Exercise application-managed license exchange with the sender harness.
+   Cover concurrent sessions, renewal, rotation, cancellation, stale replies
+   and an app that requests a license before supplying media.
+5. Add direct session control to the browser adapter. Verify that rejected
+   licenses reject the matching promise and that key status events come
+   from the CDM used by the decoder.
+6. Measure real receiver compatibility on each player. Consider an upstream
+   InputStream Adaptive extension or a native player only for demonstrated
+   gaps that require control of the playback session.
