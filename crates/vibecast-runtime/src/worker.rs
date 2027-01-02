@@ -374,10 +374,19 @@ async fn prepare(
     {
         return Err(Error::Invalid);
     }
-    let page = app["url"]
+    let mut page = app["url"]
         .as_str()
         .and_then(media_url)
         .ok_or(Error::Invalid)?;
+    // Expand only the query component. Preserve existing escapes and repeated
+    // parameters, and never let a player name change the catalog origin.
+    const FRIENDLY_NAME: &str = "${URL_ENCODED_FRIENDLY_NAME}";
+    if let Some(query) = page.query().filter(|query| query.contains(FRIENDLY_NAME)) {
+        let name = url::form_urlencoded::byte_serialize(identity.friendly_name.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20");
+        page.set_query(Some(&query.replace(FRIENDLY_NAME, &name)));
+    }
     if page.scheme() != "https" && page.origin() != lookup.origin() {
         return Err(Error::Invalid);
     }

@@ -313,6 +313,8 @@ pub struct LaunchIdentity {
     pub session_id: String,
     pub sender_id: String,
     pub device_id: String,
+    /// Name advertised for the player receiving this launch.
+    pub friendly_name: String,
     /// Snapshot at preparation time. The launch callback receives the latest value.
     pub volume: Option<Volume>,
     pub display: DisplayState,
@@ -678,6 +680,7 @@ impl<H: Handler> Router<H> {
             session_id: Uuid::new_v4().to_string(),
             sender_id: source.into(),
             device_id: self.identity.device_id.clone(),
+            friendly_name: self.identity.friendly_name.clone(),
             volume: Some(self.volume.clone()),
             display: self.host.display_state(),
         };

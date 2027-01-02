@@ -5007,6 +5007,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn catalog_expands_friendly_name_without_rewriting_other_query_parameters() {
+        let server = MockServer::start().await;
+        let url = server.uri() + "/app?x=a%2Bb&name=${URL_ENCODED_FRIENDLY_NAME}&x=c+d";
+        Mock::given(path("/registry"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "app_id":"ABCDEF01", "url":url
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/app"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                "<script>cast.framework.CastReceiverContext.getInstance().start()</script>",
+            ))
+            .mount(&server)
+            .await;
+        let identity = cast_receiver::LaunchIdentity {
+            friendly_name: "Å & +#=".into(),
+            ..Default::default()
+        };
+        Resolver::loopback(server.address().port())
+            .prepare_launch("ABCDEF01", &Default::default(), &identity, None)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests[1].url.query(),
+            Some("x=a%2Bb&name=%C3%85%20%26%20%2B%23%3D&x=c+d")
+        );
+    }
+
+    #[tokio::test]
     async fn one_page_observes_the_configured_profile_and_decoder_limits() {
         let (server,mut resolver) = fixture(r#"
           const c=cast.framework.CastReceiverContext.getInstance();
