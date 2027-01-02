@@ -2058,7 +2058,7 @@ def run(
         origin.worker = name == "mse-worker"
         origin.webm = name == "mse-webm"
         origin.high_codec = {
-            "mse-av1": "av1", "mse-hevc": "hevc", "mse-vp9": "vp9", "mse-webm": "vp9",
+            "mse-av1": "av1", "mse-hevc": "hevc", "mse-vp9": "vp9", "mse-cenc-chunks": "vp9", "mse-webm": "vp9",
         }.get(name, "h264")
         origin.gaps = {} if name in ("gap", "gapless", "mse-audio") else None
         origin.seconds = 7 if name == "gapless" else 2
@@ -2088,13 +2088,14 @@ def run(
                 raise SystemExit(f"{name} requires the headless test player")
             import mse
             origin.page = "/mse-cenc"
-            origin.fragments = mse.encrypted_clips()
+            origin.encoded_chunks = name == "mse-cenc-chunks"
+            origin.fragments = mse.chunk_inputs(origin) if origin.encoded_chunks else mse.encrypted_clips()
             if name != "mse-cenc":
                 origin.late = name == "mse-eme-late"
                 import eme
                 origin.eme_profiles = [eme.PROFILE]
-                if name == "mse-clearkey":
-                    origin.eme_profiles = [eme.CLEAR_KEY]
+                if name == "mse-clearkey" or origin.encoded_chunks:
+                    origin.eme_profiles = [eme.CHUNK_KEYS if origin.encoded_chunks else eme.CLEAR_KEY]
                     origin.wpt_scripts = eme.wpt_scripts()
         elif name in MSE_SCENARIOS:
             import mse

@@ -759,6 +759,37 @@ def inspect_window(origin):
         assert read(f"{track}.mp4") == origin.fragments[f"init-stream{i}.m4s"]
 
 
+def chunk_inputs(origin):
+    """Provide five seconds of independently encoded VP9 and Opus packets."""
+    import base64
+    import hashlib
+    origin.packet_hashes = {}
+    tracks = {}
+    for kind, signal, options, count in [
+        ("video", "testsrc2=size=160x90:rate=10", ["-c:v", "libvpx-vp9", "-g", "10"], 50),
+        ("audio", "sine=frequency=523:sample_rate=48000", ["-c:a", "libopus", "-ac", "2"], 250),
+    ]:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "input.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", signal, "-t", "5",
+                            *options, str(path)], check=True, timeout=15)
+            packets = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_packets", "-show_entries", "packet=pos,size,flags",
+                "-of", "json", str(path)], timeout=5))["packets"]
+            data = path.read_bytes()
+        # Omit the final partial Opus packet that carries discard padding.
+        assert len(packets) >= count
+        frames = []
+        origin.packet_hashes[kind] = []
+        for packet in packets[:count]:
+            start = int(packet["pos"])
+            payload = data[start:start + int(packet["size"])]
+            origin.packet_hashes[kind].append("SHA256:" + hashlib.sha256(payload).hexdigest())
+            frames.append(["key" if "K" in packet["flags"] else "delta", base64.b64encode(payload).decode()])
+        tracks[kind] = json.dumps(frames).encode()
+    return tracks
+
+
 def encrypted_clips():
     import os
     if not os.getenv("WPT_ROOT"):
@@ -779,7 +810,9 @@ def encrypted_tracks(origin, stream):
         for path in segment_urls(track.find(".//{*}SegmentTemplate")):
             with urlopen(urljoin(stream["url"], path), timeout=5) as response:
                 data.extend(response.read())
-        if data != origin.fragments[kind]:
+        if origin.encoded_chunks:
+            assert b"tenc" in data and b"senc" in data
+        elif data != origin.fragments[kind]:
             raise AssertionError(f"encrypted {kind} changed in transit")
         yield kind, track, data
 
@@ -791,6 +824,7 @@ def exercise_cenc(cast, origin):
     direct = bool(getattr(origin, "eme_profiles", None))
     clear_key = hasattr(origin, "wpt_scripts")
     channel = send(cast, "urn:x-cast:test.fragments", {
+        "chunks": origin.encoded_chunks,
         "type": "start", "direct": direct, "late": getattr(origin, "late", False), "clearKey": clear_key,
     })
     try:

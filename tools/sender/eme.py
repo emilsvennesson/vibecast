@@ -33,6 +33,14 @@ CLEAR_KEY = {
 }
 
 
+CHUNK_KEYS = {
+    **CLEAR_KEY,
+    "configuration": {**CLEAR_KEY["configuration"],
+                      "videoCapabilities": [{"contentType": "video/mp4;codecs=vp09.00.20.08", "encryptionScheme": "cenc"}],
+                      "audioCapabilities": [{"contentType": "audio/mp4;codecs=opus", "encryptionScheme": "cenc"}]},
+}
+
+
 def wpt_scripts():
     root = Path(os.environ["WPT_ROOT"]) / "encrypted-media"
     paths = ["util/utils.js", "util/utf8.js", "content/content-metadata.js", "util/clearkey-messagehandler.js"]
@@ -46,26 +54,40 @@ def decode_tracks(origin, stream, keys):
     for kind, track, data in encrypted_tracks(origin, stream):
         kid = UUID(track.find("{*}ContentProtection").attrib["{urn:mpeg:cenc:2013}default_KID"]).bytes
         used.add(kid)
-        # The test player only accepts the exact pinned WPT clips. Keep the
-        # fixture key off argv and never relay FFprobe diagnostics.
+        # Keep test keys off argv and never relay FFprobe diagnostics.
         with tempfile.NamedTemporaryFile() as option, tempfile.TemporaryFile() as media:
             option.write(keys[kid].hex().encode())
             option.flush()
             media.write(data)
             media.seek(0)
-            result = subprocess.run([
-                "ffprobe", "-v", "error", "-/decryption_key", option.name,
-                "-protocol_whitelist", "fd", "-f", "mov", "-show_frames", "-show_entries",
-                "frame=pts_time,duration_time:stream=codec_type", "-of", "json", "fd:",
-            ], stdin=media, capture_output=True, timeout=5)
+            probe = ["ffprobe", "-v", "error", "-/decryption_key", option.name,
+                     "-protocol_whitelist", "fd", "-f", "mov", "-of", "json"]
+            if origin.encoded_chunks:
+                packets = subprocess.run([*probe, "-show_packets", "-show_data_hash", "sha256",
+                                          "-show_entries", "packet=data_hash", "fd:"],
+                                         stdin=media, capture_output=True, timeout=5)
+                if packets.returncode or packets.stderr:
+                    raise AssertionError(f"encrypted {kind} packet inspection failed")
+                hashes = [p["data_hash"] for p in json.loads(packets.stdout)["packets"]]
+                assert hashes == origin.packet_hashes[kind], f"{kind} packet mismatch"
+                media.seek(0)
+            result = subprocess.run([*probe, "-show_frames", "-show_entries",
+                                     "frame=pts_time,duration_time:stream=codec_type", "fd:"],
+                                    stdin=media, capture_output=True, timeout=5)
         if result.returncode or result.stderr:
             raise AssertionError(f"encrypted {kind} decode failed")
         output = json.loads(result.stdout)
         assert output["streams"][0]["codec_type"] == kind
         times = [float(frame["pts_time"]) for frame in output["frames"]]
         assert times[0] == 0 and times[-1] > 4
-        for frame, start, end in zip(output["frames"], times, times[1:]):
-            assert end > start and abs(end - start - float(frame["duration_time"])) < 0.00001
+        if origin.encoded_chunks:
+            # Decoders may omit duration_time. Check every presentation timestamp
+            # against the synthetic input clock, including the final frame.
+            rate = 10 if kind == "video" else 50
+            assert times == [i / rate for i in range(len(origin.packet_hashes[kind]))], kind
+        else:
+            for frame, start, end in zip(output["frames"], times, times[1:]):
+                assert end > start and abs(end - start - float(frame["duration_time"])) < 0.00001
         positions[kind] = times
     assert set(positions) == {"audio", "video"} and used == keys.keys()
     return positions

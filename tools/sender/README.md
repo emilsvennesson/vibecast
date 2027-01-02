@@ -31,6 +31,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
 | `test live` | Simulate a live edge, explicit zero start, expired pause, DVR bounds, live completion, a non-seekable window and preloaded queue jumps. Add `--dynamic` for receiver clock conversions and live events. With `--chrome "$chrome"` or `--kodi /Applications/Kodi.app`, ffmpeg generates local HLS streams. The sender pauses until its current segment expires and checks that playback resumes in the new window. It also exercises an EVENT playlist directly and through a two-resolution master. The sender pauses through ENDLIST, replays the tail and waits for FINISHED. |
 | `test eme` | Launch a receiver awaiting MediaKeys and verify concurrent sessions, a loopback license exchange, rejected updates, renewal, key rotation, cancellation, persistent load, reset isolation, stale replies, recovery, failed attachment and teardown with a simulated player. No browser or CDM required. |
+| `test mse-cenc-chunks` | Package encrypted VP9 and Opus chunks into DASH. Verify packet hashes, decoded frame times, seek and session closure. Requires `WPT_ROOT`, FFmpeg with libvpx-vp9 and libopus, and FFprobe. |
 | `test mse-clearkey` | Acquire two public WPT test keys before loading media. FFprobe decodes both DASH tracks and the Cast sender seeks backward before session closure. Requires `WPT_ROOT` and the headless fixture. |
 | `test mse-eme-late` | Start encrypted playback without keys, attach on `waitingforkey` and verify the first DASH load waits for acknowledgment. Requires `WPT_ROOT` and the headless fixture. |
 | `test mse-eme` | Verify generated encrypted DASH binds to the acknowledged document, element and MediaKeys. Requires `WPT_ROOT` and the headless fixture. |
@@ -391,6 +392,7 @@ export WPT_ROOT="$PWD/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd"
 cd tools/sender
 uv run --locked sender.py test mse-cenc
 uv run --locked sender.py test mse-clearkey
+uv run --locked sender.py test mse-cenc-chunks
 ```
 
 In `mse-cenc` the simulated player checks both encrypted tracks and posts a synthetic
@@ -409,6 +411,14 @@ The player repositions within decoded frames and the receiver checks
 that both keys are still usable before closing the session. The sender
 checks the same Cast media session survived and STOP revoked the manifest.
 This test uses no external license service, hardware CDM or sound output.
+
+In `mse-cenc-chunks` FFmpeg generates five seconds of VP9 and Opus.
+The downloaded test receiver creates two fresh test keys, completes a
+Clear Key exchange using the WPT handler, then encrypts the packets with
+Web Crypto before appending them in batches. The video alternates whole
+sample and subsample encryption. FFprobe verifies the decrypted packet
+hashes and all 50 video and 250 audio frame timestamps before the seek.
+Test keys stay out of command arguments and diagnostics.
 
 ### Generate a reviewable exception
 

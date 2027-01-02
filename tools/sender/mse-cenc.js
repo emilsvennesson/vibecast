@@ -5,8 +5,9 @@ const source = new MediaSource();
 let reply;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
+  const chunks = event.data.chunks ? chunkFixture() : null;
   if (event.data.clearKey) {
-    await prepareClearKey();
+    await prepareClearKey(chunks ?? content["mp4-av-multikey"]);
   } else if (event.data.direct) {
     const late = event.data.late;
     if (late) delete playbackConfig.licenseUrl;
@@ -38,6 +39,10 @@ context.addCustomMessageListener(namespace, async event => {
   video.src = URL.createObjectURL(source);
   await opened;
   for (const kind of ["video", "audio"]) {
+    if (chunks) {
+      await appendChunks(kind,chunks);
+      continue;
+    }
     const buffer = source.addSourceBuffer(kind === "video"
       ? 'video/mp4; codecs="avc1.4d401e"' : 'audio/mp4; codecs="mp4a.40.2"');
     const bytes = await (await fetch("/" + kind)).arrayBuffer();
@@ -73,10 +78,49 @@ const playbackConfig = {
 };
 context.start({playbackConfig});
 
-// The public WPT page supplies two test keys through its own message handler.
+// The synthetic fixture owns its keys. Use fresh counters for every sample.
+function chunkFixture() {
+  const random = () => crypto.getRandomValues(new Uint8Array(16));
+  return {
+    keys: Array.from({length:2},()=>({kid:random(),key:random()})),
+    video:{type:"video/mp4;codecs=vp09.00.20.08"},
+    audio:{type:"audio/mp4;codecs=opus"},
+  };
+}
+
+async function appendChunks(kind,item) {
+  const video = kind === "video";
+  const {kid,key} = item.keys[video ? 0 : 1];
+  const encoder = await crypto.subtle.importKey("raw",key,"AES-CTR",false,["encrypt"]);
+  const config = video
+    ? {videoConfig:{codec:"vp09.00.20.08",codedWidth:160,codedHeight:90,encryptionScheme:"cenc"}}
+    : {audioConfig:{codec:"opus",numberOfChannels:2,sampleRate:48000,encryptionScheme:"cenc"}};
+  const buffer = source.addSourceBuffer(config);
+  const frames = await (await fetch("/"+kind)).json();
+  const duration = video ? 100000 : 20000;
+  const Chunk = video ? EncodedVideoChunk : EncodedAudioChunk;
+  let batch = [];
+  for (const [i,[type,encoded]] of frames.entries()) {
+    const data = Uint8Array.fromBase64(encoded);
+    const counter = new Uint8Array(16);
+    new DataView(counter.buffer).setUint32(0,i);
+    const clearBytes = video && i%2 ? 1 : 0;
+    const cipher = await crypto.subtle.encrypt({name:"AES-CTR",counter,length:128},
+      encoder,data.subarray(clearBytes));
+    data.set(new Uint8Array(cipher),clearBytes);
+    batch.push(new Chunk({type,data,timestamp:i*duration,duration,decryptConfig:{
+      encryptionScheme:"cenc",keyId:kid,initializationVector:counter,
+      subsampleLayout:clearBytes ? [{clearBytes,cypherBytes:cipher.byteLength}] : [],
+    }}));
+    if (batch.length === 13 || i+1 === frames.length) {
+      await buffer.appendEncodedChunks(batch);
+      batch = [];
+    }
+  }
+}
+
 // Complete the session exchange before the player sees either media track.
-async function prepareClearKey() {
-  const item = content["mp4-av-multikey"];
+async function prepareClearKey(item) {
   const system = "org.w3.clearkey";
   const handler = new MessageHandler(system,item);
   const access = await navigator.requestMediaKeySystemAccess(system,[{

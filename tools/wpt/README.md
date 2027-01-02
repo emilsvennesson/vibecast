@@ -58,8 +58,12 @@ three source states. The core `mediasource-addsourcebuffer.html` test requires
 core behavior. The playback page decodes ten VP9 frames. The Rust test checks
 fragment numbering across separate appends and uses FFmpeg to count decoded
 Opus samples. The encrypted tentative page imports its own raw AES-CTR test key. It
-negotiates Clear Key for VP9 and currently stops at the encrypted
-decoder configuration.
+negotiates Clear Key for VP9, then supplies an eight-byte key ID.
+The DASH path requires a sixteen-byte CENC key ID and rejects that
+chunk. The page also encrypts the complete key frame without providing
+coded dimensions. The [sender harness](../sender/README.md) includes
+`mse-cenc-chunks` for the supported MP4 case with explicit dimensions.
+It compares the recovered packets against their original hashes.
 
 The headless player advertises the Simple profile IAMF Opus codec. Run
 `python3 tools/wpt/mse.py --decode mediasource-iamf-playback.html` with an
