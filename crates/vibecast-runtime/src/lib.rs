@@ -935,13 +935,15 @@ mod tests {
             let errors=0;
             for (const invalid of [()=>new f.AudioTracksManager(),()=>new f.TextTracksManager(),
                 ()=>a.setActiveById(3),()=>t.setActiveByIds([3,4]),()=>t.getTrackById(2),
-                ()=>t.setActiveByLanguage("es"),()=>t.addTracks([a.getActiveTrack()])]) {
+                ()=>t.setActiveByLanguage("es"),()=>t.setActiveByLanguage("sv-FI"),
+                ()=>t.addTracks([a.getActiveTrack()])]) {
               try { invalid(); } catch { errors++; }
             }
             a.setActiveByLanguage("EN");
             t.setActiveByIds([4]);
             entry.customData = [errors, a.getActiveId(), t.getActiveTracks()[0].isInband,
-              a.getTracksByLanguage("en").length, t.getTracks().length];
+              a.getTracksByLanguage("en").map(t=>t.trackId), t.getTracks().length,
+              t.getTracksByLanguage("sv")[0].trackId, t.getTracksByLanguage("en-US")[0].trackId];
             return entry;
           });
           c.start();
@@ -959,9 +961,10 @@ mod tests {
             .unwrap();
         let status = json!({"type":"MEDIA_STATUS","status":[{
             "mediaSessionId":1,"currentItemId":1,"playerState":"PLAYING","activeTrackIds":[2,3],
-            "media":{"tracks":[{"type":"AUDIO","trackId":1,"language":"en"},
+            "media":{"tracks":[{"type":"AUDIO","trackId":5,"language":"en-GB"},
+                {"type":"AUDIO","trackId":1,"language":"en"},
                 {"type":"AUDIO","trackId":2,"language":"en","roles":["commentary"]},
-                {"type":"TEXT","trackId":3,"language":"sv"},
+                {"type":"TEXT","trackId":3,"language":"sv-SE"},
                 {"type":"TEXT","trackId":4,"language":"en"}]}
         }]});
         let result = app
@@ -970,7 +973,10 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(result["status"][0]["customData"], json!([7, 1, true, 2, 2]));
+        assert_eq!(
+            result["status"][0]["customData"],
+            json!([8, 1, true, [1, 2, 5], 2, 3, 4])
+        );
     }
 
     #[tokio::test]

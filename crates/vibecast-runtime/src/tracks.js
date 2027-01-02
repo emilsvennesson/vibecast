@@ -34,7 +34,17 @@ globalThis.__tracks = (getMedia, enqueue, emit, events) => {
     }
     getTracksByLanguage(language) {
       if (typeof language !== "string" || !language.trim()) throw Error("Invalid language");
-      const tracks = this.getTracks().filter(t => t.language?.toLowerCase() === language.toLowerCase());
+      // Mirror cast-media's language matching, preserving order within each group.
+      const base = tag => tag.match(/^(.+)-(?:[a-z]{2}|[0-9]{3})$/)?.[1];
+      const wanted = language.toLowerCase(), regionless = base(wanted);
+      const tracks = [], fallback = [];
+      for (const track of this.getTracks()) {
+        const tag = track.language?.toLowerCase();
+        if (!tag) continue;
+        if (tag === wanted) tracks.push(track);
+        else if (tag === regionless || base(tag) === wanted) fallback.push(track);
+      }
+      tracks.push(...fallback);
       if (!tracks.length) throw Error("Language unavailable");
       return tracks;
     }

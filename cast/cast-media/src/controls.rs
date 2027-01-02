@@ -16,6 +16,35 @@ pub(super) fn valid_tracks(tracks: &[Track], ids: &[i64]) -> bool {
     })
 }
 
+// Allow a missing region on either side. Never replace an explicit region
+// or script with another. Keep the same ordering as CAF tracks.js.
+fn without_region(tag: &str) -> Option<&str> {
+    let (base, region) = tag.rsplit_once('-')?;
+    let is_region = (region.len() == 2 && region.bytes().all(|b| b.is_ascii_alphabetic()))
+        || (region.len() == 3 && region.bytes().all(|b| b.is_ascii_digit()));
+    (is_region && !base.is_empty()).then_some(base)
+}
+
+fn by_language<'a>(tracks: impl Iterator<Item = &'a Track>, language: &str) -> Option<&'a Track> {
+    let base = without_region(language);
+    let mut fallback = None;
+    for track in tracks {
+        let Some(tag) = track.language.as_deref() else {
+            continue;
+        };
+        if tag.eq_ignore_ascii_case(language) {
+            return Some(track);
+        }
+        if fallback.is_none()
+            && (base.is_some_and(|b| b.eq_ignore_ascii_case(tag))
+                || without_region(tag).is_some_and(|b| b.eq_ignore_ascii_case(language)))
+        {
+            fallback = Some(track);
+        }
+    }
+    fallback
+}
+
 impl MediaSession {
     pub(super) fn supports_rate(&self, rate: f64) -> bool {
         self.playback_rate_range.is_some_and(|[min, max]| {
@@ -30,11 +59,7 @@ impl MediaSession {
         let tracks = &self.current_media.as_ref()?.tracks;
         let mut audio = tracks.iter().filter(|t| t.kind == TrackType::Audio);
         let selected = if let Some(language) = r.language {
-            audio.find(|t| {
-                t.language
-                    .as_ref()
-                    .is_some_and(|l| l.eq_ignore_ascii_case(&language))
-            })?
+            by_language(audio, &language)?
         } else if let Some(ids) = r.active_track_ids {
             let [id] = ids.as_slice() else { return None };
             audio.find(|t| t.track_id == *id)?
@@ -90,11 +115,7 @@ impl MediaSession {
             let mut text = media.tracks.iter().filter(|t| t.kind == TrackType::Text);
             ids.retain(|id| !text.clone().any(|t| t.track_id == *id));
             if let Some(language) = r.language {
-                let track = text.find(|t| {
-                    t.language
-                        .as_ref()
-                        .is_some_and(|code| code.eq_ignore_ascii_case(&language))
-                })?;
+                let track = by_language(text, &language)?;
                 ids.push(track.track_id);
             } else if r.enable_text_tracks == Some(true) {
                 let track = text
@@ -189,11 +210,7 @@ impl MediaSession {
             }
         }
         if let Some(lang) = language.filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("und")) {
-            if let Some(forced) = self.forced_subtitles.iter().find(|t| {
-                t.language
-                    .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(lang))
-            }) {
+            if let Some(forced) = by_language(self.forced_subtitles.iter(), lang) {
                 ids.push(forced.track_id);
             }
         }
@@ -245,6 +262,23 @@ mod tests {
     use super::*;
     use crate::{media_command, PlayerState, Volume};
     use serde_json::json;
+
+    #[test]
+    fn exact_language_wins_and_explicit_regions_and_scripts_stay_distinct() {
+        let tracks: Vec<Track> = serde_json::from_value(json!([
+            {"trackId":1,"type":"TEXT","language":"es-419"},
+            {"trackId":2,"type":"TEXT","language":"es"},
+            {"trackId":3,"type":"TEXT","language":"zh-Hant-TW"}
+        ]))
+        .unwrap();
+        let select = |tag| by_language(tracks.iter(), tag).map(|t| t.track_id);
+        assert_eq!(select("ES"), Some(2));
+        assert_eq!(select("es-419"), Some(1));
+        assert_eq!(select("es-MX"), Some(2));
+        assert_eq!(select("zh-Hant"), Some(3));
+        assert_eq!(select("zh-Hans"), None);
+        assert_eq!(select("zh-Hant-HK"), None);
+    }
 
     #[test]
     fn forced_tracks_follow_manifest_changes_without_becoming_selectable() {

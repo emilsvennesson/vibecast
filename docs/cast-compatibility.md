@@ -641,9 +641,17 @@ They can inspect available tracks, select a single track of each kind, apply
 styles and add HTTP(S) caption files through the active media relay. Updates
 target one media session and queue item. Invalid selections reject the batch.
 
+The [Cast audio track API](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.AudioTracksManager)
+uses RFC 5646 tags. Vibecast applies the same preference to sender edits,
+receiver track managers and forced subtitles. Exact tags match first,
+ignoring case. If one tag omits a trailing region (two letters or three
+digits), it can match the other, such as `sv` and `sv-SE`. Ties follow
+manifest order. This fallback is a Vibecast choice. Explicitly different
+regions or scripts stay distinct.
+
 Shaka and Kodi report forced manifest subtitles using the `forced-subtitle`
-role. The shared session selects the first forced track matching the active
-audio language (case-insensitive, exact tag, excluding unknown language).
+role. The shared session selects the first matching forced track for the
+active audio language when that language is known.
 Regular captions take priority. Forced tracks stay out of sender and receiver
 selection lists. The simulated `test controls` checks both senders and the
 player command sequence through language changes and caption toggles.
@@ -653,8 +661,8 @@ checks that the expected cue is active and showing. The Kodi probe checks
 the current subtitle and enabled flag through the player's JSON-RPC API.
 Both observe a second sender hiding captions. The DASH tests also check that
 the origin serves both audio streams. These checks do not compare rendered
-pixels or verify style fidelity. Further work includes role and regional
-language matching, persisted preferences, TTML, Kodi style
+pixels or verify style fidelity. Further work includes role selection,
+persisted preferences, TTML, Kodi style
 support and changes across periods.
 
 - [Live playback](https://developers.google.com/cast/docs/web_receiver/live)

@@ -500,10 +500,10 @@ def respond(ws, origin):
                 continue
             if hasattr(origin, "forced_commands"):
                 media["tracks"] = [
-                    {"type": "AUDIO", "trackId": 10, "language": "sv"},
+                    {"type": "AUDIO", "trackId": 10, "language": "sv-SE"},
                     {"type": "AUDIO", "trackId": 11, "language": "en"},
                     {"type": "TEXT", "trackId": -20, "language": "sv", "roles": ["forced-subtitle"]},
-                    {"type": "TEXT", "trackId": -21, "language": "en", "roles": ["forced-subtitle"]},
+                    {"type": "TEXT", "trackId": -21, "language": "en-GB", "roles": ["forced-subtitle"]},
                     {"type": "TEXT", "trackId": 22, "language": "en"},
                 ]
                 ws.send(json.dumps(dict(type="tracks", sessionId=cmd["sessionId"],

@@ -11,7 +11,7 @@ player.addEventListener(f.events.EventType.PLAYER_LOAD_COMPLETE, () => {
   track.language = "sv";
   track.subtype = f.messages.TextTrackType.SUBTITLES;
   text.addTracks([track]);
-  text.setActiveByLanguage("SV");
+  text.setActiveByLanguage("SV-SE");
   text.setTextTrackStyle({fontScale:1.25});
   caption = track.trackId;
   initialAudio = audio.getActiveId();
