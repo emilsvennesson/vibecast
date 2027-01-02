@@ -205,11 +205,14 @@ Linux binaries need glibc ≥ 2.38 (aws-lc-rs).
 
 ## Invariants
 
-- **`#![forbid(unsafe_code)]`** in every library crate. Do not relax this. The
-  sole exception is `vibecast-ffi`: `uniffi::setup_scaffolding!()` emits
-  `unsafe extern "C"` scaffolding, so it uses `#![deny(unsafe_code)]` instead
-  (still forbids hand-written unsafe; the generated code carries its own
-  `#[allow]`). No hand-written `unsafe` is permitted anywhere.
+- Use `#![forbid(unsafe_code)]` by default. A crate with a necessary exception
+  uses `#![deny(unsafe_code)]` and scopes `#[allow(unsafe_code)]` to the
+  smallest audited boundary. UniFFI generates its own allowance in `vibecast-ffi`.
+  Handwritten unsafe code is allowed only for a significant demonstrated
+  benefit without a comparably effective safe alternative. Document the benefit,
+  explain every safety invariant at the unsafe block, expose a safe interface
+  and test relevant failure and lifetime cases. For QuickJS media, copy the
+  view immediately. Never run JS or retain a borrowed slice across callbacks.
 - **No secrets in logs/tracing.** Never log tokens, license challenges/responses,
   cert private keys, or device-auth signatures. Tracing fields must be non-sensitive.
 - **`thiserror` per crate** for error enums. Apps may hand-roll `Display`+`Error`
