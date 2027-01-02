@@ -1415,6 +1415,35 @@ mod tests {
     }
 
     #[test]
+    fn video_splice_materializes_inherited_durations_only_at_the_cut() {
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1024;
+        init.dimensions = Some((320, 180));
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("video".into(), video);
+        source.append("video", &fragment(0)).unwrap();
+        source.append("video", &fragment(1536)).unwrap();
+        assert_eq!(source.ranges("video"), [0., 4.5]);
+        let left = source.read("video-0.m4s").unwrap().0;
+        assert!(left.ends_with(b"abcd"));
+        let moof = Moof::decode(&mut left.as_ref()).unwrap();
+        let durations: Vec<_> = moof.traf[0].trun[0]
+            .samples
+            .iter()
+            .map(|s| s.duration)
+            .collect();
+        assert_eq!(durations, [Some(1024), Some(512)]);
+        assert_eq!(source.read("video-1536.m4s").unwrap().0, fragment(1536));
+    }
+
+    #[test]
     fn replacement_discards_dependent_video_until_the_next_sync_sample() {
         let source = Presentation::default();
         let mut video = track();

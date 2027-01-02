@@ -38,6 +38,17 @@ fn packets(data: &[u8]) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
+fn single_period_video(source: &Presentation) -> Vec<u8> {
+    let mut bytes = source.read("video.mp4").unwrap().0.to_vec();
+    let mpd = source.read(source.entry()).unwrap().0;
+    let xml = std::str::from_utf8(&mpd).unwrap();
+    for segment in xml.split("<S t=\"").skip(1) {
+        let time = segment.split('"').next().unwrap();
+        bytes.extend_from_slice(&source.read(&format!("video-{time}.m4s")).unwrap().0);
+    }
+    bytes
+}
+
 #[test]
 #[ignore = "requires WPT_ROOT and ffprobe"]
 fn preserves_webm_video_samples() {
@@ -62,13 +73,7 @@ fn preserves_webm_video_samples() {
         }
         let duration = source.end().unwrap();
         assert!((duration - 2.).abs() < 0.01, "{name}: {duration}");
-        let mut bytes = source.read("video.mp4").unwrap().0.to_vec();
-        let mpd = source.read(source.entry()).unwrap().0;
-        let xml = std::str::from_utf8(&mpd).unwrap();
-        for segment in xml.split("<S t=\"").skip(1) {
-            let time = segment.split('"').next().unwrap();
-            bytes.extend_from_slice(&source.read(&format!("video-{time}.m4s")).unwrap().0);
-        }
+        let bytes = single_period_video(&source);
         let original = packets(&data);
         let converted = packets(&bytes);
         assert_eq!(original.matches("frame|").count(), 48);
@@ -139,4 +144,67 @@ fn webm_sniffs_each_initialization_within_player_capabilities() {
     let xml = std::str::from_utf8(&mpd).unwrap();
     assert_eq!(xml.matches("<Period ").count(), 2, "{xml}");
     assert!(xml.contains("vp08.") && xml.contains("vp09."), "{xml}");
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn overlap_across_webm_codecs_keeps_the_preceding_frame_until_the_cut() {
+    let dir = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/webm");
+    let vp8 = std::fs::read(dir.join("test-v-128k-320x240-24fps-8kfr.webm")).unwrap();
+    let vp9 = std::fs::read(dir.join("test-vp9.webm")).unwrap();
+    let source = Presentation::default();
+    let window = TimeRange {
+        start: 0.,
+        end: f64::INFINITY,
+    };
+    for (offset, data) in [
+        (0., &vp8),
+        (0.5, &vp9),
+        (1., &vp9),
+        (1.5, &vp8),
+        (1.3, &vp8),
+    ] {
+        assert!(source.set_timestamp_offset("video", offset));
+        source
+            .append_webm_video(WebmVideo::Vp8OrVp9, data, window)
+            .unwrap_or_else(|| panic!("append at {offset}"));
+    }
+    let ranges = source.buffered().unwrap();
+    assert_eq!(ranges.len(), 1);
+    assert!((ranges[0].end - 3.3).abs() < 0.01);
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT and ffprobe"]
+fn video_replacement_shortens_display_without_changing_coded_samples() {
+    let path = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap())
+        .join("media-source/webm/test-v-128k-320x240-24fps-8kfr.webm");
+    let data = std::fs::read(path).unwrap();
+    let source = Presentation::default();
+    let window = TimeRange {
+        start: 0.,
+        end: f64::INFINITY,
+    };
+    for offset in [0., 1.3] {
+        assert!(source.set_timestamp_offset("video", offset));
+        source
+            .append_webm_video(WebmVideo::Vp8, &data, window)
+            .unwrap();
+    }
+    source.end().unwrap();
+    let output = packets(&single_period_video(&source));
+    let input = packets(&data);
+    let hashes = |text: &str| {
+        text.lines()
+            .filter_map(|line| {
+                line.split_once("data_hash=")
+                    .map(|(_, hash)| hash.to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let original = hashes(&input);
+    // 24 fps leaves 32 frames starting before 1.3s, then a complete replay.
+    assert_eq!(output.matches("frame|").count(), 32 + 48);
+    assert_eq!(hashes(&output), [&original[..32], &original[..]].concat());
+    assert!(output.contains("frame|key_frame=1|pts_time=1.300000"));
 }

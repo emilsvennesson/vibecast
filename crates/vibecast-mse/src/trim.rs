@@ -228,7 +228,7 @@ impl Track {
             }
             let init = self.config(f.init_id)?;
             let scale = f64::from(f.scale);
-            let (moof, payload) = parse(bytes)?;
+            let (mut moof, payload) = parse(bytes)?;
             let mut cut = None;
             let mut splice = None;
             let mut resume = None;
@@ -236,12 +236,13 @@ impl Track {
             let original = init.fragment(&moof, |sample| {
                 let t = sample.timestamp as f64 / scale;
                 if replacing
-                    && init.dimensions.is_none()
                     && sample.timestamp < boundary
                     && sample.timestamp.saturating_add(u64::from(sample.duration)) > boundary
                 {
                     splice = Some(sample);
-                    cut = Some(sample);
+                    if init.dimensions.is_none() {
+                        cut = Some(sample);
+                    }
                 }
                 // MSE allows a video frame starting less than a microsecond
                 // after the old timestamp to replace that frame.
@@ -260,11 +261,28 @@ impl Track {
             if resume.is_some_and(|s| s.index == 0) {
                 break;
             }
-            if let Some(cut) = cut {
+            // Video can display the preceding frame until the replacement
+            // begins. Only shorten the last retained decode sample, so that
+            // no subsequent decoding timestamp moves.
+            if let Some(sample) = splice
+                .filter(|s| init.dimensions.is_some() && cut.is_none_or(|c| s.index < c.index))
+            {
+                let count = cut.map_or_else(
+                    || moof.traf[0].trun.iter().map(|run| run.samples.len()).sum(),
+                    |sample| sample.index,
+                );
+                if sample.index + 1 == count {
+                    shorten_frame(&mut moof, sample, boundary)?;
+                    let offset = cut.map_or(payload.len(), |s| s.offset);
+                    kept.push(piece(init, &moof, &payload[..offset], None, count)?);
+                } else {
+                    return None;
+                }
+            } else if let Some(cut) = cut {
                 if cut.index != 0 {
                     kept.push(piece(init, &moof, &payload[..cut.offset], None, cut.index)?);
                 }
-                if let Some(sample) = splice {
+                if let Some(sample) = splice.filter(|_| init.dimensions.is_none()) {
                     kept.push(silence(init, &moof, sample, boundary)?);
                 }
             } else {
@@ -288,6 +306,25 @@ impl Track {
             kept,
         })
     }
+}
+
+fn shorten_frame(moof: &mut Moof, sample: Sample, end: u64) -> Option<()> {
+    let mut index = sample.index;
+    for run in &mut moof.traf.first_mut()?.trun {
+        if index < run.samples.len() {
+            // A trun either carries durations for every sample or inherits
+            // one shared default. Materialize that default before editing.
+            let mut entries: Vec<_> = run.samples.iter().collect();
+            for entry in &mut entries {
+                entry.duration.get_or_insert(sample.duration);
+            }
+            entries[index].duration = Some(u32::try_from(end - sample.timestamp).ok()?);
+            run.samples = TrunSamples::Explicit(entries);
+            return Some(());
+        }
+        index -= run.samples.len();
+    }
+    None
 }
 
 // MSE audio splice without crossfading: replace the old overlapping frame

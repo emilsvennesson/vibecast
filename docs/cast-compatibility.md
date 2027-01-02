@@ -627,6 +627,8 @@ decode timestamps and, when needed to keep decode times nonnegative, signed
 composition offsets. Output is rounded to each track's timescale. Reported
 ranges coalesce gaps shorter than the previous frame. Overlapping appends
 replace complete samples and drop dependent frames until the next sync
+sample. When a replacement starts inside the last retained video frame,
+the receiver shortens its display duration without changing the compressed
 sample. A multiplexed replacement validates both tracks before publishing
 either edit. When a replacement starts inside an existing mono or stereo
 AAC-LC frame, the [non-crossfading splice algorithm](https://www.w3.org/TR/media-source-2/#sourcebuffer-audio-splice-frame-algorithm)
