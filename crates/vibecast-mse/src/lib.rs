@@ -461,7 +461,7 @@ impl Init {
         let h = &traf.tfhd;
         if h.track_id != self.defaults.track_id
             || h.base_data_offset.is_some()
-            || (traf.senc.is_some() || !traf.saio.is_empty()) != self.protection.is_some()
+            || (self.protection.is_none() && (traf.senc.is_some() || !traf.saio.is_empty()))
         {
             return None;
         }

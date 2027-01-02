@@ -920,6 +920,49 @@ def encrypted_surround(encoder):
         return (root / "audio.mp4").read_bytes()
 
 
+def cbcs_inputs(origin):
+    """Package fresh synthetic test tracks with independent CBCS keys."""
+    import secrets
+    import shutil
+    if not shutil.which("packager"):
+        raise SystemExit("Install Shaka Packager on PATH for mse-cbcs")
+    tracks = {}
+    keys = []
+    origin.packet_hashes = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for kind, signal, options in [
+            ("video", "testsrc2=size=128x96:rate=24",
+             ["-c:v", "libx264", "-profile:v", "main", "-level", "3.0", "-bf", "0", "-g", "48"]),
+            ("audio", "sine=sample_rate=48000", ["-c:a", "aac"]),
+        ]:
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", signal, "-t", "5",
+                *options, "-use_editlist", "0", "-y", "clear.mp4",
+            ], cwd=root, check=True, timeout=15)
+            packets = subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_packets", "-show_data_hash", "sha256",
+                "-show_entries", "packet=data_hash", "-of", "json", "clear.mp4",
+            ], cwd=root, timeout=10)
+            origin.packet_hashes[kind] = [p["data_hash"] for p in json.loads(packets)["packets"]]
+            kid, key = secrets.token_bytes(16), secrets.token_bytes(16)
+            keys.append(dict(kid=list(kid), key=list(key)))
+            (root / "flags").write_text(f"--keys=label=:key_id={kid.hex()}:key={key.hex()}\n")
+            subprocess.run([
+                "packager", f"in=clear.mp4,stream={kind},output={kind}.mp4",
+                "--enable_raw_key_encryption", "--protection_scheme=cbcs", "--flagfile=flags",
+                "--clear_lead=0", "--segment_duration=2",
+            ], cwd=root, check=True, capture_output=True, timeout=15)
+            tracks[kind] = (root / (kind + ".mp4")).read_bytes()
+    # A full-sample constant-IV fragment needs no auxiliary records.
+    # Omit the first count-only senc while retaining later boxes and offsets.
+    empty = b"\0\0\0\x10senc" + bytes(4)
+    assert tracks["audio"].count(empty) >= 2
+    tracks["audio"] = tracks["audio"].replace(empty, empty.replace(b"senc", b"free"), 1)
+    tracks["test-keys"] = json.dumps(keys).encode()
+    return tracks
+
+
 def encrypted_tracks(origin, stream):
     with urlopen(stream["url"], timeout=5) as response:
         mpd = ElementTree.fromstring(response.read())
@@ -938,7 +981,7 @@ def encrypted_tracks(origin, stream):
                 assert int(template.find("{*}SegmentTimeline/{*}S").attrib["t"]) == start
     for track in mpd.findall(".//{*}AdaptationSet"):
         kind = track.attrib["contentType"]
-        assert track.find("{*}ContentProtection").attrib["value"] == "cenc"
+        assert track.find("{*}ContentProtection").attrib["value"] == ("cbcs" if origin.cbcs else "cenc")
         data = bytearray()
         for path in segment_urls(track.find(".//{*}SegmentTemplate")):
             with urlopen(urljoin(stream["url"], path), timeout=5) as response:
@@ -958,7 +1001,7 @@ def exercise_cenc(cast, origin):
     clear_key = hasattr(origin, "wpt_scripts")
     channel = send(cast, "urn:x-cast:test.fragments", {
         "chunks": origin.encoded_chunks, "rotation": origin.rotation, "surroundCodec": origin.surround_codec,
-        "sampleGroups": origin.sample_groups,
+        "sampleGroups": origin.sample_groups, "cbcs": origin.cbcs,
         "type": "start", "direct": direct, "late": getattr(origin, "late", False), "clearKey": clear_key,
     })
     try:

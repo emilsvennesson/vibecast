@@ -17,7 +17,7 @@ IDS = {"viaplay": "6313CF39", "default": "CC1AD845"}
 
 
 CENC_SCENARIOS = (
-    "mse-cenc", "mse-clearkey", "mse-clearkey-ac3", "mse-clearkey-eac3",
+    "mse-cenc", "mse-cbcs", "mse-clearkey", "mse-clearkey-ac3", "mse-clearkey-eac3",
     "mse-cenc-chunks", "mse-cenc-rotation", "mse-cenc-groups", "mse-eme", "mse-eme-late",
 )
 MSE_SCENARIOS = (

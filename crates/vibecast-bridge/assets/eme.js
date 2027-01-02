@@ -11,8 +11,10 @@ class BrowserEme {
     // Key system support alone does not establish that the generated
     // DASH stream can be appended to this browser's SourceBuffers.
     const capabilities = (kind, codecs) => codecs
-      .map(codec => ({contentType:`${kind}/mp4; codecs="${codec}"`,encryptionScheme:"cenc"}))
-      .filter(c => globalThis.MediaSource?.isTypeSupported?.(c.contentType));
+      .map(codec => `${kind}/mp4; codecs="${codec}"`)
+      .filter(type => globalThis.MediaSource?.isTypeSupported?.(type))
+      .flatMap(contentType => ["cenc","cbcs","cbcs-1-9"].map(encryptionScheme =>
+        ({contentType,encryptionScheme})));
     const videoCapabilities = capabilities("video", [
       "avc1.4d401e","avc1.640028","avc1.640029","avc1.64002a",
       "vp09.00.10.08","vp09.00.20.08","av01.0.05M.08",

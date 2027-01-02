@@ -518,7 +518,7 @@ fn parse_with_protection<'a>(
                 if let Some(protection) = protection {
                     protection.prepare_edit(parsed.traf.first_mut()?, raw, 0)?;
                 }
-                if parsed.traf.iter().any(|t| t.senc.is_some()) {
+                if protection.is_some() || parsed.traf.iter().any(|t| t.senc.is_some()) {
                     cenc::editable(body)?;
                 }
                 moof = Some(parsed);

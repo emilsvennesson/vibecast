@@ -111,7 +111,7 @@ test("direct EME only offers MP4 types the player can buffer",async()=>{
     const {Adapter} = fixture({isTypeSupported:type=>type === contentType});
     const [offer] = await Adapter.profiles([profile.keySystem]);
     assert.deepEqual(JSON.parse(JSON.stringify(offer.configuration[kind+"Capabilities"])),
-      [{contentType,encryptionScheme:"cenc"}]);
+      ["cenc","cbcs","cbcs-1-9"].map(encryptionScheme=>({contentType,encryptionScheme})));
     assert.equal(offer.configuration[kind === "video" ? "audioCapabilities" : "videoCapabilities"],undefined);
   }
   for (const MediaSource of [null,{isTypeSupported:()=>false}]) {
@@ -561,8 +561,8 @@ test("release during key system negotiation prevents late MediaKeys creation",as
 test("explicit robustness is advertised only as negotiated with the other track",async()=>{
   const {Adapter,navigator} = fixture({isTypeSupported:type=>/avc1.640028|mp4a/.test(type)});
   navigator.requestMediaKeySystemAccess = async (_, [candidate]) => {
-    const video = candidate.videoCapabilities.filter(c=>c.robustness === "HW_SECURE_DECODE");
-    const audio = candidate.audioCapabilities.filter(c=>c.robustness === "SW_SECURE_CRYPTO");
+    const video = candidate.videoCapabilities.filter(c=>c.robustness === "HW_SECURE_DECODE" && c.encryptionScheme === "cbcs-1-9");
+    const audio = candidate.audioCapabilities.filter(c=>c.robustness === "SW_SECURE_CRYPTO" && c.encryptionScheme === "cbcs");
     if (!video.length && audio.length) throw new DOMException("Unsupported","NotSupportedError");
     const configuration = video.length ? {...candidate,videoCapabilities:video,audioCapabilities:audio} : candidate;
     return {getConfiguration:()=>configuration};
@@ -572,7 +572,9 @@ test("explicit robustness is advertised only as negotiated with the other track"
   const secure = offers.find(p=>p.configuration.videoCapabilities[0].robustness)?.configuration;
   assert.equal(secure.videoCapabilities.length,1);
   assert.equal(secure.videoCapabilities[0].robustness,"HW_SECURE_DECODE");
+  assert.equal(secure.videoCapabilities[0].encryptionScheme,"cbcs-1-9");
   assert.equal(secure.audioCapabilities.length,1);
+  assert.equal(secure.audioCapabilities[0].encryptionScheme,"cbcs");
   assert.equal(secure.audioCapabilities[0].robustness,"SW_SECURE_CRYPTO");
 });
 

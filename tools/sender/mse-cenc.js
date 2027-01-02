@@ -16,7 +16,8 @@ context.addCustomMessageListener(namespace, async event => {
       item.keys = [first,item.keys[1],second];
       item.rotation = true;
     }
-    await prepareClearKey(item);
+    if (event.data.cbcs) item.keys = await (await fetch("/test-keys")).json();
+    await prepareClearKey(item,event.data.cbcs ? "cbcs" : "cenc");
   } else if (event.data.direct) {
     const late = event.data.late;
     if (late) delete playbackConfig.licenseUrl;
@@ -70,7 +71,7 @@ context.addCustomMessageListener(namespace, async event => {
     const raw = new Uint8Array(bytes), view = new DataView(bytes);
     const pos = raw.findIndex((_,j) => j+4 <= raw.length && view.getUint32(j) === 0x70737368) - 4;
     let length = view.getUint32(pos);
-    if (!surround || kind === "video") length += view.getUint32(pos + length);
+    if (!event.data.cbcs && (!surround || kind === "video")) length += view.getUint32(pos + length);
     const header = headers.shift();
     if (headers.length || header?.length !== length || !header.every((v,j) => v === raw[pos+j])) {
       reply("invalidEvents");
@@ -141,13 +142,13 @@ async function appendChunks(kind,item) {
 }
 
 // Complete the session exchange before the player sees either media track.
-async function prepareClearKey(item) {
+async function prepareClearKey(item,encryptionScheme) {
   const system = "org.w3.clearkey";
   const handler = new MessageHandler(system,item);
   const access = await navigator.requestMediaKeySystemAccess(system,[{
     initDataTypes:["keyids"],
-    videoCapabilities:[{contentType:item.video.type,encryptionScheme:"cenc"}],
-    audioCapabilities:[{contentType:item.audio.type,encryptionScheme:"cenc"}],
+    videoCapabilities:[{contentType:item.video.type,encryptionScheme}],
+    audioCapabilities:[{contentType:item.audio.type,encryptionScheme}],
   }]);
   const keys = await access.createMediaKeys();
   const groups = item.rotation ? [item.keys.slice(0,2),item.keys.slice(2)] : [item.keys];

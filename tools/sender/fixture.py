@@ -2715,16 +2715,25 @@ def run(
             origin.page = "/mse-cenc"
             origin.surround_encoder = name.removeprefix("mse-clearkey-") if name.startswith("mse-clearkey-") else None
             origin.surround_codec = {"ac3": "ac-3", "eac3": "ec-3"}.get(origin.surround_encoder)
+            origin.cbcs = name == "mse-cbcs"
             origin.sample_groups = name == "mse-cenc-groups"
             origin.rotation = name == "mse-cenc-rotation"
             origin.encoded_chunks = origin.rotation or name == "mse-cenc-chunks"
-            origin.fragments = mse.chunk_inputs(origin) if origin.encoded_chunks else mse.encrypted_clips()
+            if origin.cbcs:
+                origin.fragments = mse.cbcs_inputs(origin)
+            else:
+                origin.fragments = mse.chunk_inputs(origin) if origin.encoded_chunks else mse.encrypted_clips()
             if name != "mse-cenc":
                 origin.late = name == "mse-eme-late"
                 import eme
                 origin.eme_profiles = [eme.PROFILE]
-                if name == "mse-clearkey" or origin.encoded_chunks or origin.surround_codec or origin.sample_groups:
+                if name == "mse-clearkey" or origin.encoded_chunks or origin.surround_codec or origin.sample_groups or origin.cbcs:
                     origin.eme_profiles = [eme.CHUNK_KEYS if origin.encoded_chunks else eme.CLEAR_KEY]
+                    if origin.cbcs:
+                        config = dict(eme.CLEAR_KEY["configuration"])
+                        for field in ("audioCapabilities", "videoCapabilities"):
+                            config[field] = [{**config[field][0], "encryptionScheme": "cbcs"}]
+                        origin.eme_profiles = [{**eme.CLEAR_KEY, "configuration": config}]
                     if origin.surround_codec:
                         codec = origin.surround_codec
                         origin.fragments["audio"] = mse.encrypted_surround(origin.surround_encoder)

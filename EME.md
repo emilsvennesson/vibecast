@@ -13,7 +13,8 @@ Widevine and playback on a real device remain unverified.
 ## Current MP4 coverage
 
 The [MSE engine](crates/vibecast-mse/src/cenc.rs) retains original `enca`
-and `encv` initialization bytes and intact fragments for the `cenc` scheme.
+and `encv` initialization bytes and intact fragments for the
+[`cenc` and `cbcs` schemes](https://www.w3.org/TR/eme-stream-mp4/#stream-format).
 DASH identifies each track's default KID and includes the original movie
 PSSH boxes under their system UUIDs. The parser accepts inline version 0
 `senc` records or auxiliary records addressed by `saiz` and `saio` within
@@ -28,6 +29,14 @@ the entire track fragment, so edits reject a mix of IV-only records and
 records with subsample counts in the same track. The tests verify 8-byte
 IVs, subsample mappings, distinct audio and video KIDs and rejection of
 corrupt metadata. See the [test command](tools/wpt/README.md).
+
+For CBCS, version 1 `tenc` carries a pattern and either a 16-byte IV
+per sample or a 16-byte constant IV. The manifest signals `cbcs` while
+the EME initialization data type remains `cenc`. Full-sample audio with
+a constant IV may omit auxiliary records when there is no key override.
+The sender harness verifies AVC with a 1:9 pattern and full-sample AAC
+with and without a count-only `senc`. WebCodecs chunk input still uses
+`cenc` only.
 
 For supported single-track fragments, removal and append windows keep each
 sample with its IV, subsample record and `seig` group mapping. Timestamp
@@ -382,7 +391,11 @@ session creation or license requests.
 
 The [adapter](crates/vibecast-bridge/assets/eme.js) probes key systems
 reported by Shaka using the browser's own EME API in a secure context.
-The CENC probe offers a bounded set of AVC, HEVC, VP9, AV1, AAC and Opus
+The probe offers `cenc`, `cbcs` and `cbcs-1-9` as distinct
+[encryption schemes](https://www.w3.org/TR/encrypted-media-2/#dom-mediakeysystemmediacapability-encryptionscheme).
+Only the returned schemes are advertised, so support for the specific 1:9
+pattern alone does not grant arbitrary CBCS patterns. The probe offers
+a bounded set of AVC, HEVC, VP9, AV1, AAC and Opus
 MP4 codec strings. It also checks AC-3 and E-AC-3 separately. For HD and
 UHD it includes eight- and ten-bit VP9 and AV1 candidates. The [sender test](tools/sender/eme.js) checks that a
 player with both clear HDR decoders can restrict encrypted HDR to VP9.

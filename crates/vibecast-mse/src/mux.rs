@@ -154,7 +154,7 @@ impl State {
                     if moof
                         .traf
                         .iter()
-                        .any(|t| t.senc.is_some() || !t.saio.is_empty())
+                        .any(|t| lookup(t.tfhd.track_id).is_some_and(|i| i.protection.is_some()))
                     {
                         cenc::editable(&pending[pos + header..end])?;
                         for (index, traf) in moof.traf.iter_mut().enumerate() {

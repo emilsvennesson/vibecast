@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub(super) struct Protection {
+    scheme: Scheme,
     kid: Uuid,
     headers: Vec<(Uuid, Range<usize>)>,
     iv_size: usize,
@@ -129,8 +130,44 @@ pub(super) fn write_movie(
     Some(())
 }
 
+#[derive(Clone, Copy)]
+enum Scheme {
+    Cenc,
+    Cbcs,
+}
+
+impl Scheme {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Cenc => "cenc",
+            Self::Cbcs => "cbcs",
+        }
+    }
+
+    // tenc and seig share the protection fields after the full box header.
+    // Zero per-sample IV bytes means the decoder uses the constant IV in
+    // the description. Preserve both that IV and the crypt/skip pattern.
+    fn iv_size(self, fields: &[u8]) -> Option<u8> {
+        let [0, pattern, 1, width, ..] = fields else {
+            return None;
+        };
+        let extension = fields.get(20..)?;
+        // The high nibble counts encrypted blocks. A skip-only pattern
+        // cannot describe a protected sample.
+        if *pattern != 0 && pattern >> 4 == 0 {
+            return None;
+        }
+        match (self, pattern, width, extension) {
+            (Self::Cenc, 0, 8 | 16, []) => Some(*width),
+            (Self::Cbcs, _, 16, []) => Some(16),
+            (Self::Cbcs, _, 0, [16, iv @ ..]) if iv.len() == 16 => Some(0),
+            _ => None,
+        }
+    }
+}
+
 // ISO BMFF 8.9. Sample groups may override both the KID and the IV size.
-fn encryption_groups(groups: &[mp4_atom::Sgpd]) -> Option<Vec<u8>> {
+fn encryption_groups(scheme: Scheme, groups: &[mp4_atom::Sgpd]) -> Option<Vec<u8>> {
     let mut matching = groups
         .iter()
         .filter(|g| g.grouping_type == FourCC::new(b"seig"));
@@ -145,10 +182,7 @@ fn encryption_groups(groups: &[mp4_atom::Sgpd]) -> Option<Vec<u8>> {
         let mp4_atom::AnySampleGroupEntry::UnknownGroupingType(_, data) = &desc.entry else {
             return None;
         };
-        if data.len() != 20 || data[..3] != [0, 0, 1] || !matches!(data[3], 8 | 16) {
-            return None;
-        }
-        widths.push(data[3]);
+        widths.push(scheme.iv_size(data)?);
     }
     Some(widths)
 }
@@ -157,7 +191,7 @@ impl Protection {
     pub fn write(&self, xml: &mut Writer<Vec<u8>>, init: &[u8]) -> std::io::Result<()> {
         xml.create_element("ContentProtection")
             .with_attribute(("schemeIdUri", "urn:mpeg:dash:mp4protection:2011"))
-            .with_attribute(("value", "cenc"))
+            .with_attribute(("value", self.scheme.code()))
             .with_attribute(("cenc:default_KID", self.kid.to_string().as_str()))
             .write_empty()?;
         for (system, range) in &self.headers {
@@ -212,16 +246,15 @@ impl Protection {
         let info = info?;
         let original: &[u8; 4] = child(info, b"frma")?.try_into().ok()?;
         let scheme = child(info, b"schm")?;
-        if scheme.len() < 12 || scheme.get(4..8)? != b"cenc" {
-            return None;
-        }
         let tenc = child(child(info, b"schi")?, b"tenc")?;
-        // Version 0, no pattern or constant IV, protected samples.
-        if tenc.len() != 24 || tenc.get(..7)? != [0, 0, 0, 0, 0, 0, 1] || !matches!(tenc[7], 8 | 16)
-        {
-            return None;
-        }
-        let kid = Uuid::from_slice(tenc.get(8..)?).ok()?;
+        scheme.get(..12)?;
+        let scheme = match (scheme.get(4..8)?, tenc.get(..4)?) {
+            (b"cenc", [0, 0, 0, 0]) => Scheme::Cenc,
+            (b"cbcs", [1, 0, 0, 0]) => Scheme::Cbcs,
+            _ => return None,
+        };
+        let iv_size = usize::from(scheme.iv_size(&tenc[4..])?);
+        let kid = Uuid::from_slice(tenc.get(8..24)?).ok()?;
         let mut entry = Vec::new();
         Header {
             kind: FourCC::new(original),
@@ -235,8 +268,9 @@ impl Protection {
             Self {
                 kid,
                 headers: headers(init)?,
-                iv_size: usize::from(tenc[7]),
-                track_groups: encryption_groups(groups)?,
+                scheme,
+                iv_size,
+                track_groups: encryption_groups(scheme, groups)?,
             },
             codec,
         ))
@@ -245,7 +279,7 @@ impl Protection {
     // Keep mappings run-length encoded. An untrusted sample count must
     // never turn into an allocation of that many IV sizes.
     fn iv_sizes(&self, traf: &Traf, count: u32) -> Option<impl Iterator<Item = usize>> {
-        let local = encryption_groups(&traf.sgpd)?;
+        let local = encryption_groups(self.scheme, &traf.sgpd)?;
         let mut groups = traf
             .sbgp
             .iter()
@@ -274,6 +308,21 @@ impl Protection {
         )
     }
 
+    // A CBCS track with one constant IV can encrypt entire samples without
+    // any auxiliary bytes. Never infer that layout for a group override.
+    fn uses_track_iv_only(&self, traf: &Traf) -> bool {
+        self.iv_size == 0
+            && traf.senc.is_none()
+            && traf.saiz.is_empty()
+            && traf.saio.is_empty()
+            && traf.sgpd.is_empty()
+            && traf
+                .sbgp
+                .iter()
+                .all(|g| g.grouping_type == FourCC::new(b"roll"))
+            && traf.subs.is_empty()
+    }
+
     pub fn validate(
         &self,
         traf: &Traf,
@@ -281,6 +330,9 @@ impl Protection {
         track_index: usize,
         default_size: u32,
     ) -> Option<()> {
+        if self.uses_track_iv_only(traf) {
+            return Some(());
+        }
         if traf.saiz.len() > 1 || traf.saio.len() > 1 {
             return None;
         }
@@ -295,7 +347,8 @@ impl Protection {
             .and_then(|s| s.aux_info.as_ref())
             .or_else(|| offsets.and_then(|o| o.aux_info.as_ref()));
         if aux.is_some_and(|a| {
-            a.aux_info_type != FourCC::new(b"cenc") || a.aux_info_type_parameter != 0
+            <[u8; 4]>::from(a.aux_info_type) != self.scheme.code().as_bytes()
+                || a.aux_info_type_parameter != 0
         }) {
             return None;
         }
@@ -457,7 +510,7 @@ impl Protection {
     // Before rewriting a validated fragment, give auxiliary-only records
     // a stable home. The original storage may be discarded by the encoder.
     pub(super) fn prepare_edit(&self, traf: &mut Traf, moof: &[u8], index: usize) -> Option<()> {
-        if traf.senc.is_some() {
+        if traf.senc.is_some() || self.uses_track_iv_only(traf) {
             return Some(());
         }
         let sizes = traf.saiz.first()?;
@@ -501,6 +554,11 @@ impl Protection {
     }
 
     pub(super) fn retain_samples(&self, traf: &mut Traf, skip: usize, count: usize) -> Option<()> {
+        if self.uses_track_iv_only(traf) {
+            let total = traf.trun.iter().map(|run| run.samples.len()).sum::<usize>();
+            let end = skip.checked_add(count.min(total.checked_sub(skip)?))?;
+            return Self::retain_groups(traf, skip, end, total);
+        }
         let senc = traf.senc.as_ref()?;
         let mut input = senc.data.as_slice();
         let total = u32::decode(&mut input).ok()?;
@@ -524,10 +582,14 @@ impl Protection {
             }
             sizes.sample_count = retained;
         }
+        Self::retain_groups(traf, skip, end, total)
+    }
+
+    fn retain_groups(traf: &mut Traf, skip: usize, end: usize, total: usize) -> Option<()> {
         // Keep the description table and its indices. Intersect each mapping
         // run with the retained sample interval, including ungrouped samples.
         for group in &mut traf.sbgp {
-            if group.grouping_type != FourCC::new(b"seig") {
+            if !matches!(&<[u8; 4]>::from(group.grouping_type), b"seig" | b"roll") {
                 return None;
             }
             let mut start = 0u64;
@@ -543,5 +605,36 @@ impl Protection {
             }
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scheme;
+
+    #[test]
+    fn protection_fields_distinguish_constant_and_per_sample_ivs() {
+        let mut fields = vec![0, 0x19, 1, 0];
+        fields.extend([1; 16]); // key ID
+        fields.push(16);
+        fields.extend([2; 16]); // track IV
+        assert_eq!(Scheme::Cbcs.iv_size(&fields), Some(0));
+        assert_eq!(Scheme::Cenc.iv_size(&fields), None);
+        for len in 0..fields.len() {
+            assert_eq!(Scheme::Cbcs.iv_size(&fields[..len]), None);
+        }
+        for (index, value) in [(0, 1), (1, 9), (2, 0), (3, 16), (20, 8)] {
+            let mut invalid = fields.clone();
+            invalid[index] = value;
+            assert_eq!(Scheme::Cbcs.iv_size(&invalid), None);
+        }
+        fields.truncate(20);
+        fields[3] = 16;
+        assert_eq!(Scheme::Cbcs.iv_size(&fields), Some(16));
+        assert_eq!(Scheme::Cenc.iv_size(&fields), None);
+        fields[1] = 0;
+        fields[3] = 8;
+        assert_eq!(Scheme::Cenc.iv_size(&fields), Some(8));
+        assert_eq!(Scheme::Cbcs.iv_size(&fields), None);
     }
 }

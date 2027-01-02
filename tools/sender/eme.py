@@ -85,7 +85,7 @@ def decode_tracks(origin, stream, keys):
             media.seek(0)
             probe = ["ffprobe", "-v", "error", "-/decryption_key", option.name,
                      "-protocol_whitelist", "fd", "-f", "mov", "-of", "json"]
-            if origin.encoded_chunks:
+            if origin.encoded_chunks or origin.cbcs:
                 packets = subprocess.run([*probe, "-show_packets", "-show_data_hash", "sha256",
                                           "-show_entries", "packet=data_hash", "fd:"],
                                          stdin=media, capture_output=True, timeout=5)
@@ -111,12 +111,14 @@ def decode_tracks(origin, stream, keys):
             assert audio["codec_name"] == origin.surround_encoder
             assert audio["channels"] == 6 and int(audio["sample_rate"]) == 48000
             assert times == [i * 1536 / 48000 for i in range(160)]
-        if origin.encoded_chunks:
+        if origin.encoded_chunks or origin.cbcs:
             assert len(times) == len(hashes)
             # Decoders may omit duration_time. Check every presentation timestamp
             # against the synthetic input clock, including the final frame.
             rate = 10 if kind == "video" else 50
-            assert times == [i / rate for i in range(first, first + len(times))], kind
+            if origin.cbcs:
+                rate = 24 if kind == "video" else 48000 / 1024
+            assert times == [round(i / rate, 6) for i in range(first, first + len(times))], kind
         else:
             for frame, start, end in zip(output["frames"], times, times[1:]):
                 assert end > start and abs(end - start - float(frame["duration_time"])) < 0.00001
@@ -124,7 +126,7 @@ def decode_tracks(origin, stream, keys):
     assert used == keys.keys()
     for kind, times in positions.items():
         assert times[0] == 0 and times[-1] > 4
-        if origin.encoded_chunks:
+        if origin.encoded_chunks or origin.cbcs:
             assert len(times) == len(origin.packet_hashes[kind])
     if origin.rotation:
         first_key, second_key, last_key = periods["video"]
