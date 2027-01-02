@@ -34,16 +34,21 @@ fn child<'a>(mut data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
 // Keep offsets into the original initialization so large opaque payloads
 // count once against the receiver's media budget.
 fn headers(init: &[u8]) -> Option<Vec<(Uuid, Range<usize>)>> {
-    let mut boxes = child(init, b"moov")?;
+    let boxes = child(init, b"moov")?;
+    scan(boxes, init.len())
+}
+
+fn scan(mut boxes: &[u8], end: usize) -> Option<Vec<(Uuid, Range<usize>)>> {
     let mut headers = Vec::new();
     while !boxes.is_empty() {
-        // moov terminates the initialization segment.
-        let start = init.len() - boxes.len();
+        let start = end - boxes.len();
         let (kind, mut body) = next(&mut boxes)?;
         if &kind != b"pssh" {
             continue;
         }
-        let version = u32::decode(&mut body).ok()?;
+        let [version, 0, 0, 0] = <[u8; 4]>::decode(&mut body).ok()? else {
+            return None;
+        };
         let system = Uuid::from_bytes(<[u8; 16]>::decode(&mut body).ok()?);
         if version == 1 {
             let count = u32::decode(&mut body).ok()? as usize;
@@ -55,9 +60,38 @@ fn headers(init: &[u8]) -> Option<Vec<(Uuid, Range<usize>)>> {
         if body.len() != len || headers.len() >= 32 {
             return None;
         }
-        headers.push((system, start..init.len() - boxes.len()));
+        headers.push((system, start..end - boxes.len()));
     }
     Some(headers)
+}
+
+/// Events belong to the input byte stream, before mux splitting or edits.
+/// Only directly adjacent boxes form one CENC initialization data value.
+#[derive(Default)]
+pub(super) struct InitData {
+    pub groups: Vec<Vec<u8>>,
+    size: usize,
+}
+
+impl InitData {
+    pub fn encounter(&mut self, body: &[u8]) -> Option<()> {
+        let mut previous = None;
+        for (_, range) in scan(body, body.len())? {
+            self.size = self.size.checked_add(range.len())?;
+            if self.size > 1024 * 1024 {
+                return None;
+            }
+            if previous != Some(range.start) {
+                if self.groups.len() >= 128 {
+                    return None;
+                }
+                self.groups.push(Vec::new());
+            }
+            previous = Some(range.end);
+            self.groups.last_mut()?.extend_from_slice(&body[range]);
+        }
+        Some(())
+    }
 }
 
 // mp4-atom cannot encode opaque sample entries. Copy the selected trak

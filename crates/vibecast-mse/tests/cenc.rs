@@ -423,3 +423,52 @@ fn video_only_mux_keeps_encrypted_samples() {
     source.remove_track("mux");
     assert_eq!(source.retained_bytes(), 0);
 }
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn init_data_follows_input_box_boundaries_before_splitting() {
+    let (init, fragment) = multiplexed();
+    let source = Presentation::default();
+    let full = vibecast_mse::TimeRange {
+        start: 0.,
+        end: f64::INFINITY,
+    };
+    let append = |data: &[u8]| source.append_mp4("mux", data, full).unwrap();
+    let start = offset(&init, b"pssh");
+    let middle = start + box_bytes(&init, b"pssh").len();
+    let end = middle + box_bytes(&init[middle..], b"pssh").len();
+    assert!(append(&init[..middle + 3]).is_empty());
+    let events = append(&init[middle + 3..]);
+    assert!(events == [&init[start..end]]);
+    assert!(append(&fragment).is_empty());
+    let repeated = append(&[init.as_slice(), init.as_slice()].concat());
+    assert!(repeated == [&init[start..end], &init[start..end]]);
+    let mut separated = init.clone();
+    separated.splice(middle..middle, *b"\0\0\0\x08free");
+    let movie = offset(&separated, b"moov");
+    let len = (separated.len() - movie) as u32;
+    separated[movie..movie + 4].copy_from_slice(&len.to_be_bytes());
+    assert!(append(&separated) == [&init[start..middle], &init[middle..end]]);
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn clear_track_with_version_one_pssh_still_plays() {
+    let dir = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/mp4");
+    let source = Presentation::default();
+    let init = std::fs::read(dir.join("h264-starvation-init.mp4")).unwrap();
+    let media = std::fs::read(dir.join("h264-starvation-media.mp4")).unwrap();
+    let groups = source
+        .append_mp4(
+            "video",
+            &init,
+            vibecast_mse::TimeRange {
+                start: 0.,
+                end: f64::INFINITY,
+            },
+        )
+        .unwrap();
+    assert!(groups == [box_bytes(&init, b"pssh")]);
+    source.append("video", &media).unwrap();
+    assert!(source.read(source.entry()).is_some());
+}

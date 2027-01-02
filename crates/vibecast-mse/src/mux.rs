@@ -14,7 +14,7 @@ pub(super) struct Input {
 }
 
 impl State {
-    pub(super) fn append_mux(&mut self, data: &[u8], window: TimeRange) -> Option<()> {
+    pub(super) fn append_mux(&mut self, data: &[u8], window: TimeRange) -> Option<cenc::InitData> {
         if self.mux.is_none() && !self.tracks.is_empty() {
             return None;
         }
@@ -30,13 +30,14 @@ impl State {
         result
     }
 
-    fn split_boxes(&mut self, parser: &mut Input, window: TimeRange) -> Option<()> {
+    fn split_boxes(&mut self, parser: &mut Input, window: TimeRange) -> Option<cenc::InitData> {
+        let mut events = cenc::InitData::default();
         let pending = &mut parser.bytes;
         loop {
             let pos = parser.scanned;
             let input = &pending[pos..];
             if input.len() < 8 || (input[..4] == 1u32.to_be_bytes() && input.len() < 16) {
-                return Some(());
+                return Some(events);
             }
             let mut cursor = input;
             let h = Header::decode(&mut cursor).ok()?;
@@ -45,13 +46,14 @@ impl State {
                 return None;
             }
             if cursor.len() < size {
-                return Some(());
+                return Some(events);
             }
             let header = input.len() - cursor.len();
             let end = pos + header + size;
             match &<[u8; 4]>::from(h.kind) {
                 b"ftyp" if pos == 0 => (),
                 b"moov" if pending.get(4..8) == Some(b"ftyp") => {
+                    events.encounter(&cursor[..size])?;
                     let mut moov = Moov::decode(&mut &pending[pos..end]).ok()?;
                     // Keep the first init's order even if a later moov reorders tracks.
                     if !(1..=AUDIO_SLOTS.len() + 1).contains(&moov.trak.len()) {
@@ -131,6 +133,7 @@ impl State {
                         && pending.get(4..8) != Some(b"ftyp")
                         && !self.timelines.get("mux").is_some_and(|t| t.pending_init) =>
                 {
+                    events.encounter(&cursor[..size])?;
                     let moof = Moof::decode(&mut &pending[pos..end]).ok()?;
                     if !(1..=self.tracks.len()).contains(&moof.traf.len()) {
                         return None;

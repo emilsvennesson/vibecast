@@ -550,12 +550,13 @@ impl Track {
         timeline: &mut Timeline,
         used: &mut usize,
         limits: Option<&Mp4VideoLimits>,
-    ) -> Option<()> {
+    ) -> Option<cenc::InitData> {
+        let mut events = cenc::InitData::default();
         self.pending.extend_from_slice(data);
         loop {
             let input = &self.pending[self.scanned..];
             if input.len() < 8 || (input[..4] == 1u32.to_be_bytes() && input.len() < 16) {
-                return Some(());
+                return Some(events);
             }
             let mut cursor = input;
             let header = Header::decode(&mut cursor).ok()?;
@@ -564,7 +565,7 @@ impl Track {
                 return None;
             }
             if size > cursor.len() {
-                return Some(());
+                return Some(events);
             }
             let len = input.len() - cursor.len() + size;
             self.scanned += len;
@@ -572,6 +573,7 @@ impl Track {
             match &<[u8; 4]>::from(header.kind) {
                 b"ftyp" if self.scanned == len => (),
                 b"moov" if self.pending.get(4..8) == Some(b"ftyp") => {
+                    events.encounter(&cursor[..size])?;
                     let moov = Moov::decode(&mut atom).ok()?;
                     let init_bytes = &self.pending[..self.scanned];
                     let mut init = Init::parse_mp4(kind, moov, init_bytes)?;
@@ -598,6 +600,7 @@ impl Track {
                         && self.pending.get(4..8) != Some(b"ftyp") =>
                 {
                     let init = self.init.as_ref()?;
+                    events.encounter(&cursor[..size])?;
                     let raw = atom;
                     let mut moof = Moof::decode(&mut atom).ok()?;
                     if let Some(protection) = &init.protection {
@@ -946,7 +949,16 @@ impl Presentation {
 
     /// Keep only complete coded frames in the window, in presentation seconds.
     pub fn append_window(&self, kind: &str, data: &[u8], window: TimeRange) -> Option<()> {
-        self.append_input(kind, data, window, InputFormat::Mp4)
+        self.append_mp4(kind, data, window).map(drop)
+    }
+
+    /// Return CENC initialization data in encounter order for this append.
+    /// Each value contains a complete group of consecutive PSSH boxes.
+    pub fn append_mp4(&self, kind: &str, data: &[u8], window: TimeRange) -> Option<Vec<Vec<u8>>> {
+        Some(
+            self.append_input(kind, data, window, InputFormat::Mp4)?
+                .groups,
+        )
     }
 
     /// Append WebM with an explicit track set.
@@ -967,6 +979,7 @@ impl Presentation {
             return None;
         }
         self.append_input(kind, data, window, InputFormat::Webm(codec))
+            .map(drop)
     }
 
     /// Append ADTS-framed AAC-LC and generate timestamps in sequence mode.
@@ -977,6 +990,7 @@ impl Presentation {
             window,
             InputFormat::MpegAudio(mpeg_audio::Format::Adts),
         )
+        .map(drop)
     }
 
     /// Append MPEG Layer III frames with generated presentation timestamps.
@@ -987,6 +1001,7 @@ impl Presentation {
             window,
             InputFormat::MpegAudio(mpeg_audio::Format::Mp3),
         )
+        .map(drop)
     }
 
     fn append_input(
@@ -995,7 +1010,7 @@ impl Presentation {
         data: &[u8],
         window: TimeRange,
         format: InputFormat,
-    ) -> Option<()> {
+    ) -> Option<cenc::InitData> {
         if !window.start.is_finite()
             || window.start < 0.
             || window.end.is_nan()
@@ -1014,15 +1029,18 @@ impl Presentation {
             for (len, track) in before.iter_mut().zip(state.tracks.values()) {
                 *len = track.segments.len();
             }
-            match format {
-                InputFormat::Webm(codec) => state.append_webm_mux(codec, data, window)?,
+            let events = match format {
+                InputFormat::Webm(codec) => {
+                    state.append_webm_mux(codec, data, window)?;
+                    Default::default()
+                }
                 InputFormat::Mp4 if state.webm_mux.is_none() => state.append_mux(data, window)?,
                 _ => return None,
-            }
+            };
             for (track, len) in state.tracks.values_mut().zip(before) {
                 track.last_growth = track.segments.len().saturating_sub(len);
             }
-            return Some(());
+            return Some(events);
         }
         if state.mux.is_some() || !matches!(kind, "audio" | "video") {
             return None;
@@ -1042,10 +1060,12 @@ impl Presentation {
             InputFormat::Mp4 => {
                 track.append(kind, data, window, timeline, used, video_limits.as_ref())
             }
-            InputFormat::Webm(codec) => track.append_webm(codec, data, window, timeline, used),
-            InputFormat::MpegAudio(format) => {
-                track.append_mpeg_audio(format, data, window, timeline, used)
-            }
+            InputFormat::Webm(codec) => track
+                .append_webm(codec, data, window, timeline, used)
+                .map(|_| Default::default()),
+            InputFormat::MpegAudio(format) => track
+                .append_mpeg_audio(format, data, window, timeline, used)
+                .map(|_| Default::default()),
         };
         track.last_growth = track.segments.len().saturating_sub(before);
         if result.is_none() {
@@ -1053,7 +1073,7 @@ impl Presentation {
             timeline.reset();
             return None;
         }
-        Some(())
+        result
     }
 
     /// Duration in movie seconds, or infinity if initialization omitted it.
