@@ -499,13 +499,23 @@ clock positions.
 
 The resolver orders [VAST ad pods](https://iabtechlab.com/wp-content/uploads/2022/09/VAST_4.3.pdf#page=38)
 by sequence number across inline ads and wrappers. Standalone ads are
-reserved for substitutions when a pod entry fails during resolution.
-Each substitute is used at most once. A wrapper must opt into substitution
-with `fallbackOnNoAd`. Its response can supply a pod with `allowMultipleAds`,
+reserved for substitutions when a pod entry fails during resolution or
+playback. Each substitute is used at most once. For an empty wrapper
+response, the wrapper must opt into substitution with `fallbackOnNoAd`.
+Its response can supply a pod with `allowMultipleAds`,
 and `followAdditionalWrappers` controls further requests. Each resulting
 clip inherits tracking from its own wrapper chain. Each resolution job
 allows eight seconds, 64 documents and 64 generated clips. Each chain
 allows five wrappers.
+
+After all candidate renditions fail to open, the receiver reports the failed
+creative and asks the worker to resolve an unused standalone ad. A nested
+pod tries its own reserves before its parent's. The worker keeps up to
+1 MiB of unused standalone XML per resolution job and only fetches reserve
+wrappers on demand. A break selection can introduce up to 64 replacement
+clips. The substitute takes the failed clip's position with a fresh public
+ID. The rest of the pod keeps its order and the Cast session stays active.
+With no usable reserve, playback continues with the next clip or programme.
 
 The resolver filters declared media codecs and dimensions against the player profile,
 then ranks candidates by resolution and bitrate. A failed open can try up
@@ -554,8 +564,7 @@ resumption, URL privacy and duplicate player reports.
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed receiver error events and additional tracking macros.
-- Handle substitution after the player exhausts all renditions of a pod
-  entry, multiple linear creatives within one ad, duration-based overlap
+- Handle multiple linear creatives within one ad, duration-based overlap
   between distinct break positions and codec level constraints.
 
 ### Tracks and live media

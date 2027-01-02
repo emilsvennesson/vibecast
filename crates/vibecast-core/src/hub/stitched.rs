@@ -1,7 +1,7 @@
 // The Cast session and main proxy survive physical player loads for ad clips.
 use super::{vast, AppJob, DeviceHub, Session};
 use cast_media::ClientBreak;
-use cast_messages::{IdleReason, PlayerState, StreamType};
+use cast_messages::{AdSchedule, IdleReason, PlayerState, StreamType};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use vibecast_player_api::{PlaybackMediaPayload, PlayerCommand, PlayerReport};
@@ -20,7 +20,15 @@ struct Clip {
     media: PlaybackMedia,
 }
 
+struct Replacement {
+    break_id: String,
+    clip_id: String,
+    reserves: vast::Reserves,
+    limit: usize,
+}
+
 pub(super) struct Resolution {
+    replacement: Option<Replacement>,
     generation: i64,
     request: i64,
     groups: Vec<(Value, Vec<Value>)>,
@@ -30,6 +38,22 @@ pub(super) struct Resolution {
 }
 
 impl Resolution {
+    fn new(generation: i64, request: i64, ads: &AdSchedule) -> Self {
+        Self {
+            generation,
+            request,
+            groups: vec![],
+            replacement: None,
+            generated: vec![],
+            failures: vec![],
+            ids: ads
+                .break_clips
+                .iter()
+                .filter_map(|clip| clip["id"].as_str().map(str::to_owned))
+                .collect(),
+        }
+    }
+
     pub(super) async fn resolve(
         &mut self,
         app: &dyn vibecast_sdk::AppSession,
@@ -37,6 +61,35 @@ impl Resolution {
     ) {
         let mut resolver = vast::Resolver::new(&ctx.receiver.capabilities, &mut self.failures);
         let mut next = 0;
+        let mut assign_ids = |generated: &mut Vec<vast::Ad>| {
+            for item in generated {
+                loop {
+                    let name = format!("GENERATED:{next}");
+                    next += 1;
+                    if self.ids.insert(name.clone()) {
+                        item.clip["id"] = name.into();
+                        break;
+                    }
+                }
+            }
+        };
+        if let Some(replacement) = &self.replacement {
+            let mut generated = resolver
+                .substitute(&replacement.reserves, replacement.limit)
+                .await;
+            if !generated.is_empty() {
+                assign_ids(&mut generated);
+                let clips = generated.iter().map(|ad| ad.clip.clone()).collect();
+                self.groups
+                    .push((serde_json::json!({"id":replacement.break_id}), clips));
+                self.generated.push((
+                    replacement.break_id.clone(),
+                    replacement.clip_id.clone(),
+                    generated,
+                ));
+            }
+            return;
+        }
         for (br, clips) in &mut self.groups {
             let intercepted = app
                 .resolve_break_clips(ctx, br.clone(), std::mem::take(clips))
@@ -50,16 +103,7 @@ impl Resolution {
                     continue;
                 };
                 let mut generated = resolver.resolve(request).await;
-                for item in &mut generated {
-                    loop {
-                        let name = format!("GENERATED:{next}");
-                        next += 1;
-                        if self.ids.insert(name.clone()) {
-                            item.clip["id"] = name.into();
-                            break;
-                        }
-                    }
-                }
+                assign_ids(&mut generated);
                 clips.extend(generated.iter().map(|ad| ad.clip.clone()));
                 self.generated.push((id.into(), key.into(), generated));
             }
@@ -72,6 +116,7 @@ pub(super) struct Stitched {
     private: HashMap<String, Value>,
     generated: HashMap<String, vast::Ad>,
     active_tracking: Option<vast::Tracking>,
+    substitutions: usize,
     retry: Option<(std::time::Instant, PlaybackMedia)>,
     selected: Vec<usize>,
     omitted: Vec<String>,
@@ -113,6 +158,7 @@ impl Session {
             private,
             generated: HashMap::new(),
             active_tracking: None,
+            substitutions: 0,
             retry: None,
             main: payload.clone(),
             selected: vec![],
@@ -199,6 +245,7 @@ impl Session {
         if stitched.selected.is_empty() {
             return false;
         }
+        stitched.substitutions = 0;
         stitched.post = trigger == Trigger::End;
         stitched.main.start_time = position;
         stitched.main.autoplay = autoplay;
@@ -248,6 +295,7 @@ impl Session {
                 .try_send(AppJob::Creatives(Value::Object(creatives)));
             self.coordinator.sync_queue_metadata();
         }
+        let queued = stitched.clips.len();
         for (br, clips) in resolution.groups {
             let Some(id) = br["id"].as_str() else {
                 continue;
@@ -298,6 +346,11 @@ impl Session {
                 stitched.omitted.push(id.to_owned());
             }
         }
+        if resolution.replacement.is_some() {
+            // Keep the remaining pod in place behind the substitute.
+            stitched.substitutions += stitched.clips.len() - queued;
+            stitched.clips.rotate_left(queued);
+        }
         Some(resolution.request)
     }
 }
@@ -341,18 +394,8 @@ impl DeviceHub {
         // Ignore late reports from the programme as well as late resolutions
         // after another LOAD or STOP. The ordered worker runs receiver JS off-hub.
         c.generation += 1;
-        let job = Resolution {
-            generation: c.generation,
-            request,
-            groups,
-            generated: vec![],
-            failures: vec![],
-            ids: ads
-                .break_clips
-                .iter()
-                .filter_map(|clip| clip["id"].as_str().map(str::to_owned))
-                .collect(),
-        };
+        let mut job = Resolution::new(c.generation, request, ads);
+        job.groups = groups;
         if c.player_state == PlayerState::Playing && !stitched.post {
             self.player
                 .send(PlayerCommand::Pause {
@@ -487,6 +530,28 @@ impl DeviceHub {
             let urls = tracking.playback_failed();
             if !urls.is_empty() {
                 let _ = session.jobs.try_send(AppJob::Tracking(urls));
+            }
+            let c = &mut session.coordinator;
+            if let (Some(status), Some(info)) = (&c.client_break, &c.current_media) {
+                if let Some(ad) = stitched
+                    .generated
+                    .get(&status.break_clip_id)
+                    .filter(|ad| stitched.substitutions < vast::MAX_ADS && ad.reserves.available())
+                {
+                    // Invalidate duplicate failures before the worker fetches
+                    // a replacement. A later stop or load cancels its result.
+                    c.generation += 1;
+                    let mut job = Resolution::new(c.generation, 0, &info.ads);
+                    job.replacement = Some(Replacement {
+                        break_id: status.break_id.clone(),
+                        clip_id: status.break_clip_id.clone(),
+                        reserves: ad.reserves.clone(),
+                        limit: vast::MAX_ADS - stitched.substitutions,
+                    });
+                    if session.jobs.try_send(AppJob::ResolveBreak(job)).is_ok() {
+                        return;
+                    }
+                }
             }
         }
         self.next_clip(id, 0).await;

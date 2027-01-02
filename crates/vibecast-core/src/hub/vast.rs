@@ -3,11 +3,12 @@
 use cast_messages::{AdSchedule, PlayerState};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use vibecast_sdk::{PlaybackMedia, PlaybackStream, PlayerCapabilities};
 
 const MAX_XML: usize = 1024 * 1024;
-const MAX_ADS: usize = 64;
+pub(super) const MAX_ADS: usize = 64;
 
 fn parse(xml: &str) -> Option<Document<'_>> {
     Document::parse_with_options(
@@ -330,6 +331,7 @@ fn number(n: Node<'_, '_>, key: &str) -> u32 {
 }
 
 pub(super) struct Ad {
+    pub reserves: Reserves,
     pub clip: Value,
     pub creative: Value,
     pub tracking: Tracking,
@@ -617,6 +619,7 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> R
     tracking.duration = duration;
     tracking.collect(ad, Some(linear));
     Ok(Ad {
+        reserves: Reserves::default(),
         alternatives,
         clip,
         creative: info,
@@ -639,6 +642,25 @@ struct Rules {
     follow: bool,
 }
 
+// A pod shares its unused standalones. A nested pod can exhaust its own
+// choices before falling back to an outer pod. Never fetch unused wrappers.
+struct Pool {
+    entries: Mutex<std::vec::IntoIter<String>>,
+    tracking: Tracking,
+    rules: Rules,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Reserves(Vec<Arc<Pool>>);
+
+impl Reserves {
+    pub fn available(&self) -> bool {
+        self.0
+            .iter()
+            .any(|pool| pool.entries.lock().unwrap().len() > 0)
+    }
+}
+
 // All sources in a break share one deadline and bounded work, including
 // failed wrappers that yield no clips. Tracking belongs to one branch only.
 pub(super) struct Resolver<'a> {
@@ -647,6 +669,7 @@ pub(super) struct Resolver<'a> {
     deadline: tokio::time::Instant,
     requests: usize,
     remaining: usize,
+    reserve_bytes: usize,
 }
 
 impl<'a> Resolver<'a> {
@@ -657,6 +680,7 @@ impl<'a> Resolver<'a> {
             deadline: tokio::time::Instant::now() + Duration::from_secs(8),
             requests: MAX_ADS,
             remaining: MAX_ADS,
+            reserve_bytes: MAX_XML,
         }
     }
 
@@ -671,6 +695,32 @@ impl<'a> Resolver<'a> {
             },
         )
         .await
+    }
+
+    pub(super) async fn substitute(&mut self, reserves: &Reserves, limit: usize) -> Vec<Ad> {
+        self.remaining = self.remaining.min(limit);
+        if self.remaining == 0 {
+            return vec![];
+        }
+        for pool in &reserves.0 {
+            while tokio::time::Instant::now() < self.deadline {
+                // Release the queue lock before parsing XML or awaiting HTTP.
+                let Some(xml) = pool.entries.lock().unwrap().next() else {
+                    break;
+                };
+                let Some(doc) = parse(&xml) else { continue };
+                let mut selected = self
+                    .entry(doc.root_element(), &pool.tracking, pool.rules)
+                    .await;
+                if !selected.is_empty() {
+                    for clip in &mut selected {
+                        clip.reserves.0.extend(reserves.0.iter().cloned());
+                    }
+                    return selected;
+                }
+            }
+        }
+        vec![]
     }
 
     async fn document(&mut self, request: Value, mut tracking: Tracking, rules: Rules) -> Vec<Ad> {
@@ -753,6 +803,25 @@ impl<'a> Resolver<'a> {
                 }
             }
             clips.extend(selected);
+        }
+        if !clips.is_empty() && singles.len() > 0 {
+            let mut entries = Vec::new();
+            for node in singles {
+                let raw = &xml[node.range()];
+                if raw.len() > self.reserve_bytes {
+                    break;
+                }
+                self.reserve_bytes -= raw.len();
+                entries.push(raw.to_owned());
+            }
+            let pool = Arc::new(Pool {
+                entries: Mutex::new(entries.into_iter()),
+                tracking,
+                rules,
+            });
+            for clip in &mut clips {
+                clip.reserves.0.push(pool.clone());
+            }
         }
         clips
     }
@@ -944,6 +1013,44 @@ mod tests {
                 "https://example.org/c"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn playback_reserves_are_shared_by_the_pod_and_consumed_once() {
+        let single = VAST
+            .strip_prefix("<VAST>")
+            .unwrap()
+            .strip_suffix("</VAST>")
+            .unwrap();
+        let xml = format!(
+            "<VAST>{}{}{}{}{}</VAST>",
+            single.replace("<Ad>", r#"<Ad sequence="1">"#),
+            single.replace("<Ad>", r#"<Ad sequence="2">"#),
+            "<Ad><InLine><Error>https://example.org/[ERRORCODE]</Error></InLine></Ad>",
+            single.replace("Spot", "First reserve"),
+            single.replace("Spot", "Second reserve")
+        );
+        let caps = PlayerCapabilities::default();
+        let mut errors = vec![];
+        let mut resolver = Resolver::new(&caps, &mut errors);
+        let clips = resolver.resolve(json!({"adsResponse": xml})).await;
+        assert_eq!(clips.len(), 2);
+        assert!(clips[0].reserves.available());
+        let mut failures = vec![];
+        let mut retry = Resolver::new(&caps, &mut failures);
+        assert!(retry.substitute(&clips[0].reserves, 0).await.is_empty());
+        let first = Resolver::new(&caps, &mut failures)
+            .substitute(&clips[0].reserves, 2)
+            .await;
+        assert_eq!(first[0].clip["title"], "First reserve");
+        assert_eq!(failures, ["https://example.org/101"]);
+        let second = Resolver::new(&caps, &mut failures)
+            .substitute(&clips[1].reserves, 1)
+            .await;
+        assert_eq!(second[0].clip["title"], "Second reserve");
+        assert!(!first[0].reserves.available());
+        assert!(!clips[0].reserves.available());
+        assert!(errors.is_empty());
     }
 
     #[test]
