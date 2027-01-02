@@ -212,7 +212,7 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
   }
   class Player extends EventTarget {
     static isBrowserSupported() { return true; }
-    static probeSupport() { return {drm}; }
+    static probeSupport() { return typeof drm === "function" ? drm() : {drm}; }
     attach(element) { this.element = element; }
     getNetworkingEngine() { return null; }
     getVariantTracks() { return this.variants ?? []; }
@@ -232,7 +232,7 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
   });
   const document = {getElementById:id=>id==="video" ? video : element(),
     head:element(),createElement:element,createTextNode:element,querySelectorAll:()=>[]};
-  navigator.mediaCapabilities = display.mediaCapabilities;
+  Object.assign(navigator,display.navigator,{mediaCapabilities:display.mediaCapabilities});
   const window = {setTimeout,clearTimeout,...display,document,MediaSource,location:new URL("https://player.example/"),navigator,WebSocket:Socket,
     isSecureContext:true,DOMException,atob,btoa,setInterval() {},shaka:{Player,polyfill:{installAll() {}}}};
   window.window = window;
@@ -353,6 +353,34 @@ test("registration preserves separate HD and UHD decoder predictions",async()=>{
     ["avc1.640034",3840,60,false,false],
   ]);
   assert.ok(caps.videoDecoding.every(p=>p.bitrate>0 && !p.powerEfficient));
+});
+
+test("a stalled Shaka probe still allows clear player registration",async()=>{
+  const {caps} = await registeredPlayer(undefined,()=>new Promise(()=>{}),[],{
+    setTimeout:fn=>process.nextTick(fn),
+  });
+  assert.deepEqual(caps.drm,[]);
+  assert.deepEqual(caps.emeProfiles,[]);
+  assert.ok(caps.videoCodecs.includes("h264"));
+});
+
+test("registration retains completed CDM probes and ignores late grants",async()=>{
+  const late = Promise.withResolvers();
+  let requests = 0;
+  const {caps,messages} = await registeredPlayer(undefined,{[profile.keySystem]:true,"other.system":true},[],{
+    setTimeout:fn=>process.nextTick(fn),
+    navigator:{async requestMediaKeySystemAccess(system,[config]) {
+      requests++;
+      if (system === "other.system") await late.promise;
+      return {getConfiguration:()=>config};
+    }},
+  });
+  assert.equal(requests,2);
+  assert.deepEqual(caps.drm.map(d=>d.system),[profile.keySystem,"other.system"]);
+  assert.deepEqual(caps.emeProfiles.map(p=>p.keySystem),[profile.keySystem]);
+  late.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(messages.filter(m=>m.type==="register").length,1);
 });
 
 test("a stalled frame-rate query cannot discard completed results or block registration",async()=>{

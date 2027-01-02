@@ -1,7 +1,7 @@
 // The bridge bundles this file before player.js. Each socket owns a separate
 // set of document handles. Never log operation payloads or native error text.
 class BrowserEme {
-  static async profiles(systems) {
+  static async profiles(systems,deadline) {
     if (!globalThis.isSecureContext || !navigator.requestMediaKeySystemAccess) return [];
     const profiles = [];
     const temporary = {
@@ -43,7 +43,9 @@ class BrowserEme {
         if (audio.length) candidates.push({...temporary,audioCapabilities:audio});
         if (video.length) candidates.push({...temporary,videoCapabilities:video});
         try {
-          const access = await navigator.requestMediaKeySystemAccess(keySystem,candidates);
+          const request = navigator.requestMediaKeySystemAccess(keySystem,candidates);
+          const access = await (deadline ? Promise.race([request,deadline]) : request);
+          if (!access) return profiles;
           const configuration = access.getConfiguration();
           if (!BrowserEme.temporary(configuration)) continue;
           const accepted = [...(configuration.audioCapabilities || []),...(configuration.videoCapabilities || [])];

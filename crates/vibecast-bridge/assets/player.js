@@ -1870,12 +1870,16 @@
       return;
     }
 
+    // Bound discovery only. Playback and license operations may take longer.
+    let timer;
+    const deadline = new Promise(resolve=>{ timer = setTimeout(resolve,5000); });
     try {
-      const support = await shaka.Player.probeSupport();
+      const support = await Promise.race([shaka.Player.probeSupport(),deadline]);
+      if (!support) throw new Error("DRM discovery timed out");
       const drm = support.drm || {};
       const systems = Object.keys(drm);
       app.drmSystems = systems.filter(ks => drm[ks]);
-      app.emeProfiles = await BrowserEme.profiles(app.drmSystems);
+      app.emeProfiles = await BrowserEme.profiles(app.drmSystems,deadline);
       if (systems.length === 0) {
         pushLog("err", "DRM support: NONE");
       } else {
@@ -1888,9 +1892,9 @@
         pushLog("info", "DRM supported: " + (summary || "none"));
         if (unsupported) pushLog("info", "DRM unavailable: " + unsupported);
       }
-    } catch (error) {
-      pushLog("err", "DRM probe failed: " + (error instanceof Error ? error.message : String(error)));
-    }
+    } catch {
+      pushLog("err", "DRM discovery failed or timed out");
+    } finally { clearTimeout(timer); }
 
     connectWebSocket();
     window.setInterval(() => sendCurrentState(false), 1000);
