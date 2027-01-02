@@ -38,7 +38,11 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
     set selected(value) { toggle(this,"video",!!value); }
   }
   class TrackList extends EventTarget {
-    get length() { return this[1] ? 2 : this[0] ? 1 : 0; }
+    get length() {
+      let count = 0;
+      while (Object.hasOwn(this,count)) count++;
+      return count;
+    }
     getTrackById(id) { return [...this].find(t=>t.id === String(id)) ?? null; }
     [Symbol.iterator]() { return Array.prototype.values.call(this); }
   }

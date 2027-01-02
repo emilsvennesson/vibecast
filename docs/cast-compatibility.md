@@ -601,8 +601,13 @@ transfer its handle to the window and append media for a player using
 the same DASH presentation as a window-created source. The window sets
 `video.srcObject` to the handle. Only one attachment can start. Assignment
 permanently prevents further transfers, including after detachment.
-Worker-created object URLs cannot attach to a window. The runtime exposes
-empty `textTracks` lists for MSE. It does not parse in-band text tracks.
+Worker-created object URLs cannot attach to a window.
+
+Receiver scripts can use [addTextTrack](https://html.spec.whatwg.org/multipage/media.html#dom-media-addtexttrack)
+and VTTCue for timed metadata. A script-created track has a null
+`sourceBuffer`. Cue lists and enter, exit and change events follow
+reported playback positions and seeks. This does not parse in-band
+subtitle samples, render WebVTT or detect cues skipped between reports.
 
 The current engine stores at most two tracks per presentation. Alongside
 the usual audio/video pair, a single MP4 SourceBuffer can carry two audio

@@ -847,6 +847,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("breaks.js"))?;
         ctx.eval::<(), _>(include_str!("queue.js"))?;
         ctx.eval::<(), _>(include_str!("media_tracks.js"))?;
+        ctx.eval::<(), _>(include_str!("text_tracks.js"))?;
         ctx.eval::<(), _>(include_str!("managed_mse.js"))?;
         ctx.eval::<(), _>(include_str!("mse.js"))?;
         ctx.eval::<(), _>(include_str!("receiver.js"))?;

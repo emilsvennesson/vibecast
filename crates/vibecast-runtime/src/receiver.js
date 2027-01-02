@@ -478,6 +478,17 @@
   }
   let activeElement, elementMedia, statusContentId, nextLoad = 1;
   const proto = HTMLMediaElement.prototype;
+  const updateTextTracks = __installTextTracks(__exposeMedia,fn=>mediaTasks.push(fn),__fireEvent);
+  delete globalThis.__installTextTracks;
+  // Include internal seek corrections as well as sender and player updates.
+  const positions = new WeakMap();
+  Object.defineProperty(proto,"_time",{
+    get() { return positions.get(this); },
+    set(value) {
+      positions.set(this,value);
+      updateTextTracks(this);
+    },
+  });
   const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
     if (refill != null) {

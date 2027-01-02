@@ -1270,6 +1270,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn script_text_tracks_follow_seeks_and_keep_live_cue_lists() {
+        let (_server,resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const v = document.createElement("video"), added = [];
+            v.textTracks.onaddtrack = e=>added.push(e.track.label);
+            const t = v.addTextTrack("metadata","markers","en");
+            const subs = v.addTextTrack("subtitles","subs","sv");
+            v.addTextTrack("chapters","parts");
+            if (!(t instanceof TextTrack) || t.sourceBuffer !== null || t.mode !== "hidden" ||
+                t.language !== "en" || v.textTracks.length !== 3) throw Error("metadata");
+            const a = new VTTCue(1,3,"a"), b = new VTTCue(2,4,"b");
+            a.id = "marker";
+            const active = t.activeCues, cues = t.cues, events = [];
+            a.onenter = ()=>events.push("enter");
+            a.onexit = ()=>events.push("exit");
+            t.oncuechange = ()=>events.push("change");
+            t.addCue(b); t.addCue(a);
+            if (cues[0] !== a || cues.getCueById("marker") !== a) throw Error("order");
+            v.currentTime = 2;
+            if (active.length !== 2 || active[0] !== a) throw Error("enter");
+            v.currentTime = 3;
+            if (active.length !== 1 || active[0] !== b) throw Error("exit");
+            await new Promise(resolve=>setTimeout(resolve,10));
+            if (added.join() !== "markers,subs,parts" || events.join() !== "enter,change,exit,change")
+              throw Error("events");
+            subs.addCue(b);
+            if (b.track !== subs || cues.length !== 1 || active.length) throw Error("move");
+            subs.mode = "disabled";
+            if (subs.cues !== null || subs.activeCues !== null) throw Error("mode");
+            subs.removeCue(b);
+            if (b.track !== null) throw Error("owner");
+            try { subs.removeCue(b); throw Error(); } catch(e) { if(e.name !== "NotFoundError") throw e; }
+            r.media.contentUrl="https://cdn.example/ok";
+            return r;
+          });
+          c.start();
+        "#).await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/ok"
+        );
+    }
+
+    #[tokio::test]
     async fn window_messages_snapshot_data_and_transfer_buffers_before_delivery() {
         let (_server, resolver) = fixture(
             r#"
