@@ -4,6 +4,53 @@ use super::{Bytes, Init, State, Track};
 use quick_xml::Writer;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
+pub(super) fn window_start(state: &State) -> f64 {
+    state
+        .tracks
+        .values()
+        .filter(|t| !t.disabled)
+        .filter_map(|t| t.segments.first().map(|(f, _)| f.start_seconds()))
+        .fold(0., f64::max)
+}
+
+pub(super) fn periods(state: &State) -> Vec<f64> {
+    // Build periods from retained media, not from initialization arrival.
+    // Replacing, removing or reappending fragments can change the boundaries.
+    let mut starts = vec![state.period_start];
+    // Establish audio boundaries first. A multiplexed configuration change
+    // can start audio just before the first picture of the new clip.
+    for (kind, track) in state.tracks.iter().filter(|(_, t)| !t.disabled) {
+        let audio_boundaries = &starts[..];
+        let mut changes = Vec::new();
+        for pair in track.segments.windows(2) {
+            let next = &pair[1].0;
+            // Clips with decoder pre-skip need a fresh decoder on restart.
+            if pair[0].0.init_id != next.init_id
+                || (next.decode == next.start
+                    && track
+                        .config(next.init_id)
+                        .is_some_and(Init::decoder_pre_skip))
+            {
+                let start = next.start_seconds();
+                if start <= state.period_start {
+                    continue;
+                }
+                if kind == "video" {
+                    let i = audio_boundaries.partition_point(|&t| t <= pair[0].0.last_seconds());
+                    if audio_boundaries.get(i).is_some_and(|&t| t <= start) {
+                        continue;
+                    }
+                }
+                changes.push(start);
+            }
+        }
+        starts.extend(changes);
+    }
+    starts.sort_by(f64::total_cmp);
+    starts.dedup();
+    starts
+}
+
 pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     let now = OffsetDateTime::now_utc();
     let mut end = 0.0_f64;
@@ -62,37 +109,11 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
             .with_attribute(("type", "dynamic"))
             .with_attribute(("minimumUpdatePeriod", "PT1S"));
     }
-    // Build periods from retained media, not from initialization arrival.
-    // Replacing, removing or reappending fragments can change the boundaries.
-    let mut starts = vec![0.];
-    // Establish audio boundaries first. A multiplexed configuration change
-    // can start audio just before the first picture of the new clip.
-    for (kind, track) in state.tracks.iter().filter(|(_, t)| !t.disabled) {
-        let audio_boundaries = &starts[..];
-        let mut changes = Vec::new();
-        for pair in track.segments.windows(2) {
-            let next = &pair[1].0;
-            // Clips with decoder pre-skip need a fresh decoder on restart.
-            if pair[0].0.init_id != next.init_id
-                || (next.decode == next.start
-                    && track
-                        .config(next.init_id)
-                        .is_some_and(Init::decoder_pre_skip))
-            {
-                let start = next.start_seconds();
-                if kind == "video" {
-                    let i = audio_boundaries.partition_point(|&t| t <= pair[0].0.last_seconds());
-                    if audio_boundaries.get(i).is_some_and(|&t| t <= start) {
-                        continue;
-                    }
-                }
-                changes.push(start);
-            }
-        }
-        starts.extend(changes);
+    // A seek can refill an earlier window.
+    if window_start(state) < state.period_start {
+        state.period_start = 0.;
     }
-    starts.sort_by(f64::total_cmp);
-    starts.dedup();
+    let starts = periods(state);
     mpd.write_inner_content(|w| {
         for (index, &start) in starts.iter().enumerate() {
             let stop = starts.get(index + 1).copied();

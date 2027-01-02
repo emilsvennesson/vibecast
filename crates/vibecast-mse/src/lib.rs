@@ -100,6 +100,7 @@ struct State {
     mp4_limits: Option<Mp4Limits>,
     timelines: BTreeMap<String, Timeline>,
     availability_start: Option<time::OffsetDateTime>,
+    period_start: f64,
     tracks: BTreeMap<String, Track>,
     mux: Option<mux::Input>,
     webm_mux: Option<webm::Input>,
@@ -805,15 +806,28 @@ impl Track {
         self.segments.len() - removed + self.last_growth.max(1) <= MAX_SEGMENTS
     }
 
-    // Retain a full target duration behind playback and at least three
-    // target durations in the manifest, including during a paused seek.
-    fn removable(&self, position: f64, target: f64) -> usize {
+    // Prefer a shared playback margin and three target durations per track.
+    // Variable bitrate video can exhaust the budget even at the live edge.
+    // Under pressure keep the previous complete fragment and the sync point
+    // needed to decode it. Never evict the playhead or future media.
+    fn removable(&self, position: f64, target: f64, pressure: bool) -> usize {
         let Some([_, end]) = self.range() else {
             return 0;
         };
-        let before = (position - target).min(end - 3.0 * target);
-        self.segments
-            .partition_point(|(f, _)| f.end_seconds() <= before)
+        let mut count = if pressure {
+            self.segments
+                .partition_point(|(f, _)| f.end_seconds() <= position)
+                .saturating_sub(1)
+        } else {
+            let before = (position - target).min(end - 3.0 * self.target as f64);
+            self.segments
+                .partition_point(|(f, _)| f.end_seconds() <= before)
+        };
+        count = count.min(self.segments.len().saturating_sub(1));
+        while count > 0 && !self.segments[count].0.starts_with_sync {
+            count -= 1;
+        }
+        count
     }
 }
 
@@ -996,27 +1010,36 @@ impl Presentation {
         // AAC frame rounding can make its target one second longer than
         // video's. Use the same playback margin for both renditions.
         let target = state.tracks.values().map(|t| t.target).max()? as f64;
-        let mut reclaimed = 0;
-        for track in state.tracks.values() {
-            let count = track.removable(position, target);
-            if !track.has_room_after(count) {
-                return None;
+        let (pressure, reclaimed) = [false, true].into_iter().find_map(|pressure| {
+            let mut reclaimed = 0;
+            for track in state.tracks.values() {
+                let count = track.removable(position, target, pressure);
+                if !track.has_room_after(count) {
+                    return None;
+                }
+                reclaimed += track.segments[..count]
+                    .iter()
+                    .map(|(_, b)| b.len())
+                    .sum::<usize>();
             }
-            reclaimed += track.segments[..count]
-                .iter()
-                .map(|(_, b)| b.len())
-                .sum::<usize>();
-        }
-        if incoming > LIMIT - state.used + reclaimed {
-            return None;
-        }
+            (incoming <= LIMIT - state.used + reclaimed).then_some((pressure, reclaimed))
+        })?;
+        // A refresh must not assign the continuing representation to
+        // period zero when its predecessor leaves the playback window.
+        let periods = dash::periods(&state);
         let State { tracks, used, .. } = &mut *state;
         for track in tracks.values_mut() {
-            let count = track.removable(position, target);
+            let count = track.removable(position, target, pressure);
             track.segments.drain(..count);
             track.release_unused(used);
             track.sequence += count as u64;
         }
+        let first = dash::window_start(&state);
+        state.period_start = periods
+            .into_iter()
+            .rev()
+            .find(|&t| t <= first)
+            .unwrap_or(0.);
         state.used -= reclaimed;
         state.ended = false;
         Some(true)
@@ -1290,6 +1313,7 @@ impl Presentation {
         state.used = used;
         state.ended = false;
         state.availability_start = None;
+        state.period_start = 0.;
         true
     }
 
@@ -2377,6 +2401,90 @@ mod tests {
         source.append("video", &fragment(3072)).unwrap();
         assert!(source.remove("video", 1., 1.5));
         assert_eq!(source.ranges("video"), [0., 1.]);
+    }
+
+    #[test]
+    fn eviction_preserves_the_active_dash_period_across_refreshes() {
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1536;
+        init.dimensions = Some((320, 180));
+        let mut next = init.clone();
+        next.dimensions = Some((640, 360));
+        next.description
+            .codecs
+            .push(Codec::Avc1(Default::default()));
+        {
+            let mut state = source.0.lock().unwrap();
+            state.used = init.bytes.len();
+            state.tracks.insert("video".into(), video);
+        }
+        source.append("video", &fragment(0)).unwrap();
+        {
+            let mut state = source.0.lock().unwrap();
+            let State { tracks, used, .. } = &mut *state;
+            *used += next.bytes.len();
+            tracks.get_mut("video").unwrap().initialize(next, used);
+        }
+        for i in 1..6 {
+            source.append("video", &fragment(i * 3072)).unwrap();
+        }
+        let manifest =
+            || String::from_utf8(source.read(source.entry()).unwrap().0.to_vec()).unwrap();
+        let active = r#"<Period id="2" start="PT2S""#;
+        assert!(manifest().contains(active));
+        let incoming = LIMIT - source.retained_bytes() + fragment(0).len();
+        assert_eq!(source.make_room(incoming, 8.), Some(true));
+        assert_eq!(source.ranges("video"), [6., 12.]);
+        assert!(manifest().contains(active));
+        assert!(!manifest().contains(r#"<Period id="0""#));
+        source.append("video", &fragment(0)).unwrap();
+        assert!(manifest().contains(r#"<Period id="0""#));
+    }
+
+    #[test]
+    fn quota_can_release_old_media_while_retaining_the_previous_fragment() {
+        let source = Presentation::default();
+        let mut t = track();
+        let init = t.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1536;
+        source.0.lock().unwrap().tracks.insert("video".into(), t);
+        for n in 0..4 {
+            source.append("video", &fragment(n * 3072)).unwrap();
+        }
+        let incoming = LIMIT - 2 * fragment(0).len();
+        assert_eq!(source.make_room(incoming, 5.9), None);
+        assert_eq!(source.ranges("video"), [0., 8.]);
+        assert_eq!(source.make_room(incoming, 6.1), Some(true));
+        assert_eq!(source.ranges("video"), [4., 8.]);
+        assert!(source.read("video-6144.m4s").is_some());
+    }
+
+    #[test]
+    fn longer_audio_segments_do_not_pin_three_audio_targets_of_video() {
+        let source = Presentation::default();
+        for (kind, scale, count) in [("audio", 512, 4), ("video", 1536, 12)] {
+            let mut t = track();
+            let init = t.init.as_mut().unwrap();
+            init.media_time = 0;
+            init.scale = scale;
+            source.0.lock().unwrap().tracks.insert(kind.into(), t);
+            for n in 0..count {
+                source.append(kind, &fragment(n * 3072)).unwrap();
+            }
+        }
+        // At 18s, a shared 6s playback margin allows removing 12s of video.
+        // Retaining 18s of both tracks would leave the next append blocked
+        // even at the end of the buffered range.
+        let incoming = LIMIT - 9 * fragment(0).len();
+        assert_eq!(source.make_room(incoming, 13.), None);
+        assert_eq!(source.make_room(incoming, 18.), Some(true));
+        assert_eq!(source.ranges("audio"), [6., 24.]);
+        assert_eq!(source.ranges("video"), [12., 24.]);
+        assert_eq!(source.buffered().unwrap()[0].start, 12.);
     }
 
     #[test]

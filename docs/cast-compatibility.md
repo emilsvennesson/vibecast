@@ -1442,8 +1442,11 @@ object URL alone leaves a live attachment intact.
 
 When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target
-duration as the safety margin behind the reported position, keeping at
-least three target durations in each playlist.
+duration as the preferred safety margin and retain three of each track's
+own target durations. If that cannot accommodate the append, keep the
+previous complete fragment on each track and back up to its sync point.
+The playhead and future media remain protected. This lets a short,
+high-bitrate video window advance alongside much longer audio segments.
 The runtime estimates fragment headroom from the previous append's net
 growth per track. If the reservation fails, it raises `QuotaExceededError`
 synchronously and leaves the old window intact. A larger batch than
