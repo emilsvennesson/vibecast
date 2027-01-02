@@ -3,7 +3,7 @@
 (() => {
   const codes = new Map([
     ["IndexSizeError",1], ["NotFoundError",8], ["NotSupportedError",9],
-    ["InvalidStateError",11], ["SyntaxError",12], ["SecurityError",18], ["NetworkError",19],
+    ["InvalidStateError",11], ["TypeMismatchError",17], ["SyntaxError",12], ["SecurityError",18], ["NetworkError",19],
     ["QuotaExceededError",22], ["DataCloneError",25],
   ]);
   class DOMException extends Error {
@@ -21,6 +21,27 @@
     }
   }
   Object.assign(globalThis,{DOMException,QuotaExceededError});
+
+  const randomBytes = __randomBytes, viewBytes = __mediaBytes;
+  delete globalThis.__randomBytes;
+  const {isView} = ArrayBuffer;
+  const tag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),Symbol.toStringTag).get;
+  class Crypto {
+    constructor() { throw TypeError("Illegal constructor"); }
+    getRandomValues(view) {
+      if (this !== crypto || !isView(view)) throw TypeError();
+      const bytes = viewBytes(view);
+      if (!/^(?:(?:Int|Uint)(?:8|16|32)|Uint8Clamped|BigInt64|BigUint64)Array$/.test(tag.call(view)))
+        throw new DOMException("Expected an integer array","TypeMismatchError");
+      if (bytes.length > 65536) throw new QuotaExceededError("Too many random bytes");
+      const data = randomBytes(bytes.length);
+      if (!data) throw new DOMException("Random source unavailable","OperationError");
+      bytes.set(data);
+      return view;
+    }
+  }
+  const crypto = Object.create(Crypto.prototype);
+  Object.assign(globalThis,{Crypto,crypto});
 
   Object.assign(location, JSON.parse(__url(location.href, "")));
   if (!globalThis.__workerIndex) installWindowStorage();

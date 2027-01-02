@@ -594,6 +594,12 @@ The worker has an 8-second execution budget and a 64 MiB JS heap. Four
 seconds at 20 Mb/s is about 10 MB. Concurrent requests and copies share the
 heap. Ordinary native stream relay is independent of these limits.
 
+Window and worker scripts can call
+[`crypto.getRandomValues`](https://www.w3.org/TR/webcrypto/#Crypto-method-getRandomValues)
+on integer typed arrays up to 65,536 bytes. The Rust host uses the
+operating system random source through `getrandom` and fills only the
+selected byte range. This API does not expose `crypto.subtle`.
+
 `test load` requires single-range binary fetch and XHR before playback.
 In windows and dedicated workers, fetch resolves at headers. The bundled
 [Web Streams polyfill](../crates/vibecast-runtime/vendor/web-streams-polyfill/README.md)

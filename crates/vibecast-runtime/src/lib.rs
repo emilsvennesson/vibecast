@@ -3126,6 +3126,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn random_values_fill_only_the_selected_integer_view() {
+        let (_server, resolver) = fixture(
+            r#"
+          const data = new Uint8Array(65538).fill(42);
+          const view = new Uint16Array(data.buffer,2,32768);
+          Object.defineProperty(view,"byteOffset",{value:0});
+          if (crypto.getRandomValues(view) !== view || data[0] !== 42 || data[1] !== 42 ||
+              !view.some(n=>n!==0x2a2a)) throw Error("wrong range");
+          const first = data.slice();
+          crypto.getRandomValues(view);
+          if (data.every((v,i)=>v===first[i])) throw Error("repeated output");
+          for (const [value,name] of [
+            [data,"QuotaExceededError"],[new DataView(data.buffer),"TypeMismatchError"],
+            [new Float32Array(2),"TypeMismatchError"],[data.buffer,"TypeError"],
+            [new Uint8Array(new SharedArrayBuffer(16)),"TypeError"]
+          ]) {
+            try { crypto.getRandomValues(value); throw Error("accepted"); }
+            catch (e) { if (e.name !== name) throw e; }
+          }
+          crypto.getRandomValues(new Uint8Array(0));
+          crypto.getRandomValues(new BigUint64Array(2));
+          cast.framework.CastReceiverContext.getInstance().start();
+        "#,
+        )
+        .await;
+        resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn text_encoder_writes_only_complete_utf8_sequences() {
         let (_server, resolver) = fixture(
             r#"

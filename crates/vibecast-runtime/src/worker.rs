@@ -863,7 +863,23 @@ fn encode_utf8(ctx: Ctx<'_>, value: String) -> rquickjs::Result<rquickjs::TypedA
     rquickjs::TypedArray::new_copy(ctx, value.as_bytes())
 }
 
+fn random_bytes(
+    ctx: Ctx<'_>,
+    length: u32,
+) -> rquickjs::Result<Option<rquickjs::TypedArray<'_, u8>>> {
+    if length > 65536 {
+        return Ok(None);
+    }
+    let mut bytes = vec![0; length as usize];
+    if getrandom::fill(&mut bytes).is_err() {
+        return Ok(None);
+    }
+    rquickjs::TypedArray::new_copy(ctx, &bytes).map(Some)
+}
+
 fn install_primitives(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+    ctx.globals()
+        .set("__randomBytes", Function::new(ctx.clone(), random_bytes)?)?;
     ctx.globals().set(
         "__uuid",
         Function::new(ctx.clone(), || uuid::Uuid::new_v4().to_string())?,

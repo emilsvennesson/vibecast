@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 uuid.workspace = true
+getrandom.workspace = true
 bytes.workspace = true
 vibecast-mse = { path = "../vibecast-mse" }
 vibecast-eme = { path = "../vibecast-eme" }

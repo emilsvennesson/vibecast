@@ -43,6 +43,7 @@ repository = "https://github.com/emilsvennesson/vibecast"
 
 [workspace.dependencies]
 fastrand = "2"
+getrandom = "0.4"
 wiremock = "0.6"
 rquickjs = { version = "0.15", features = ["loader", "array-buffer"] }
 scraper = { version = "0.25", default-features = false }

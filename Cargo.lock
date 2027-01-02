@@ -4352,6 +4352,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "cast-receiver",
+ "getrandom 0.4.3",
  "http",
  "http-cache-semantics",
  "mp4-atom",
