@@ -52,7 +52,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test controls` | External WebVTT subtitles, track edits, playback rate, absolute and relative seeks, expanded and unexpanded embedded ad clocks, skip thresholds and error replies |
 | `test viaplay` | Bundled Viaplay (`6313CF39`), setup, session reply, service lookup and position messages |
 | `test viaplay --dynamic` | Same traffic against a synthetic module with an asynchronous catalog lookup |
-| `test custom` | Unregistered ID (`FACECAFE`) starting playback via a custom message alone |
+| `test custom` | Unregistered ID (`FACECAFE`) starting playback via a custom message. Headless `--dynamic` also verifies CAF and legacy receiver exit, a delayed shutdown handler, replacement and sender stop. |
 | `test reference --reference DIR` | Unmodified Google sample served by the local fixture |
 
 The MSE scenarios generate DASH. The simulated client checks the MIME

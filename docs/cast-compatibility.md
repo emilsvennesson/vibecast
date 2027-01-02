@@ -128,6 +128,18 @@ are a shared dependency for custom receivers and Google's default page.
   [receiver v2 migration behavior](https://developers.google.com/cast/docs/migrate_v2/receiver)
   separately from CAF.
 
+[CastReceiverContext.stop](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverContext#stop)
+and the legacy manager's stop request end the application session. Media
+STOP only ends playback. Each launch has its own channel, so later status
+updates cannot cancel an exit or stop the replacement app. The runtime
+enters STOPPING and dispatches legacy onShutdown and CAF SHUTDOWN during
+teardown. Handlers have up to one second within the hub's existing callback
+drain. A shutdown handler can send a final message. Playback commands
+issued during shutdown are discarded. The four documented application close
+reason constants are available. The runtime does not report close reason
+telemetry. Run `uv run --locked sender.py test custom --dynamic` in
+`tools/sender` to exercise this lifecycle with the simulated player.
+
 [setApplicationState](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverContext#setApplicationState)
 updates RECEIVER_STATUS for connected and joining senders. CAF and legacy
 receivers share the same session-scoped value. READY can publish text before

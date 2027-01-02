@@ -108,6 +108,8 @@ pub trait PlaybackController: Send + Sync {
     }
     /// Apply a local queue edit scoped to the current media session.
     async fn edit_queue(&self, _session_id: i64, _operation: QueueOperation) {}
+    /// End the application session, even when there is no active media.
+    fn stop_application(&self) {}
     /// Set public receiver status text. None restores the registered application name.
     fn set_application_state(&self, _text: Option<String>) {}
     /// Deliver the current status to the selected sender or all connected senders.

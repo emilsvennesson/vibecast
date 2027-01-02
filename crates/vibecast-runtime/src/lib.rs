@@ -327,6 +327,10 @@ async fn apply(
     origin: &str,
 ) -> Result<Value, MediaResolveError> {
     let player = ctx.playback_controller();
+    if response["stopApplication"] == true {
+        player.stop_application();
+        return Ok(Value::Null);
+    }
     if let Some(text) = response["statusText"].as_str() {
         player.set_application_state(display_text(Some(text)));
     }
@@ -785,7 +789,13 @@ impl AppSession for Session {
             .dispatch(ctx, json!({"type":"state","data":data}))
             .await;
     }
-    async fn on_stop(&self, _: &AppContext) {
+    async fn on_stop(&self, ctx: &AppContext) {
+        // Leave time for cancellation inside the hub's bounded callback drain.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            self.dispatch(ctx, json!({"type":"SHUTDOWN"})),
+        )
+        .await;
         self.0.cancel();
     }
 }

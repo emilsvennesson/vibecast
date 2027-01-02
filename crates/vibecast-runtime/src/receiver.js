@@ -64,6 +64,9 @@
     }
   }
   class SystemEvent { constructor(type) { this.type = type; } }
+  class ShutdownEvent extends SystemEvent {
+    constructor() { super("SHUTDOWN"); }
+  }
   class SystemVolumeData {
     constructor() { this.level = 1; this.muted = false; }
   }
@@ -662,12 +665,16 @@
     if (!sought) fire("timeupdate");
   }
   // READY can publish state before the host attaches the session channel.
-  let statusText;
+  let statusText, stopping = false, shutdown = false;
   const context = {
     setApplicationState(text) { statusText = String(text ?? ""); },
+    stop() {
+      stopping = true;
+      ready = false;
+    },
     canDisplayType, setLoggerLevel: noop,
     isSystemReady: () => ready,
-    getSystemState: () => ready ? "READY" : started ? "STARTING" : "NOT_STARTED",
+    getSystemState: () => stopping ? "STOPPING" : ready ? "READY" : started ? "STARTING" : "NOT_STARTED",
     getVisibilityState: () => "UNKNOWN",
     getStandbyState: () => "UNKNOWN",
     getApplicationData: () => ready ? {...caps.application, namespaces:[...namespaces(), mediaNamespace]} : null,
@@ -746,7 +753,8 @@
   const buses = new Map();
   const mediaNamespace = "urn:x-cast:com.google.cast.media";
   const manager = {
-    isSystemReady: () => started,
+    isSystemReady: () => started && !stopping,
+    stop: context.stop,
     setApplicationState: context.setApplicationState,
     getSystemVolume: () => Object.assign(new SystemVolumeData(),caps.volume),
     start(options) {
@@ -784,6 +792,7 @@
     debug: {CastDebugLogger: singleton(logger)},
     framework: {
       CastReceiverContext: singleton(context),
+      common: {CloseReason:{APP_REQUEST:6, APP_CUSTOM_STOP:13, APP_PLAYBACK_FINISHED:14, APP_ERROR:15}},
       ContentProtection: {WIDEVINE: "com.widevine.alpha", PLAYREADY: "com.microsoft.playready",
                           CLEARKEY: "org.w3.clearkey"},
       AudioTracksManager:tracks.AudioTracksManager, TextTracksManager:tracks.TextTracksManager,
@@ -792,7 +801,7 @@
       LoggerLevel: names, events, breaks:{CreativeInformation:ads.CreativeInformation,BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData,
         BreakClipLoadInterceptorContext:ads.BreakClipLoadInterceptorContext},
       system: {
-        SystemVolumeData, SystemVolumeChangedEvent,
+        ShutdownEvent, SystemVolumeData, SystemVolumeChangedEvent,
         Event:SystemEvent, Sender, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
         SystemState:values("NOT_STARTED STARTING_IN_BACKGROUND STARTING READY STOPPING_IN_BACKGROUND STOPPING"),
@@ -827,7 +836,7 @@
     if (typeof window.onload === "function") await window.onload();
   };
   globalThis.__ready = async () => {
-    if (!started || ready) return;
+    if (!started || ready || stopping) return;
     ready = true;
     await system.fire("READY", new SystemEvent("READY"));
   };
@@ -838,6 +847,8 @@
   };
   let result;
   globalThis.__take = () => {
+    if (shutdown) return JSON.stringify({actions:actions.filter(action=>action.type === "send")});
+    if (stopping) return JSON.stringify({stopApplication:true});
     const response = JSON.stringify({result, actions, statusText, delay: __delay()});
     statusText = undefined;
     return response;
@@ -852,7 +863,15 @@
     actions = [];
     tracks.begin();
     result = undefined;
-    if (event.type === "timer") {
+    if (event.type === "SHUTDOWN") {
+      if (shutdown) return;
+      stopping = shutdown = true;
+      ready = false;
+      try { await manager.onShutdown?.(new ShutdownEvent()); }
+      finally { await system.fire("SHUTDOWN",new ShutdownEvent()); }
+    } else if (stopping) {
+      return;
+    } else if (event.type === "timer") {
       await __tick();
     } else if (event.type === "xhr" || event.type === "eme") {
       __asyncEvent(input,bytes,event);

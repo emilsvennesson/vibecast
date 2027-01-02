@@ -89,6 +89,10 @@ impl PlaybackController for HubPlaybackController {
         self.send(AppPlaybackCommand::Queue(id, edit)).await;
     }
 
+    fn stop_application(&self) {
+        self.channel.stop_application();
+    }
+
     fn set_application_state(&self, text: Option<String>) {
         self.channel.set_application_state(text);
     }

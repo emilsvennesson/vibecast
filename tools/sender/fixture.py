@@ -463,6 +463,8 @@ def respond(ws, origin):
             if not window and position >= 60:
                 state = "IDLE"
         elif action in ("play", "pause", "stop"):
+            if action == "stop" and hasattr(origin, "stopped_sessions"):
+                origin.stopped_sessions.append(cmd["sessionId"])
             if window and action == "pause":
                 window.update(start=100, end=150, isMovingWindow=True)
             state = {"play": "PLAYING", "pause": "PAUSED", "stop": "IDLE"}[action]
@@ -1842,8 +1844,28 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         and not (origin.direct.is_set() and origin.relay.is_set())
     ):
         raise RuntimeError("expected both direct and relayed segment transfers")
-    mc.stop()
-    wait_for("stop", lambda: mc.status.player_state == "IDLE")
+    if name == "custom" and dynamic and not player and not origin.live_receiver:
+        origin.stopped_sessions = []
+        transport = cast.status.transport_id
+        channel.send_message({"type": "EXIT"})
+        wait_for("receiver exit", lambda: not cast.app_id, 5)
+        assert origin.beacons == ["/track/shutdown"]
+        wait_for("active player stop", lambda: origin.stopped_sessions == [transport])
+        cast.unregister_handler(channel)
+        launch(cast, app)
+        legacy = send(cast, VIAPLAY, {"type": "LEGACY_EXIT"})
+        wait_for("legacy exit", lambda: not cast.app_id, 5)
+        cast.unregister_handler(legacy)
+        launch(cast, app)
+        launch(cast, IDS["default"])
+        assert origin.beacons == ["/track/shutdown"] * 3
+        cast.quit_app()
+        wait_for("sender exit", lambda: not cast.app_id)
+        assert origin.beacons == ["/track/shutdown"] * 4
+        assert origin.stopped_sessions == [transport]
+    else:
+        mc.stop()
+        wait_for("stop", lambda: mc.status.player_state == "IDLE")
     if origin.dash and player == "Kodi":
         if (
             origin.force_relay != origin.relay.is_set()

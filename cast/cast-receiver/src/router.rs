@@ -44,12 +44,18 @@ type Peers = HashMap<Sender, Peer>;
 type Outbox =
     std::sync::Arc<dyn Fn(Option<Sender>, Value) -> Result<(), SessionError> + Send + Sync>;
 
+#[derive(Default)]
+struct ApplicationState {
+    text: Option<String>,
+    stopping: bool,
+}
+
 /// Cloneable address for a live session. Subscriptions are looked up at send time.
 #[derive(Clone)]
 pub struct Channel {
     pub id: String,
     peers: watch::Receiver<Peers>,
-    status_text: watch::Sender<Option<String>>,
+    state: watch::Sender<ApplicationState>,
     outbox: Option<(&'static str, Outbox)>,
 }
 
@@ -120,13 +126,19 @@ impl Channel {
     /// Update the running application's public status. Empty text restores its name.
     pub fn set_application_state(&self, text: Option<String>) {
         let text = text.filter(|s| !s.is_empty() && s.len() <= cast_proto::MAX_MESSAGE_SIZE);
-        self.status_text.send_if_modified(|previous| {
-            if *previous == text {
+        self.state.send_if_modified(|state| {
+            if state.stopping || state.text == text {
                 return false;
             }
-            *previous = text;
+            state.text = text;
             true
         });
+    }
+
+    /// Request termination of this application, including any active playback.
+    pub fn stop_application(&self) {
+        self.state
+            .send_if_modified(|state| !std::mem::replace(&mut state.stopping, true));
     }
 
     /// Route one namespace through an ordered session outbox. Retain the
@@ -272,7 +284,7 @@ pub trait Handler: Send + Sync + 'static {
 struct Session {
     app_id: String,
     app: Application,
-    status_text: watch::Receiver<Option<String>>,
+    state: watch::Receiver<ApplicationState>,
     peers: watch::Sender<Peers>,
 }
 
@@ -325,9 +337,14 @@ pub async fn run<H: Handler>(
             }
             // A launch replaces the previous session. Each launch has its own watch
             // channel so a late callback cannot change the replacement's status.
-            Some(()) = async {
-                router.sessions.values_mut().next()?.status_text.changed().await.ok()
+            Some((id, stopping)) = async {
+                let (id, session) = router.sessions.iter_mut().next()?;
+                session.state.changed().await.ok()?;
+                Some((id.clone(), session.state.borrow_and_update().stopping))
             } => {
+                if stopping {
+                    router.stop_session(&id).await;
+                }
                 let response = router.receiver_status(0);
                 router.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
             }
@@ -580,10 +597,10 @@ impl<H: Handler> Router<H> {
         }
 
         let (peers, rx) = watch::channel(Peers::new());
-        let (status_tx, mut status_text) = watch::channel(None);
+        let (state_tx, mut state) = watch::channel(ApplicationState::default());
         let channel = Channel {
             id: session_id.clone(),
-            status_text: status_tx,
+            state: state_tx,
             peers: rx,
             outbox: None,
         };
@@ -598,16 +615,19 @@ impl<H: Handler> Router<H> {
                 .await;
             return;
         };
-        status_text.borrow_and_update();
+        let stopping = state.borrow_and_update().stopping;
         self.sessions.insert(
-            session_id,
+            session_id.clone(),
             Session {
                 app_id: request.app_id,
                 app,
-                status_text,
+                state,
                 peers,
             },
         );
+        if stopping {
+            self.stop_session(&session_id).await;
+        }
         let response = self.receiver_status(request.request_id);
         self.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
     }
@@ -630,8 +650,9 @@ impl<H: Handler> Router<H> {
                     session_id: session_id.clone(),
                     transport_id: session_id.clone(),
                     status_text: session
-                        .status_text
+                        .state
                         .borrow()
+                        .text
                         .clone()
                         .unwrap_or_else(|| session.app.display_name.clone()),
                     namespaces: session
