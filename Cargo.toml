@@ -51,6 +51,8 @@ tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"
 quick-xml = "0.43"
 time = { version = "0.3", features = ["formatting"] }
+symphonia-core = "0.6.1"
+symphonia-format-mkv = "0.6.1"
 mp4-atom = { version = "0.18", features = ["bytes"] }
 
 # Protobuf (CastV2 wire) — protox is a pure-Rust compiler so no `protoc` binary is needed.

@@ -65,9 +65,13 @@ def generate(stack, origin, rolling, muxed, switch):
                 "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
                 "-lag-in-frames", "0", "-g", "60", "-c:a", "aac", "-dash_segment_type", "mp4",
             ]
+            if origin.webm:
+                # Avoid shifting WebM timestamps to accommodate AAC encoder delay.
+                command = command[:command.index("-c:a")] + ["-an"]
         subprocess.run([*command, "-b:a", "160k", *output[:-1], str(high / "media.mpd")], check=True)
-        for path in high.glob("*.m4s"):
-            origin.fragments["high-" + path.name] = path.read_bytes()
+        for path in high.iterdir():
+            if path.suffix in (".m4s", ".webm"):
+                origin.fragments["high-" + path.name] = path.read_bytes()
 
 
 def inspect_mpd(origin, end, closed, gaps=None, starts=None):
@@ -139,8 +143,11 @@ def exercise(cast, origin, player, recover):
             request["refresh"] = True
             for i, track in enumerate(request["tracks"]):
                 track.insert(0, tracks[i][0])
-                if i == 1 or origin.switch:
+                if (i == 1 and not origin.webm) or (i == 0 and origin.switch):
                     request["tracks"][i] = ["high-" + name for name in track]
+        if origin.webm and last:
+            request["tracks"][0] = [n.replace(".m4s", ".webm") for n in request["tracks"][0]]
+        request["webm"] = origin.webm
         request["vp9"] = origin.vp9
         if not player:
             request["expectVp9"] = origin.vp9
@@ -495,7 +502,8 @@ def inspect_switch(origin):
             assert len(frames) == 6 * fps
             for n, frame in enumerate(frames):
                 assert (frame["width"], frame["height"]) == (320*(i+1), 180*(i+1))
-                assert abs(float(frame["pts_time"]) - start - n/fps) < 1e-6
+                expected = start + (round(n * scale / fps) / scale if origin.webm and i else n / fps)
+                assert abs(float(frame["pts_time"]) - expected) < 1e-6
     assert configs[0] != configs[1]
     assert clocks[0] != clocks[1], clocks
     # The AAC frame straddling six seconds must be decoded exactly once.

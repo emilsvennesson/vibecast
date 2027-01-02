@@ -194,7 +194,8 @@ context.addCustomMessageListener(namespace,async event=>{
         const before = buffer.buffered.end(0), mode = buffer.mode;
         // A type change resets the parser, including an incomplete box.
         await append(buffer,new Uint8Array([0,0,0]));
-        buffer.changeType(event.data.vp9 && i === 0 ? 'video/mp4; codecs="vp09.00.30.08"' : type);
+        const vp9 = event.data.webm ? 'video/webm; codecs="vp9"' : 'video/mp4; codecs="vp09.00.30.08"';
+        buffer.changeType(event.data.vp9 && i === 0 ? vp9 : type);
         if (buffer.mode !== mode || buffer.buffered.end(0) !== before) throw Error("lost buffered data");
       }
       if (event.data.sequence && i === 0) buffer.timestampOffset = buffer.buffered.end(0);

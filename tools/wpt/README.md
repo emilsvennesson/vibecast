@@ -18,12 +18,20 @@ clips from `media/` without downloading the full WPT media collection.
 
 A loopback server supplies upstream scripts and media. Each document runs
 in a fresh QuickJS receiver using the production initialization path with
-AVC and AAC capabilities. Upstream testharness.js runs in JS shell mode,
+AVC, VP8, VP9 and AAC capabilities. Upstream testharness.js runs in JS shell mode,
 with a JSON reporter in place of its browser UI. The test scripts and
 assertions are unchanged. Each WPT line includes the page name, passing
 subtest count and individual failures or a startup error. The command exits
 nonzero if any page fails, cannot start or has incomplete results. The
 Rust test stays ignored in ordinary offline Cargo runs.
+
+To compare the original WebM samples with the receiver's fMP4 output,
+run the following after fetching the checkout. FFprobe compares compressed
+packet hashes, timestamps, frame dimensions and keyframe flags.
+
+```sh
+WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test webm -- --ignored
+```
 
 The default run discovers HTML testharness pages recursively and generates
 window wrappers for .window.js and .any.js. The .any.js wrapper provides

@@ -1688,7 +1688,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
-    if name in ("mse", "mse-switch", "mse-vp9", "mse-audio", "mse-mux", "mse-window", "mse-seek"):
+    if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-mux", "mse-window", "mse-seek"):
         import mse
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1907,7 +1907,8 @@ def run(
         origin.beacons = []
         origin.meter = {}
         origin.measure_switch = name == "mse-audio"
-        origin.vp9 = name == "mse-vp9"
+        origin.webm = name == "mse-webm"
+        origin.vp9 = name in ("mse-vp9", "mse-webm")
         origin.gaps = {} if name in ("gap", "gapless", "mse-audio") else None
         origin.seconds = 7 if name == "gapless" else 2
         origin.root = f"http://127.0.0.1:{origin.server_port}"
@@ -1925,11 +1926,11 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name in ("mse", "mse-switch", "mse-vp9", "mse-audio", "mse-mux", "mse-window", "mse-seek"):
+        if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-mux", "mse-window", "mse-seek"):
             import mse
             origin.page = "/mse"
             mse.generate(stack, origin, name in ("mse-window", "mse-seek"),
-                         name == "mse-mux", name in ("mse-switch", "mse-vp9", "mse-audio"))
+                         name == "mse-mux", name in ("mse-switch", "mse-vp9", "mse-webm", "mse-audio"))
         elif name == "live" and (chrome or kodi):
             origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"

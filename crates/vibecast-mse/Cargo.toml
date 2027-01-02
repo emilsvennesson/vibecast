@@ -13,3 +13,5 @@ bytes.workspace = true
 quick-xml.workspace = true
 time.workspace = true
 mp4-atom.workspace = true
+symphonia-core.workspace = true
+symphonia-format-mkv.workspace = true

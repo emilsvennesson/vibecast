@@ -1,15 +1,17 @@
-//! Separate and multiplexed fMP4 SourceBuffers, exposed to players as a growing DASH presentation.
+//! fMP4 and single-track WebM video SourceBuffers, exposed to players as a growing DASH presentation.
 #![forbid(unsafe_code)]
 
 mod dash;
 mod mux;
 mod timing;
 mod trim;
+mod webm;
 use bytes::{Bytes, BytesMut};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use timing::Timeline;
+pub use webm::WebmVideo;
 /// A retained interval in presentation seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimeRange {
@@ -35,6 +37,7 @@ struct State {
 
 #[derive(Clone, Default)]
 struct Track {
+    webm: Option<webm::Input>,
     disabled: bool,
     decode_bias: i64,
     last_decode: Option<(u64, u32, u32)>,
@@ -455,7 +458,7 @@ impl Track {
         self.need_sync = true;
         self.scanned = 0;
         self.fragment = None;
-        std::mem::take(&mut self.pending).len()
+        std::mem::take(&mut self.pending).len() + self.webm.as_mut().map_or(0, webm::Input::abort)
     }
 
     fn ranges(&self) -> Vec<TimeRange> {
@@ -690,6 +693,26 @@ impl Presentation {
 
     /// Keep only complete coded frames in the window, in presentation seconds.
     pub fn append_window(&self, kind: &str, data: &[u8], window: TimeRange) -> Option<()> {
+        self.append_input(kind, data, window, None)
+    }
+
+    /// Convert one elementary WebM video SourceBuffer into fragmented MP4.
+    pub fn append_webm_video(
+        &self,
+        codec: WebmVideo,
+        data: &[u8],
+        window: TimeRange,
+    ) -> Option<()> {
+        self.append_input("video", data, window, Some(codec))
+    }
+
+    fn append_input(
+        &self,
+        kind: &str,
+        data: &[u8],
+        window: TimeRange,
+        webm: Option<WebmVideo>,
+    ) -> Option<()> {
         if !window.start.is_finite()
             || window.start < 0.
             || window.end.is_nan()
@@ -716,7 +739,12 @@ impl Presentation {
         } = &mut *state;
         let timeline = timelines.entry(kind.into()).or_default();
         let track = tracks.entry(kind.into()).or_default();
-        if track.append(kind, data, window, timeline, used).is_none() {
+        let result = if let Some(codec) = webm {
+            track.append_webm(codec, data, window, timeline, used)
+        } else {
+            track.append(kind, data, window, timeline, used)
+        };
+        if result.is_none() {
             *used -= track.abort();
             timeline.reset();
             return None;
@@ -747,7 +775,8 @@ impl Presentation {
             if kind == "mux" && state.mux.is_some() {
                 *state = State::default();
             } else if let Some(track) = state.tracks.remove(kind) {
-                state.used -= track.pending.len()
+                state.used -= track.webm.as_ref().map_or(0, webm::Input::len)
+                    + track.pending.len()
                     + track.init.map_or(0, |i| i.bytes.len())
                     + track
                         .previous
@@ -791,7 +820,11 @@ impl Presentation {
                     state.used -= std::mem::take(bytes).len();
                 }
             } else if let Some(track) = state.tracks.get_mut(kind) {
-                state.used -= track.abort();
+                let mut released = track.abort();
+                if change_type {
+                    released += track.webm.take().map_or(0, |input| input.len());
+                }
+                state.used -= released;
             }
         }
     }
@@ -805,9 +838,15 @@ impl Presentation {
         let mut used = 0;
         for track in state.tracks.values_mut() {
             let init = track.init.take();
+            let mut webm = track.webm.take();
+            if let Some(input) = &mut webm {
+                input.abort();
+                used += input.len();
+            }
             used += init.as_ref().map_or(0, |i| i.bytes.len());
             *track = Track {
                 init,
+                webm,
                 disabled: track.disabled,
                 ..Default::default()
             };

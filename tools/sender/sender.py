@@ -99,7 +99,7 @@ def main():
     test = sub.add_parser("test")
     test.add_argument(
         "scenario",
-        choices=[*IDS, "custom", "reference", "queue", "controls", "vast", "live", "stitched", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-vp9", "mse-audio", "mse-mux", "mse-window", "mse-seek", "gap", "gapless"],
+        choices=[*IDS, "custom", "reference", "queue", "controls", "vast", "live", "stitched", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-mux", "mse-window", "mse-seek", "gap", "gapless"],
         nargs="?",
     )
     test.add_argument(
@@ -218,7 +218,7 @@ def main():
             run(
                 name,
                 args.chrome,
-                args.dynamic or name in ("custom", "reference", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-vp9", "mse-audio", "mse-mux", "mse-window", "mse-seek"),
+                args.dynamic or name in ("custom", "reference", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-mux", "mse-window", "mse-seek"),
                 args.cors,
                 args.reference,
                 args.android,

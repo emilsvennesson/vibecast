@@ -517,6 +517,11 @@ video buffer. Without a codecs parameter, `audio/mp4` uses AAC-LC and
 `video/mp4` accepts AVC with optional AAC according to player capabilities.
 On an AVC/AAC player the latter reserves both track slots. Use explicit
 codecs when adding separate video and audio buffers.
+Single-track `video/webm` with an explicit `vp8` or `vp9` codec uses
+[Symphonia](../crates/vibecast-mse/src/webm.rs) to demux clear video.
+The receiver repackages compressed frames as fMP4 for the same DASH output.
+This path requires sized clusters, initialization metadata up to 1 MiB,
+increasing timestamps, a time base with numerator one and profile 0 for VP9.
 The [demultiplexer](../crates/vibecast-mse/src/mux.rs)
 uses track IDs and run offsets to split a shared media payload into
 independent DASH tracks. It requires a single mdat per moof, with explicit
@@ -755,7 +760,7 @@ Android TV.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
-  playing through unfilled gaps, audio clock and configuration changes, WebM and error recovery.
+  playing through unfilled gaps, audio clock and configuration changes, WebM audio, multiplexed WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide

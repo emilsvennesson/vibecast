@@ -218,11 +218,13 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       if (!(end > this.#start)) throw TypeError();
       this.#end = end;
     }
-    constructor(key = null,source,kind) {
+    #webm;
+    constructor(key = null,source,kind,type) {
       super();
       if (key !== internal) throw TypeError("Illegal constructor");
       this.source = source;
       this.kind = kind;
+      this.#webm = webmCodec(type);
     }
     changeType(type) {
       if (!arguments.length) throw TypeError();
@@ -233,6 +235,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         throw new DOMException("Unsupported media configuration","NotSupportedError");
       this.#reopen();
       changeType(this.source.id,this.kind);
+      this.#webm = webmCodec(type);
     }
     abort() {
       if (this.source.readyState !== "open" || this.#removing || ![...this.source.sourceBuffers].includes(this)) throw invalidState();
@@ -242,7 +245,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
     [cancel]() {
       this.#removing = false;
-      append(this.source.id,this.kind,null,0,Infinity);
+      append(this.source.id,this.kind,null,0,Infinity,null);
       this.#generation++;
       pending -= this.#pending;
       this.#pending = 0;
@@ -282,7 +285,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#pending = bytes.byteLength;
       pending += bytes.byteLength;
       this.#update(()=>{
-        const duration = append(source.id,this.kind,encoded,this.#start,this.#end);
+        const duration = append(source.id,this.kind,encoded,this.#start,this.#end,this.#webm);
         if (this.#mode === "sequence") this.#offset = timing(source.id,this.kind,null,null);
         if (duration != null && !Number.isNaN(duration) && !initialized(this)) {
           if (Number.isNaN(source.duration)) setDuration(source,duration);
@@ -323,7 +326,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
           start(this.source);
         }
         if (appendFailed) {
-          append(source.id,this.kind,null,0,Infinity);
+          append(source.id,this.kind,null,0,Infinity,null);
           queue(this,"error");
           queue(this,"updateend");
           fail(source,"decode");
@@ -353,9 +356,14 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     start(buffer.source);
   });
   delete globalThis.__installMediaTracks;
+  function webmCodec(type) {
+    const match = /^video\/webm\s*;\s*codecs\s*=\s*(?:"(vp[89])"|(vp[89]))$/i.exec(type.trim());
+    return match ? (match[1] || match[2]).toLowerCase() : null;
+  }
   function bufferKind(type) {
     if (typeof type !== "string") return;
     const mime = type.trim().toLowerCase();
+    if (webmCodec(type) && canDisplayType(mime)) return "video";
     if (mime === "audio/mp4") return canDisplayType(mime,"mp4a.40.2") ? "audio" : undefined;
     if (mime === "video/mp4") {
       if (!canDisplayType(mime,"avc1")) return;
@@ -423,7 +431,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       if (this.sent || [...this.sourceBuffers].some(b => kind === "mux" || b.kind === "mux" || b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
       if (this.readyState !== "open") throw invalidState();
       const BufferType = this instanceof managed.ManagedMediaSource ? managed.ManagedSourceBuffer : SourceBuffer;
-      const buffer = new BufferType(internal,this,kind);
+      const buffer = new BufferType(internal,this,kind,type);
       changeList(this.sourceBuffers,this.sourceBuffers.length,0,buffer);
       return buffer;
     }
