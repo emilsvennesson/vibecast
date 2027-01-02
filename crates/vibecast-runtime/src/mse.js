@@ -3,7 +3,6 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   const encrypted = __encryptedMedia, waitingForKeys = new WeakSet();
   delete globalThis.__encryptedMedia;
   const mediaBytes = __mediaBytes;
-  delete globalThis.__mediaBytes;
   const lookup = __objectURL, create = __openMedia, append = __appendMedia, end = __endMedia;
   const entries = ["avc1","avc3","hvc1","hev1","vp08","vp09","av01"].filter(c=>canDisplayType("video/mp4",c));
   const open = () => create(entries,width,height,hevcProfiles);

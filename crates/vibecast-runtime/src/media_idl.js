@@ -30,12 +30,12 @@ globalThis.__exposeSourceTypes = (expose,MediaSource,SourceBuffer,SourceBufferLi
   expose(SourceBufferList,["addsourcebuffer","removesourcebuffer"]);
 };
 
-// appendBuffer takes a Web IDL BufferSource without AllowShared or
+// MSE and EME accept Web IDL BufferSource arguments without AllowShared or
 // AllowResizable. Check the backing buffer before accessing a view's bytes.
 globalThis.__mediaBytes = data => {
   const view = ArrayBuffer.isView(data);
   const buffer = view ? data.buffer : data;
-  if (!(buffer instanceof ArrayBuffer) || buffer.resizable) throw TypeError();
+  if (!(buffer instanceof ArrayBuffer) || buffer.resizable) throw TypeError("Expected a fixed, non-shared BufferSource");
   // Reading byteLength on a detached DataView throws. MSE consumes no bytes.
   if (!buffer.byteLength) return new Uint8Array();
   return view ? new Uint8Array(buffer,data.byteOffset,data.byteLength) : new Uint8Array(buffer);

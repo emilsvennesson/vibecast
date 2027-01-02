@@ -64,6 +64,22 @@ async function exerciseSessions() {
   const a = keys.createSession(), b = keys.createSession();
   const map = a.keyStatuses;
   if (a.sessionId || !Number.isNaN(a.expiration) || map.size) throw Error("initial");
+  // Conversion errors must leave the session available for the valid request below.
+  for (const backing of [new SharedArrayBuffer(4),new ArrayBuffer(4,{maxByteLength:8})]) {
+    let rejected = false;
+    try { new MediaKeyMessageEvent("message",{messageType:"license-request",message:backing}); }
+    catch (e) { rejected = e instanceof TypeError; }
+    if (!rejected) throw Error("invalid message accepted");
+    for (const data of [backing,new Uint8Array(backing),new DataView(backing)]) {
+      await rejects(a.generateRequest("cenc",data),"TypeError");
+      await rejects(a.update(data),"TypeError");
+      await rejects(keys.setServerCertificate(data),"TypeError");
+      for (const method of ["has","get"]) {
+        try { map[method](data); } catch (e) { if (e instanceof TypeError) continue; throw e; }
+        throw Error("invalid key ID accepted");
+      }
+    }
+  }
   const first = once(a,"message"), second = once(b,"message");
   const init = Uint8Array.of(0,1,0);
   const started = a.generateRequest("cenc",init.subarray(1,2));

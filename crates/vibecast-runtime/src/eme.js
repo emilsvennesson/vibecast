@@ -18,13 +18,11 @@
     if (outcome.type === entry.expected) entry.resolve(outcome.value);
     else entry.reject(fail(outcome.type === "error" ? outcome.value : "OperationError"));
   }
-  function encode(input) {
-    const view = ArrayBuffer.isView(input);
-    const buffer = view ? input.buffer : input;
-    if (!(buffer instanceof ArrayBuffer) || buffer.resizable || !input.byteLength)
-      throw TypeError("Expected nonempty binary data");
-    if (input.byteLength > 1024*1024) throw fail("QuotaExceededError");
-    return (view ? new Uint8Array(buffer,input.byteOffset,input.byteLength) : new Uint8Array(buffer)).toBase64();
+  const bytes = __mediaBytes;
+  function encode(data) {
+    if (!data.byteLength) throw TypeError("Expected nonempty binary data");
+    if (data.byteLength > 1024*1024) throw fail("QuotaExceededError");
+    return data.toBase64();
   }
   function cancel(handle,reason) {
     for (const [id,entry] of pending) {
@@ -33,7 +31,7 @@
       else finish(id,{type:"error",value:"AbortError"});
     }
   }
-  const sessions = installSessions({internal,request,fail,encode,cancel,fire});
+  const sessions = installSessions({internal,request,fail,bytes,encode,cancel,fire});
   const parse = JSON.parse;
   globalThis.__emeActive = sessions.active;
   globalThis.__emeAttachment = element => {
@@ -91,7 +89,7 @@
     async setServerCertificate(certificate) {
       const keysId = handles.get(this);
       if (!keysId) throw TypeError("Invalid MediaKeys receiver");
-      return request({name:"setServerCertificate",keysId,certificate:encode(certificate)},"certificate");
+      return request({name:"setServerCertificate",keysId,certificate:encode(bytes(certificate))},"certificate");
     }
     async getStatusForPolicy(policy={}) {
       const keysId = handles.get(this);

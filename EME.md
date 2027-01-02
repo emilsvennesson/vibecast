@@ -110,6 +110,11 @@ and a `reply` containing `requestId` and `result`.
 | `load` | `loaded` with a boolean indicating whether the persistent session exists |
 | `update`, `remove`, `close` | `done` after the matching operation succeeds |
 
+MSE and EME share [BufferSource validation](crates/vibecast-runtime/src/media_idl.js).
+The [sender regression](tools/sender/eme.js) checks that shared and resizable
+buffers, including typed arrays and DataViews, fail conversion before
+a session changes state. A valid request can then use the same session.
+
 The [session binding](crates/vibecast-runtime/src/eme-session.js) assigns
 each session a document-local numeric `handle`. Players must check the
 negotiated session types and isolate persistent data by origin. Send the

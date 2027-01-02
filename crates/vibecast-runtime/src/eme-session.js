@@ -1,6 +1,6 @@
 // The player owns the CDM. Handles are document-local and never reused,
 // even when load() reopens the same persistent session ID.
-(({internal,request,fail,encode,cancel,fire}) => {
+(({internal,request,fail,bytes,encode,cancel,fire}) => {
   const sessions = new Map(), states = new WeakMap(), maps = new WeakMap();
   // Only active sessions need a strong reference for player events.
   // A CDM reset also settles closed on idle sessions and pending loads.
@@ -8,11 +8,6 @@
   const abandoned = new FinalizationRegistry(handle=>created.delete(handle));
   const unavailable = new Set();
   let next = 1;
-  function bytes(data) {
-    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
-    if (!(data instanceof ArrayBuffer)) throw TypeError("Expected a BufferSource");
-    return new Uint8Array(data);
-  }
   class MediaKeyStatusMap {
     constructor(token = null) {
       if (token !== internal) throw TypeError("Illegal constructor");
@@ -35,7 +30,7 @@
   Object.defineProperty(MediaKeyStatusMap.prototype,Symbol.iterator,{value:MediaKeyStatusMap.prototype.entries});
   class MediaKeyMessageEvent extends Event {
     constructor(type,init) {
-      if (!(init?.message instanceof ArrayBuffer) || !["license-request","license-renewal",
+      if (!(init?.message instanceof ArrayBuffer) || init.message.resizable || !["license-request","license-renewal",
           "license-release","individualization-request"].includes(init.messageType))
         throw TypeError("Invalid CDM message");
       super(type,init);
