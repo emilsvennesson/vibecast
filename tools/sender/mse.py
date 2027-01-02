@@ -958,6 +958,7 @@ def exercise_cenc(cast, origin):
     clear_key = hasattr(origin, "wpt_scripts")
     channel = send(cast, "urn:x-cast:test.fragments", {
         "chunks": origin.encoded_chunks, "rotation": origin.rotation, "surroundCodec": origin.surround_codec,
+        "sampleGroups": origin.sample_groups,
         "type": "start", "direct": direct, "late": getattr(origin, "late", False), "clearKey": clear_key,
     })
     try:
@@ -984,6 +985,8 @@ def exercise_cenc(cast, origin):
                 expect_error(stream["url"], 404)
                 if origin.rotation:
                     print("PASS two Clear Key sessions, three DASH periods, 300 decoded frames and backward seek")
+                elif origin.sample_groups:
+                    print("PASS two Clear Key sessions, rotation every ten samples, 120 matching frames and seek")
                 elif origin.surround_codec:
                     print("PASS Clear Key", origin.surround_codec, "5.1, 160 decoded frames, seek and closure")
                 else:

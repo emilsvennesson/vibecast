@@ -297,8 +297,13 @@ key at two seconds and changes back at four seconds. The Opus key stays
 constant. The simulated player verifies all 50 video and 250 audio packets
 and decoded timestamps across the three DASH periods. After seeking back
 to two seconds, closing the first session leaves the second usable. This
-test opens a decoder per period. Rotation within one fragment still has
-the [WPT limitation](tools/wpt/README.md).
+test opens a decoder per period.
+
+The `mse-cenc-groups` scenario rotates keys inside each fragment of a
+single AVC representation. The same two-session exchange supplies the
+simulated player with both video keys. GPAC handles the sample groups in
+the test player. All 120 decoded frames match the synthetic clear source.
+The separate [WPT fixture](tools/wpt/README.md) remains incomplete.
 
 ## Decision
 

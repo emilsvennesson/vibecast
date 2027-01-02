@@ -484,8 +484,25 @@ key IDs, every packet hash and all 300 frame timestamps. FFprobe opens
 each period separately. The simulated player seeks back to the second
 period within the decoded timeline. The receiver closes the first session,
 checks the second session still reports its own usable key and closes it.
-This covers rotation on keyframes. Changes within a single fragment
-require a demuxer that follows [sample groups](../wpt/README.md).
+This covers rotation on keyframes.
+
+To test key changes inside a fragment, add GPAC's `MP4Box` to PATH
+(tested with GPAC 26.07). With the same `WPT_ROOT` as above, run
+
+```sh
+uv run --locked sender.py test mse-cenc-groups
+```
+
+The [fixture](sample_groups.py) generates five seconds of AVC with two
+fresh test keys. [GPAC sample groups](https://wiki.gpac.io/xmlformats/Common-Encryption/)
+alternate keys every ten frames. The first Clear Key session also owns
+the WPT audio key. The simulated player checks that the encrypted bytes
+survive DASH delivery unchanged and inspects all three fragment mappings.
+It passes only the generated video and its two installed keys to MP4Box,
+then compares FFmpeg frame hashes with the original 120 frames and checks
+FFprobe timestamps. A backward seek and independent session closure follow.
+MP4Box is only needed for this test. The separate [upstream WPT
+fixture](../wpt/README.md) still has a decode discrepancy.
 
 ### Generate a reviewable exception
 

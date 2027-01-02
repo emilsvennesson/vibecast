@@ -71,6 +71,12 @@ def decode_tracks(origin, stream, keys):
         used.add(kid)
         periods[kind].append(kid)
         first = len(positions[kind])
+        if origin.sample_groups and kind == "video":
+            import sample_groups
+            assert kid == origin.video_ids[0]
+            positions[kind] = sample_groups.verify(origin, data, keys)
+            used.update(origin.video_ids)
+            continue
         # Keep test keys off argv and never relay FFprobe diagnostics.
         with tempfile.NamedTemporaryFile() as option, tempfile.TemporaryFile() as media:
             option.write(keys[kid].hex().encode())
@@ -136,7 +142,7 @@ def respond(ws, origin):
     sessions = {}
     clear_key = hasattr(origin, "wpt_scripts")
     installed = {}
-    expected_keys = 3 if getattr(origin, "rotation", False) else 2
+    expected_keys = 3 if clear_key and (origin.rotation or origin.sample_groups) else 2
     decoded = report = None
     for frame in ws:
         cmd = json.loads(frame)
@@ -163,7 +169,7 @@ def respond(ws, origin):
             origin.stream = cmd["media"]["streams"][0]
             if clear_key:
                 assert origin.stream["eme"] == origin.attachment and len(installed) == expected_keys
-                assert sorted(map(len, sessions.values())) == ([1, 2] if origin.rotation else [2])
+                assert sorted(map(len, sessions.values())) == ([1, 2] if expected_keys == 3 else [2])
                 decoded = decode_tracks(origin, origin.stream, installed)
                 report = {"type": "state", "sessionId": cmd["sessionId"],
                           "loadId": cmd["media"]["loadId"], "playerState": "PLAYING"}

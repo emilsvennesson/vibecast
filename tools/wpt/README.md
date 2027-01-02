@@ -278,6 +278,9 @@ Each individual probe reported errors because it read samples belonging to
 both keys. The matching discrepancy does not prove which fixture is correct.
 The runner has no GPAC dependency. The [sender harness](../sender/README.md#encrypted-delivery)
 separately verifies rotation across DASH periods with generated media.
+Its `mse-cenc-groups` test also uses GPAC on an independently generated
+AVC clip with changes inside every fragment. All 120 decoded frames match
+the clear input. This result does not change the WPT page outcome.
 
 The runner uses loopback HTTP. It has no hardware CDM, external license
 service or full WPT HTTPS server. The permissions fixture substitutes a

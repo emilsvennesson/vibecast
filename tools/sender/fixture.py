@@ -2715,6 +2715,7 @@ def run(
             origin.page = "/mse-cenc"
             origin.surround_encoder = name.removeprefix("mse-clearkey-") if name.startswith("mse-clearkey-") else None
             origin.surround_codec = {"ac3": "ac-3", "eac3": "ec-3"}.get(origin.surround_encoder)
+            origin.sample_groups = name == "mse-cenc-groups"
             origin.rotation = name == "mse-cenc-rotation"
             origin.encoded_chunks = origin.rotation or name == "mse-cenc-chunks"
             origin.fragments = mse.chunk_inputs(origin) if origin.encoded_chunks else mse.encrypted_clips()
@@ -2722,7 +2723,7 @@ def run(
                 origin.late = name == "mse-eme-late"
                 import eme
                 origin.eme_profiles = [eme.PROFILE]
-                if name == "mse-clearkey" or origin.encoded_chunks or origin.surround_codec:
+                if name == "mse-clearkey" or origin.encoded_chunks or origin.surround_codec or origin.sample_groups:
                     origin.eme_profiles = [eme.CHUNK_KEYS if origin.encoded_chunks else eme.CLEAR_KEY]
                     if origin.surround_codec:
                         codec = origin.surround_codec
@@ -2732,6 +2733,9 @@ def run(
                         ]}
                         origin.eme_profiles = [{**eme.CLEAR_KEY, "configuration": config}]
                     origin.wpt_scripts = eme.wpt_scripts()
+                    if origin.sample_groups:
+                        import sample_groups
+                        sample_groups.generate(origin)
         elif name in MSE_SCENARIOS:
             import mse
             origin.page = "/mse"

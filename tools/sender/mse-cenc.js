@@ -9,7 +9,14 @@ context.addCustomMessageListener(namespace, async event => {
   const surround = event.data.surroundCodec;
   const audioType = `audio/mp4; codecs="${surround || "mp4a.40.2"}"`;
   if (event.data.clearKey) {
-    await prepareClearKey(chunks ?? {...content["mp4-av-multikey"],audio:{type:audioType}});
+    const item = chunks ?? {...content["mp4-av-multikey"],audio:{type:audioType}};
+    if (event.data.sampleGroups) {
+      // Keep the WPT audio key. Each generated video key has its own session.
+      const [first,second] = await (await fetch("/test-keys")).json();
+      item.keys = [first,item.keys[1],second];
+      item.rotation = true;
+    }
+    await prepareClearKey(item);
   } else if (event.data.direct) {
     const late = event.data.late;
     if (late) delete playbackConfig.licenseUrl;
@@ -53,6 +60,11 @@ context.addCustomMessageListener(namespace, async event => {
       buffer.onerror = reject;
       buffer.appendBuffer(bytes);
     });
+    if (event.data.sampleGroups && kind === "video") {
+      // GPAC emits no PSSH for this keyids-only track.
+      if (headers.length) return reply("invalidEvents");
+      continue;
+    }
     // The pinned movies have two adjacent PSSH boxes, Shaka emits one.
     // Keep the initialization data out of Cast messages.
     const raw = new Uint8Array(bytes), view = new DataView(bytes);
