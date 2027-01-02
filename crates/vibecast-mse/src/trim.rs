@@ -109,16 +109,19 @@ impl Track {
                 }
             }
             let dts = u64::try_from(decode + i128::from(bias)).ok()?;
+            let origin = if first.dts == 0 && init.opus_pre_skip() {
+                dts
+            } else {
+                0
+            };
             if first.index == 0 && stop.is_none() {
                 if shift == 0 && bias == 0 {
                     (f, bytes)
                 } else {
                     let tfdt = moof.traf[0].tfdt.as_mut()?;
                     tfdt.base_media_decode_time = dts;
-                    (
-                        init.fragment(&moof, |_| {})?,
-                        encode_fragment(moof, payload)?,
-                    )
+                    let shifted = init.fragment_from(&moof, origin, |_| {})?;
+                    (shifted, encode_fragment(moof, payload)?)
                 }
             } else {
                 let end = stop.map_or(payload.len(), |s| s.offset);
@@ -130,6 +133,7 @@ impl Track {
                     &payload[first.offset..end],
                     Some(shifted),
                     count,
+                    origin,
                 )?
             }
         };
@@ -172,7 +176,7 @@ impl Track {
         let (moof, payload) = parse(bytes)?;
         let mut first = None;
         let mut stop = None;
-        init.fragment(&moof, |sample| {
+        init.fragment_from(&moof, f.start, |sample| {
             if sample.timestamp >= end {
                 stop.get_or_insert(sample);
             } else if sample.timestamp >= start {
@@ -233,7 +237,7 @@ impl Track {
             let mut splice = None;
             let mut resume = None;
             let boundary = (start * scale).round() as u64;
-            let original = init.fragment(&moof, |sample| {
+            let original = init.fragment_from(&moof, f.start, |sample| {
                 let t = sample.timestamp as f64 / scale;
                 if replacing
                     && sample.timestamp < boundary
@@ -274,13 +278,27 @@ impl Track {
                 if sample.index + 1 == count {
                     shorten_frame(&mut moof, sample, boundary)?;
                     let offset = cut.map_or(payload.len(), |s| s.offset);
-                    kept.push(piece(init, &moof, &payload[..offset], None, count)?);
+                    kept.push(piece(
+                        init,
+                        &moof,
+                        &payload[..offset],
+                        None,
+                        count,
+                        f.start,
+                    )?);
                 } else {
                     return None;
                 }
             } else if let Some(cut) = cut {
                 if cut.index != 0 {
-                    kept.push(piece(init, &moof, &payload[..cut.offset], None, cut.index)?);
+                    kept.push(piece(
+                        init,
+                        &moof,
+                        &payload[..cut.offset],
+                        None,
+                        cut.index,
+                        f.start,
+                    )?);
                 }
                 if let Some(sample) = splice.filter(|_| init.dimensions.is_none()) {
                     kept.push(silence(init, &moof, sample, boundary)?);
@@ -297,6 +315,7 @@ impl Track {
                     &payload[s.offset..],
                     Some(s),
                     usize::MAX,
+                    f.start,
                 )?);
                 break;
             }
@@ -388,6 +407,7 @@ impl AudioSlice<'_> {
                 self.payload,
                 Some(self.first),
                 self.count,
+                self.first.timestamp,
             )?
             .1,
         )
@@ -430,6 +450,7 @@ fn piece(
     data: &[u8],
     from: Option<Sample>,
     count: usize,
+    origin: u64,
 ) -> Option<(Fragment, Bytes)> {
     let mut moof = original.clone();
     let traf = moof.traf.first_mut()?;
@@ -460,7 +481,7 @@ fn piece(
         skip = skip.saturating_sub(n);
         take != 0
     });
-    let fragment = init.fragment(&moof, |_| {})?;
+    let fragment = init.fragment_from(&moof, origin, |_| {})?;
     if fragment.size != data.len() {
         return None;
     }

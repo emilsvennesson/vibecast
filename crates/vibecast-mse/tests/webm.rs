@@ -279,3 +279,58 @@ fn opus_keeps_sample_clock_across_clusters() {
         verify_opus(&result.stdout, 2);
     }
 }
+
+#[test]
+#[ignore = "requires WPT_ROOT and ffmpeg"]
+fn adjacent_opus_clips_each_apply_their_own_pre_skip() {
+    let path = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap())
+        .join("media-source/webm/test-a-1s.webm");
+    let input = std::fs::read(path).unwrap();
+    let expected = common::pcm("webm", &input);
+    let samples = expected.len() / 4;
+    let source = Presentation::default();
+    let window = TimeRange {
+        start: 0.,
+        end: f64::INFINITY,
+    };
+    for i in 0..2 {
+        assert!(source.set_timestamp_offset("audio", (i * samples) as f64 / 48000.));
+        source.append_webm(WebmCodec::Opus, &input, window).unwrap();
+    }
+    assert_eq!(source.end().unwrap(), (2 * samples) as f64 / 48000.);
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let mut total = 0;
+    for template in doc
+        .descendants()
+        .filter(|n| n.has_tag_name("SegmentTemplate"))
+    {
+        let mut bytes = source
+            .read(template.attribute("initialization").unwrap())
+            .unwrap()
+            .0
+            .to_vec();
+        let offset: usize = template
+            .attribute("presentationTimeOffset")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut tick = offset;
+        for segment in template.descendants().filter(|n| n.has_tag_name("S")) {
+            let time = segment.attribute("t").unwrap();
+            assert_eq!(time, tick.to_string());
+            tick += segment.attribute("d").unwrap().parse::<usize>().unwrap();
+            let url = template.attribute("media").unwrap().replace("$Time$", time);
+            bytes.extend_from_slice(&source.read(&url).unwrap().0);
+        }
+        let decoded = common::pcm("mp4", &bytes);
+        assert!(
+            decoded.starts_with(&expected),
+            "offset {offset} decoded {} bytes",
+            decoded.len()
+        );
+        assert_eq!(tick - offset, samples);
+        total += tick - offset;
+    }
+    assert_eq!(total, 2 * samples);
+}

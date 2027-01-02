@@ -80,7 +80,12 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     let mut starts = vec![0.];
     for track in state.tracks.values().filter(|t| !t.disabled) {
         for pair in track.segments.windows(2) {
-            if pair[0].0.init_id != pair[1].0.init_id {
+            let next = &pair[1].0;
+            // Opus restarts require a fresh decoder even with unchanged dOps.
+            if pair[0].0.init_id != next.init_id
+                || (next.decode == next.start
+                    && track.config(next.init_id).is_some_and(Init::opus_pre_skip))
+            {
                 starts.push(pair[1].0.start_seconds());
             }
         }
@@ -147,7 +152,7 @@ fn write_track(
     let limit = stop.map_or(u64::MAX, ticks);
     let slice_audio = kind == "audio" && (offset > 0 || stop.is_some());
     let init = track.config(f.init_id).unwrap();
-    let shift = if kind == "audio" && offset > 0 && init.delay == 0 {
+    let shift = if kind == "audio" && offset > 0 && init.delay == 0 && !init.opus_pre_skip() {
         init.media_time
     } else {
         0

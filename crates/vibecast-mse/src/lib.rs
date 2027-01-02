@@ -236,7 +236,22 @@ impl Init {
             && self.description == next.description
     }
 
-    fn fragment(&self, moof: &Moof, mut visit: impl FnMut(trim::Sample)) -> Option<Fragment> {
+    fn opus_pre_skip(&self) -> bool {
+        self.media_time > 0 && matches!(self.description.codecs.as_slice(), [Codec::Opus(_)])
+    }
+
+    fn fragment(&self, moof: &Moof, visit: impl FnMut(trim::Sample)) -> Option<Fragment> {
+        self.fragment_from(moof, 0, visit)
+    }
+
+    // Decoder preroll before the clip's presentation origin stays outside
+    // the timeline even when timestampOffset moves the clip away from zero.
+    fn fragment_from(
+        &self,
+        moof: &Moof,
+        origin: u64,
+        mut visit: impl FnMut(trim::Sample),
+    ) -> Option<Fragment> {
         let [traf] = moof.traf.as_slice() else {
             return None;
         };
@@ -276,7 +291,7 @@ impl Init {
                 let pts = dts
                     .checked_add(self.delay)?
                     .checked_add_signed(sample.cts.unwrap_or(0))?;
-                let timestamp = pts.saturating_sub(self.media_time);
+                let timestamp = pts.saturating_sub(self.media_time).max(origin);
                 let flags = sample
                     .flags
                     .or(h.default_sample_flags)

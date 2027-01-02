@@ -31,6 +31,8 @@ run the following after fetching the checkout. FFprobe compares compressed
 packet hashes, timestamps, frame dimensions and keyframe flags. FFmpeg with libopus
 compares decoded floating-point audio over the published duration for
 the WPT Opus clip and generated stereo WebM with several frame lengths.
+The adjacent-clip test decodes each period separately and checks both
+sample counts and DASH timestamps at the join.
 
 ```sh
 WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test webm -- --ignored
