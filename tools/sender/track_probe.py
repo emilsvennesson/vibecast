@@ -101,7 +101,24 @@ if __name__ == "__main__":
 def video_info(profile, page):
     return evaluate(profile, page, """(() => {
       const v = document.querySelector("video"), q = v.getVideoPlaybackQuality();
+      // Observe from page startup across MPD refreshes, even if a reload
+      // clears the video counters. Keep only a count, never signed URLs.
+      if (!window.mediaProbe) {
+        const stats = window.mediaProbe = {failedSegments:0};
+        stats.observer = new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) {
+            if (entry.responseStatus < 400 || !entry.responseStatus) continue;
+            const url = new URL(entry.name);
+            if (url.origin === location.origin && url.pathname.includes("/media/") &&
+                (url.pathname.endsWith(".m4s") || url.pathname.endsWith(".webm"))) {
+              stats.failedSegments++;
+            }
+          }
+        });
+        stats.observer.observe({type:"resource",buffered:true});
+      }
       return {screen:screen.width+"x"+screen.height, width:v.videoWidth, height:v.videoHeight,
+              failedSegments:window.mediaProbe.failedSegments,
               frames:q.totalVideoFrames, dropped:q.droppedVideoFrames, encrypted:!!v.mediaKeys,
               mse:v.currentSrc.startsWith("blob:"), time:v.currentTime, ready:v.readyState,
               errors:(document.querySelector("#log").textContent.match(/(?:Shaka error|Load failed)[^0-9]{0,60}[0-9]{4}/g)||[]).map(s=>s.slice(-4))};

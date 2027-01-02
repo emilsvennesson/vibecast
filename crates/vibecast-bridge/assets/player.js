@@ -1548,6 +1548,10 @@
           drmSystem: drm && typeof drm.system === "string" ? drm.system : null,
         });
 
+        // The receiver already fetches ahead for rolling media. A second
+        // speculative iterator can fall behind and refetch evicted segments.
+        // Restore the player default when switching back to ordinary streams.
+        player.configure({streaming: {segmentPrefetchLimit: stream.receiverBuffered ? 0 : undefined}});
         if (!configureDrm(player, stream)) {
           lastErrorMessage = "Unsupported DRM key system for stream " + (i + 1);
           pushLog("err", lastErrorMessage);

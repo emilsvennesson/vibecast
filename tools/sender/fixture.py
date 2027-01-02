@@ -503,6 +503,7 @@ def respond(ws, origin):
             if origin.page == "/mse" and not direct_video:
                 import mse
                 assert cmd["media"]["streams"][0]["contentType"] == "application/dash+xml"
+                assert cmd["media"]["streams"][0]["receiverBuffered"] is True
                 if hasattr(origin, "mpd_url"):
                     assert origin.mpd_url != url
                     assert media["loadId"] != cmd["media"]["loadId"]
@@ -740,9 +741,16 @@ def live(
             width, height = min_video_size or (1, 1)
             baseline = previous = None
 
+            def checked_video_info():
+                info = probe["read"]()
+                if info["failedSegments"]:
+                    print("failed receiver segment requests", info["failedSegments"], flush=True)
+                    raise RuntimeError("generated media segment unavailable")
+                return info
+
             def ready():
                 nonlocal baseline, previous
-                info = probe["read"]()
+                info = checked_video_info()
                 size = info["width"], info["height"]
                 frames = info["frames"] - info["dropped"]
                 now = time.monotonic()
@@ -750,7 +758,9 @@ def live(
                     advance = info["time"] - previous[1]
                     if advance < -0.5 or advance > now - previous[2] + 1:
                         raise RuntimeError(f"playback clock jumped by {advance:.2f}s")
-                previous = size, info["time"], now
+                if previous and previous[3] >= 3 and info["ready"] < 3:
+                    print("playback waiting for data", info, flush=True)
+                previous = size, info["time"], now, info["ready"]
                 if (baseline is None or size != baseline[0] or info["time"] < baseline[1]
                         or frames < baseline[2] or info["ready"] < 3):
                     if baseline is None or size != baseline[0]:
@@ -771,7 +781,7 @@ def live(
         controls(cast, app, cast_port, True, False)
         if probe is not None:
             def decoded_after_seek():
-                info = probe["read"]()
+                info = checked_video_info()
                 return info["ready"] >= 3 and 15.5 < info["time"] < 30 and info["frames"] > info["dropped"]
 
             wait_for("decoded video after seek", decoded_after_seek)

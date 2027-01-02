@@ -273,8 +273,9 @@ the downloaded receiver. `--screen` verifies the virtual display size.
 requires five seconds of media progress and at least 24 new non-dropped
 frames at a stable size before the control checks. Add `--sustain-seconds 60`
 to exercise buffer eviction and then seek back to 15 seconds. The check
-requires both wall time and media time to advance. These options do not select a
-rendition. Ad insertion, bandwidth and codec support can change the outcome.
+requires both wall time and media time to advance and fails on HTTP errors
+for receiver-hosted MP4 and WebM segments through the post-seek check.
+These options do not select a rendition. Ad insertion, bandwidth and codec support can change the outcome.
 A recovered Shaka error is reported separately from the playback result.
 
 `widevine.py` runs a loopback CAF receiver against Shaka's public Sintel

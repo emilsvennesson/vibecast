@@ -837,6 +837,10 @@ pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
             .streams
             .iter()
             .map(|stream| PlaybackStreamPayload {
+                receiver_buffered: matches!(
+                    &stream.source,
+                    StreamSource::Files(files) if files.0.buffered().is_some()
+                ),
                 eme: None,
                 relay_url: None,
                 // Proxied streams are rewritten to `Url` before this point; an

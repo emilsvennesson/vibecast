@@ -896,6 +896,7 @@ mod tests {
     fn media() -> PlaybackMediaPayload {
         PlaybackMediaPayload {
             streams: vec![PlaybackStreamPayload {
+                receiver_buffered: false,
                 eme: None,
                 relay_url: None,
                 url: "https://example.com/manifest.mpd".into(),

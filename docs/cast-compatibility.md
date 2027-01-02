@@ -20,7 +20,7 @@ The results below include the receiver changes through `750d26f`.
 | --- | --- | --- |
 | Cast media | A second sender joined the running YouTube session. Pause, seek, resume and stop passed on the 2160p run. | Investigate intermittent startup, second-sender and resume timeouts during live receiver tests. [Status, size and error checks](#remaining-audit-checks) remain open. |
 | CAF | The downloaded YouTube receiver paired without sign-in. A local CAF receiver exercised LOAD and both license hooks. | Test more downloaded receivers, including application-managed EME. Recheck the historical API counts and remaining ad tracking macros. |
-| MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. The [3840×2026 test](https://www.youtube.com/watch?v=k2tt-oMTAJI) sustained that size for 60 seconds through eviction with no dropped frames. | Shaka still occasionally asks for evicted segments and receives HTTP 404. One configuration switch triggered Shaka 1001 and a reload before 60 seconds of uninterrupted UHD playback. Verify longer runs, HDR and 60 fps separately. |
+| MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. The [3840×2026 test](https://www.youtube.com/watch?v=k2tt-oMTAJI) sustained that size for 60 seconds through eviction with no dropped frames. | Earlier runs hit HTTP 404 on evicted segments and Shaka 1001 during a switch. After the DASH timeline and prefetch fixes, the desktop retest switched from 854×450 through 1920×1012 to 3840×2026 with no failed segment requests during the 60-second UHD check. Verify longer runs, HDR and 60 fps separately. |
 | EME and Widevine | [Direct and generated DASH](../EME.md) decoded encrypted AVC after a seek on Chrome. Kodi reported active 1024×436 video and an advancing player clock beyond 18s on both paths. Both reported a rejected license to the sender. Chrome also passed receiver-managed EME with a temporary session. | Check protected audio, renewal, rotation and Shield L1. The UHD video above was clear. No protected UHD claim follows from these runs. |
 
 The virtual display size sets the test environment. Video dimensions,
@@ -1324,6 +1324,14 @@ the shortest active track's buffered end. Otherwise an audio fragment at
 the switch. Fragments crossing the cutoff stay whole. End of stream
 releases any remaining tails.
 
+The bridge sets the optional stream flag `receiverBuffered` when the
+receiver maintains a playback window. The embedded Shaka player disables
+speculative segment prefetch for these streams and restores the default
+for other streams. Normal player buffering continues. In two 55-second
+traces, repeated segment requests before seek went from 15 of 38 with
+prefetch to 0 of 22 without it. These are individual runs with variable
+renditions, not a bandwidth benchmark.
+
 The previous initialization file remains available until its last fragment
 is removed. Each SegmentTimeline uses absolute track timestamps and
 `presentationTimeOffset` maps them to the period. When an AAC frame
@@ -1495,6 +1503,15 @@ still returned HTTP 404. The receiver measured 11,640 KiB at startup,
 147,196 KiB during UHD playback and 71,972 KiB after stop, with a peak
 of 183,292 KiB. These readings cover the native process. The Android app
 and a local decoder would consume additional memory.
+
+After the DASH timeline and prefetch fixes, the ARM64 receiver on the
+Shield reached 3840×2026 but timed out waiting for 60 seconds of sustained
+playback. No segment HTTP failure was observed. A repeat with segment
+timing diagnostics reached the same size via 854×450 and 2560×1350,
+sustained it for 60 seconds with zero dropped frames and passed join,
+pause, seek to 15 seconds, resume and stop. The Chrome probe counted
+zero failed segment requests through seek. Both runs decoded in desktop
+Chrome. The first timeout remains unexplained.
 
 When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target

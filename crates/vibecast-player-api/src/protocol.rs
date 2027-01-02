@@ -47,6 +47,9 @@ pub struct DrmPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackStreamPayload {
+    /// The receiver already fetches and retains a rolling window of segments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receiver_buffered: bool,
     /// If present, playback must use these exact player-owned MediaKeys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eme: Option<crate::eme::backend::Attachment>,
@@ -650,6 +653,7 @@ mod tests {
             session_id: "s1".into(),
             media: PlaybackMediaPayload {
                 streams: vec![PlaybackStreamPayload {
+                    receiver_buffered: false,
                     eme: None,
                     relay_url: None,
                     url: "https://example.com/manifest.mpd".into(),
@@ -671,7 +675,10 @@ mod tests {
         );
         assert_eq!(value["media"]["autoplay"], true);
         assert_eq!(value["media"]["startTime"], 0.0);
-        // drm and headers omitted when absent
+        // Omit optional stream fields for ordinary playback.
+        assert!(value["media"]["streams"][0]
+            .get("receiverBuffered")
+            .is_none());
         assert!(value["media"]["streams"][0].get("drm").is_none());
         assert!(value["media"]["streams"][0].get("headers").is_none());
     }
@@ -679,6 +686,7 @@ mod tests {
     #[test]
     fn stream_headers_are_serialized_for_players() {
         let stream = PlaybackStreamPayload {
+            receiver_buffered: false,
             eme: None,
             relay_url: None,
             url: "https://example.com/manifest.mpd".into(),
