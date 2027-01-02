@@ -77,24 +77,128 @@ fn offset(value: &str, duration: Option<f64>) -> Option<f64> {
         .then_some(f64::from(h) * 3600. + f64::from(m) * 60. + s)
 }
 
-pub(super) async fn schedule(media: &mut PlaybackMedia) {
-    let Some(ads) = &mut media.ads else { return };
-    let Some(request) = ads.vmap_ads_request.take() else {
-        return;
-    };
-    if !ads.breaks.is_empty() || !ads.break_clips.is_empty() {
-        return;
-    }
-    if let Some(xml) = response(&request).await {
-        vmap(&xml, media.duration, ads);
+// Only public identifiers and timing survive into the hub. Each occurrence
+// starts with the original clip IDs, so resolving a wrapper for one break
+// cannot replace the ad source or watched state of another.
+struct Slot {
+    id: String,
+    keys: Vec<String>,
+    position: f64,
+    relative: bool,
+    repeat: Option<f64>,
+}
+
+impl Slot {
+    fn at(&self, id: &str, position: f64) -> Value {
+        json!({"id":id,"position":position,"breakClipIds":self.keys,"isWatched":false})
     }
 }
 
-fn vmap(xml: &str, duration: Option<f64>, ads: &mut AdSchedule) {
-    let Some(doc) = parse(xml) else { return };
+#[derive(Default)]
+pub(super) struct Deferred(Vec<Slot>);
+
+impl Deferred {
+    pub(super) fn pending(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    pub(super) fn expand(&mut self, ads: &mut AdSchedule, duration: Option<f64>) -> bool {
+        let Some(end) = duration.filter(|n| n.is_finite() && *n > 0.) else {
+            return false;
+        };
+        if !self.pending() {
+            return false;
+        }
+        let mut slots = std::mem::take(&mut self.0);
+        // Reserve explicit breaks before filling the remaining schedule.
+        for slot in &mut slots {
+            if slot.relative {
+                slot.position *= end;
+                let position = if slot.position == end {
+                    -1.
+                } else {
+                    slot.position
+                };
+                ads.breaks.push(slot.at(&slot.id, position));
+            }
+        }
+        // A schedule holds at most MAX_ADS breaks. Even when every source
+        // repeats we need at most that many candidates per source. Sort only
+        // times and indices, so a large inline VAST is never duplicated.
+        let mut candidates = Vec::new();
+        for (i, slot) in slots.iter().enumerate() {
+            let Some(interval) = slot.repeat else {
+                continue;
+            };
+            for n in 1..MAX_ADS {
+                let time = slot.position + interval * n as f64;
+                if time >= end {
+                    break;
+                }
+                candidates.push((time, i));
+            }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut next = 0;
+        for (time, i) in candidates {
+            if ads.breaks.len() >= MAX_ADS {
+                break;
+            }
+            // VMAP clock offsets have millisecond precision.
+            if ads
+                .breaks
+                .iter()
+                .filter_map(|b| b["position"].as_f64())
+                .any(|p| (p - time).abs() < 0.0005)
+            {
+                continue;
+            }
+            let id = loop {
+                let id = format!("VMAP_REPEAT:{next}");
+                next += 1;
+                if !ads.breaks.iter().any(|b| b["id"] == id) {
+                    break id;
+                }
+            };
+            ads.breaks.push(slots[i].at(&id, time));
+        }
+        ads.breaks.sort_by(|a, b| {
+            let time = |br: &Value| {
+                br["position"]
+                    .as_f64()
+                    .filter(|n| *n >= 0.)
+                    .unwrap_or(f64::INFINITY)
+            };
+            time(a).total_cmp(&time(b))
+        });
+        true
+    }
+}
+
+pub(super) async fn schedule(media: &mut PlaybackMedia) -> Deferred {
+    let Some(ads) = &mut media.ads else {
+        return Deferred::default();
+    };
+    let Some(request) = ads.vmap_ads_request.take() else {
+        return Deferred::default();
+    };
+    if !ads.breaks.is_empty() || !ads.break_clips.is_empty() {
+        return Deferred::default();
+    }
+    let Some(xml) = response(&request).await else {
+        return Deferred::default();
+    };
+    vmap(&xml, media.duration, ads)
+}
+
+fn vmap(xml: &str, duration: Option<f64>, ads: &mut AdSchedule) -> Deferred {
+    let mut deferred = Deferred::default();
+    let Some(doc) = parse(xml) else {
+        return deferred;
+    };
     let root = doc.root_element();
     if root.tag_name().name() != "VMAP" {
-        return;
+        return deferred;
     }
     for (i, br) in root
         .children()
@@ -102,21 +206,23 @@ fn vmap(xml: &str, duration: Option<f64>, ads: &mut AdSchedule) {
         .take(MAX_ADS)
         .enumerate()
     {
-        let position = match br.attribute("timeOffset") {
-            Some("start") => 0.,
-            Some("end") => -1.,
-            Some(t) => match offset(t, duration) {
+        let Some(raw) = br.attribute("timeOffset") else {
+            continue;
+        };
+        let position = match raw {
+            "start" => 0.,
+            "end" => -1.,
+            t => match offset(t, Some(1.)) {
                 Some(pos) => pos,
                 None => continue,
             },
-            None => continue,
         };
         let id = br
             .attribute("breakId")
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("VMAP:{i}"));
-        if ads.breaks.iter().any(|b| b["id"] == id) {
+        if ads.breaks.iter().any(|b| b["id"] == id) || deferred.0.iter().any(|s| s.id == id) {
             continue;
         }
         let mut keys = vec![];
@@ -136,11 +242,30 @@ fn vmap(xml: &str, duration: Option<f64>, ads: &mut AdSchedule) {
                 .push(json!({"id":key,"vastAdsRequest":request}));
             keys.push(key);
         }
-        if !keys.is_empty() {
-            ads.breaks
-                .push(json!({"id":id,"position":position,"breakClipIds":keys,"isWatched":false}));
+        if keys.is_empty() {
+            continue;
+        }
+        let repeat = br
+            .attribute("repeatAfter")
+            .and_then(|v| offset(v, None))
+            .filter(|n| *n >= 0.001 && position >= 0.);
+        let relative = raw.ends_with('%') && position > 0.;
+        let slot = Slot {
+            id,
+            keys,
+            position,
+            relative,
+            repeat,
+        };
+        if !relative {
+            ads.breaks.push(slot.at(&slot.id, position));
+        }
+        if relative || repeat.is_some() {
+            deferred.0.push(slot);
         }
     }
+    deferred.expand(ads, duration);
+    deferred
 }
 
 fn number(n: Node<'_, '_>, key: &str) -> u32 {
@@ -522,6 +647,78 @@ mod tests {
             resolve(request.clone(), &caps).await[0].clip["contentId"],
             "https://example.org/uhd"
         );
+    }
+
+    #[test]
+    fn late_duration_preserves_resolved_breaks_and_explicit_positions() {
+        let src = "<AdSource><AdTagURI>https://example.org/ad</AdTagURI></AdSource>";
+        let xml = format!(
+            r#"<VMAP>
+            <AdBreak timeOffset="start" repeatAfter="00:00:10" breakId="intro">{src}</AdBreak>
+            <AdBreak timeOffset="25%" repeatAfter="00:00:05" breakId="middle">{src}</AdBreak>
+            <AdBreak timeOffset="100%" breakId="outro">{src}</AdBreak>
+        </VMAP>"#
+        );
+        let mut ads = AdSchedule::default();
+        let mut plan = vmap(&xml, None, &mut ads);
+        assert_eq!(ads.breaks.len(), 1);
+        let original = ads.breaks[0]["breakClipIds"].clone();
+        ads.breaks[0]["isWatched"] = true.into();
+        ads.breaks[0]["breakClipIds"] = json!(["generated"]);
+        let played = ads.breaks[0].clone();
+        for duration in [0., f64::INFINITY, f64::NAN] {
+            assert!(!plan.expand(&mut ads, Some(duration)));
+        }
+        assert!(plan.expand(&mut ads, Some(40.)));
+        assert!(!plan.expand(&mut ads, Some(40.)));
+        assert_eq!(ads.breaks[0], played);
+        let positions: Vec<_> = ads
+            .breaks
+            .iter()
+            .map(|b| b["position"].as_f64().unwrap())
+            .collect();
+        assert_eq!(positions, [0., 10., 15., 20., 25., 30., 35., -1.]);
+        assert_eq!(ads.breaks[1]["id"], "middle");
+        assert_eq!(ads.breaks[3]["breakClipIds"], original);
+        assert_eq!(ads.breaks[3]["isWatched"], false);
+        assert_eq!(ads.break_clips.len(), 3);
+    }
+
+    #[test]
+    fn simultaneous_repeats_do_not_consume_the_schedule_budget() {
+        let xml = r#"<VMAP>
+            <AdBreak timeOffset="start" repeatAfter="00:00:02" breakId="VMAP_REPEAT:0">
+              <AdSource><AdTagURI>https://example.org/a</AdTagURI></AdSource></AdBreak>
+            <AdBreak timeOffset="00:00:01" repeatAfter="00:00:01">
+              <AdSource><AdTagURI>https://example.org/b</AdTagURI></AdSource></AdBreak>
+        </VMAP>"#;
+        let mut ads = AdSchedule::default();
+        vmap(xml, Some(100.), &mut ads);
+        assert_eq!(ads.breaks.len(), MAX_ADS);
+        for (i, br) in ads.breaks.iter().enumerate() {
+            assert_eq!(br["position"], i as f64);
+            assert!(ads.breaks[..i].iter().all(|other| other["id"] != br["id"]));
+        }
+    }
+
+    #[test]
+    fn repeated_breaks_respect_the_schedule_limit_and_reject_invalid_intervals() {
+        for (interval, count) in [
+            ("00:00:00.001", MAX_ADS),
+            ("00:00:00", 1),
+            ("10%", 1),
+            ("00:99:00", 1),
+        ] {
+            let xml = format!(
+                r#"<VMAP><AdBreak timeOffset="start" repeatAfter="{interval}">
+                <AdSource><AdTagURI>https://example.org/ad</AdTagURI></AdSource></AdBreak></VMAP>"#
+            );
+            let mut ads = AdSchedule::default();
+            let plan = vmap(&xml, Some(86400.), &mut ads);
+            assert!(!plan.pending());
+            assert_eq!(ads.breaks.len(), count);
+            assert_eq!(ads.break_clips.len(), 1);
+        }
     }
 
     #[test]

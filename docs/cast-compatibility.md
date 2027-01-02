@@ -487,7 +487,17 @@ a backward seek with replay enabled, then a forward seek with replay disabled.
 The host loads VMAP at media resolution, giving manually supplied breaks
 priority. It resolves VAST when entering a client-stitched break. Both take
 inline XML or HTTP(S) ad tags. Supported schedules include start, end,
-clock offsets and percentages with known duration. The resolver handles
+clock offsets and percentages. For a finite programme, the host expands
+[VMAP `repeatAfter`](https://github.com/InteractiveAdvertisingBureau/vmap/blob/master/xsd/vmap.xsd)
+intervals before the end of content. If the duration is unknown, the first
+positive finite programme duration from the player fixes percentages and
+repeats. Ad clip reports cannot set that duration. Each occurrence has
+independent watched state and resolves its original ad source on entry.
+Explicit breaks take precedence over coincident repeats. The limit is
+64 breaks per VMAP schedule. An unbounded live stream still needs explicit
+clock positions.
+
+The resolver handles
 linear creatives, sequenced inline ads and a chain of up to five wrappers.
 It filters declared media codecs and dimensions against the player profile,
 then ranks candidates by resolution and bitrate. A failed open can try up
@@ -496,8 +506,10 @@ If a candidate has a fallback, an end report at zero before half the
 declared duration has elapsed is treated as a failed open. This heuristic
 depends on accurate duration metadata. The sender sees generated IDs,
 titles, durations and skip thresholds.
-The generated media URL stays private. The two-sender `test vast` fixture
-has passed on Chrome and Kodi with both receiver paths.
+The generated media URL stays private. The original two-sender `test vast`
+fixture passed on Chrome and Kodi. The headless version also checks that
+a 20% offset on a 60-second programme plays at 12 seconds and repeats
+at 36 seconds, with a different generated clip ID each time.
 
 The host collects impressions and linear tracking URLs from inline ads
 and wrappers. Start, quartile, skip, completion and [VAST progress
@@ -520,8 +532,8 @@ that tracking URLs stay out of status.
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed error events, VAST error reporting and tracking macros.
-- Handle mixed wrapper pods, fallback creatives, recurring VMAP breaks,
-  percentages with initially unknown duration and codec level constraints.
+- Handle mixed wrapper pods, fallback creatives, duration-based overlap
+  between distinct break positions and codec level constraints.
 
 ### Tracks and live media
 

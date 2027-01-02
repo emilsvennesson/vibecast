@@ -80,6 +80,7 @@ impl Resolution {
 }
 
 pub(super) struct Stitched {
+    pub(super) deferred: vast::Deferred,
     private: HashMap<String, Value>,
     generated: HashMap<String, vast::Ad>,
     active_tracking: Option<vast::Tracking>,
@@ -97,9 +98,12 @@ impl Session {
         &mut self,
         payload: &mut PlaybackMediaPayload,
         ads: &mut cast_messages::AdSchedule,
+        deferred: vast::Deferred,
     ) {
         self.stitched = None;
-        if ads.breaks.is_empty() || ads.breaks.iter().any(|b| b["isEmbedded"] == true) {
+        if (ads.breaks.is_empty() && !deferred.pending())
+            || ads.breaks.iter().any(|b| b["isEmbedded"] == true)
+        {
             return;
         }
         let mut private = HashMap::new();
@@ -117,6 +121,7 @@ impl Session {
         payload.gapless = false;
         payload.preload_id = None;
         self.stitched = Some(Stitched {
+            deferred,
             private,
             generated: HashMap::new(),
             active_tracking: None,

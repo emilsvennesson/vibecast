@@ -90,7 +90,7 @@ class Origin(BaseHTTPRequestHandler):
               <v:AdBreak timeOffset="start" breakId="intro" breakType="linear">
                 <v:AdSource><v:AdTagURI><![CDATA[{root}/wrapper.xml]]></v:AdTagURI></v:AdSource>
               </v:AdBreak>
-              <v:AdBreak timeOffset="00:00:08" breakId="middle" breakType="linear">
+              <v:AdBreak timeOffset="20%" repeatAfter="00:00:24" breakId="middle" breakType="linear">
                 <v:AdSource><v:VASTAdData><VAST><Ad><InLine><Creatives><Creative><Linear>
                   <Duration>00:00:02</Duration><MediaFiles>
                     <MediaFile type="audio/wav" bitrate="320">{root}/ad-error.wav</MediaFile>
@@ -816,15 +816,27 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
         wait_for("programme after VAST", lambda: playing(None))
         assert status(peer)["mediaSessionId"] == entry["mediaSessionId"]
         expected = ["inline", "start", "wrapper-start", "pause", "resume", "skip"] + ([] if dynamic else ["wrapper"])
-        media_request(cast, "SEEK", currentTime=15)
-        if player:
-            wait_for("inline VAST", lambda: playing("GENERATED:1"))
-            assert status(peer)["breakStatus"]["breakId"] == "middle"
-            assert origin.failed_ad.is_set()
-        wait_for("programme after mid-roll", lambda: playing(None) and
-                 (15.3 if player else 15) <= status(peer)["currentTime"] < 20)
-        assert origin.short_ad.is_set()
-        expected.extend(["25", "50", "75", "half-second", "90", "end"])
+        schedule = status(peer)["media"]["breaks"]
+        assert [br["position"] for br in schedule] == [0, 12, 36], schedule
+        assert schedule[0]["isWatched"] and schedule[1]["id"] == "middle"
+        assert len({br["id"] for br in schedule}) == 3
+        for index, target in enumerate((15, 40), 1):
+            origin.short_ad.clear()
+            origin.failed_ad.clear()
+            media_request(cast, "SEEK", currentTime=target)
+            if player:
+                wait_for("inline VAST", lambda: playing(f"GENERATED:{index}"))
+                assert status(peer)["breakStatus"]["breakId"] == schedule[index]["id"]
+                assert origin.failed_ad.is_set()
+            wait_for("programme after mid-roll", lambda: playing(None) and
+                     target + (0.3 if player else 0) <= status(peer)["currentTime"] < target + 5)
+            assert origin.short_ad.is_set()
+            breaks = status(peer)["media"]["breaks"]
+            assert breaks[index]["isWatched"]
+            assert breaks[index]["breakClipIds"] == [f"GENERATED:{index}"]
+            if index == 1:
+                assert not breaks[2]["isWatched"]
+            expected.extend(["25", "50", "75", "half-second", "90", "end"])
         urls = sorted("/track/" + key + ("?ok" if dynamic else "") for key in expected)
         wait_for("VAST tracking", lambda: len(origin.beacons) >= len(urls))
         assert sorted(origin.beacons) == urls, origin.beacons

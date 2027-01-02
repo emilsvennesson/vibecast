@@ -66,12 +66,12 @@ struct HubPlaybackController {
 #[async_trait]
 impl PlaybackController for HubPlaybackController {
     async fn load(&self, mut media: PlaybackMedia) {
-        vast::schedule(&mut media).await;
-        self.send(AppPlaybackCommand::Load(media, None)).await;
+        let deferred = vast::schedule(&mut media).await;
+        self.send(AppPlaybackCommand::Load(media, deferred)).await;
     }
 
     async fn resume_seek(&self, generation: i64, media: PlaybackMedia) {
-        self.send(AppPlaybackCommand::Load(media, Some(generation)))
+        self.send(AppPlaybackCommand::Resume(media, generation))
             .await;
     }
 
@@ -215,7 +215,8 @@ fn receiver_error(failure: &MediaResolveError, request_id: i64) -> Option<Value>
 }
 
 enum AppPlaybackCommand {
-    Load(PlaybackMedia, Option<i64>),
+    Load(PlaybackMedia, vast::Deferred),
+    Resume(PlaybackMedia, i64),
     Metadata(String, MediaMetadata),
     Information(Box<MediaInfo>, bool),
     Status(StatusDelivery),
@@ -230,6 +231,7 @@ enum AppPlaybackCommand {
 
 /// The (spawned) result of resolving media for one LOAD request.
 struct MediaResolved {
+    deferred: vast::Deferred,
     generation: i64,
     session_id: String,
     request_id: i64,
@@ -1412,7 +1414,7 @@ impl DeviceHub {
                     app.resolve_media(&ctx, &load).await
                 }
             };
-            if let Ok(media) = &mut result {
+            let deferred = if let Ok(media) = &mut result {
                 if media.stream_type == vibecast_sdk::StreamType::Live {
                     media
                         .start_at_live_edge
@@ -1421,10 +1423,13 @@ impl DeviceHub {
                 if media.ads.is_none() && load.media.ads.vmap_ads_request.is_some() {
                     media.ads = Some(load.media.ads.clone());
                 }
-                vast::schedule(media).await;
-            }
+                vast::schedule(media).await
+            } else {
+                Default::default()
+            };
             let _ = self_tx
                 .send(HubEvent::MediaResolved(MediaResolved {
+                    deferred,
                     generation,
                     player_preload,
                     session_id,
@@ -1439,6 +1444,7 @@ impl DeviceHub {
 
     async fn on_media_resolved(&mut self, resolved: MediaResolved) {
         let MediaResolved {
+            deferred,
             player_preload,
             generation,
             session_id,
@@ -1472,7 +1478,7 @@ impl DeviceHub {
             return;
         }
 
-        self.start_resolved_media(&session_id, request_id, media, player_preload)
+        self.start_resolved_media(&session_id, request_id, media, player_preload, deferred)
             .await;
     }
 
@@ -1487,10 +1493,12 @@ impl DeviceHub {
         };
 
         match command {
-            AppPlaybackCommand::Load(media, _) if media.streams.is_empty() => {
+            AppPlaybackCommand::Load(media, _) | AppPlaybackCommand::Resume(media, _)
+                if media.streams.is_empty() =>
+            {
                 tracing::warn!(%session_id, "app tried to load media without streams");
             }
-            AppPlaybackCommand::Load(mut media, Some(generation)) => {
+            AppPlaybackCommand::Resume(mut media, generation) => {
                 let Some(refill) = &session.refill else {
                     return;
                 };
@@ -1519,11 +1527,12 @@ impl DeviceHub {
                 session.refill.as_mut().unwrap().decoder_start = Some(payload.start_time);
                 self.load_player(&session_id, payload).await;
             }
-            AppPlaybackCommand::Load(media, None) => {
+            AppPlaybackCommand::Load(media, deferred) => {
                 session.queue_epoch += 1;
                 session.cancel_load().await;
                 session.coordinator.begin_app_load();
-                self.start_resolved_media(&session_id, 0, media, None).await;
+                self.start_resolved_media(&session_id, 0, media, None, deferred)
+                    .await;
             }
             AppPlaybackCommand::Metadata(..) | AppPlaybackCommand::Information(..) => {
                 let coordinator = &mut session.coordinator;
@@ -1703,6 +1712,7 @@ impl DeviceHub {
         request_id: i64,
         mut media: PlaybackMedia,
         mut prepared: Option<Box<PlayerPreload>>,
+        deferred: vast::Deferred,
     ) {
         media.session_id = session_id.to_string();
         // Keep the attachment across seek refills, even while the proxy is unregistered.
@@ -1785,7 +1795,7 @@ impl DeviceHub {
                 coordinator.resolved();
                 session.playing = true;
                 payload.start_time = cast_media::stream_time(&info.ads, media.start_time);
-                session.prepare_stitched(&mut payload, &mut info.ads);
+                session.prepare_stitched(&mut payload, &mut info.ads, deferred);
                 let coordinator = &mut session.coordinator;
                 coordinator.current_media = Some(info.clone());
                 coordinator.sync_queue_metadata();
@@ -2098,6 +2108,16 @@ impl DeviceHub {
                     reported.map(|r| r.start),
                 );
                 let current_time = current_time + offset;
+                let duration =
+                    duration.filter(|_| buffer.is_none() && c.live_seekable_range.is_none());
+                if let (Some(stitched), Some(info)) = (&mut session.stitched, &mut c.current_media)
+                {
+                    if info.stream_type != vibecast_sdk::StreamType::Live
+                        && stitched.deferred.expand(&mut info.ads, duration)
+                    {
+                        c.sync_queue_metadata();
+                    }
+                }
                 let finished =
                     player_state == PlayerState::Idle && idle_reason == Some(IdleReason::Finished);
                 if (player_state == PlayerState::Playing || finished)
@@ -2119,8 +2139,6 @@ impl DeviceHub {
                     .map(|t| t + offset)
                     .filter(|t| t.is_finite() && *t >= current_time);
                 let coordinator = &mut session.coordinator;
-                let duration = duration
-                    .filter(|_| buffer.is_none() && coordinator.live_seekable_range.is_none());
                 if let Some([min, max]) = playback_rate_range {
                     coordinator.playback_rate_range =
                         (min > 0 && min <= 100 && max >= 100).then_some([min, max]);
