@@ -85,13 +85,16 @@
     [deliver](event) {
       if (event instanceof Event) event.target = this;
       const listeners = subscriptions.get(this)?.get(event.type);
+      // A handler first installed during dispatch starts with the next event.
+      const handler = "on" + event.type;
+      const registered = typeof this[handler] === "function";
       for (const [fn,once] of [...listeners || []]) {
         if (!listeners.has(fn)) continue;
         if (once) listeners.delete(fn);
         if (typeof fn === "function") fn.call(this,event);
         else fn.handleEvent(event);
       }
-      this["on" + event.type]?.(event);
+      if (registered) this[handler]?.(event);
       return true;
     }
   }

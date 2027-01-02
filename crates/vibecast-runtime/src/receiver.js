@@ -1,6 +1,7 @@
 // Media-only CAF subset. Playback and the clock belong to the registered player.
 (() => {
   const timers = new Map();
+  const mediaTasks = [];
   let nextTimer = 1;
   function schedule(fn, delay, repeat, args) {
     if (typeof fn !== "function" || timers.size >= 192) throw Error("invalid timer");
@@ -12,10 +13,11 @@
   globalThis.setTimeout = (fn, delay, ...args) => schedule(fn, delay, false, args);
   globalThis.setInterval = (fn, delay, ...args) => schedule(fn, delay, true, args);
   globalThis.clearTimeout = globalThis.clearInterval = id => timers.delete(id);
-  globalThis.__delay = () => timers.size
+  globalThis.__delay = () => mediaTasks.length ? 0 : timers.size
     ? Math.max(0, Math.min(...[...timers.values()].map(t => t.due)) - Date.now())
     : null;
   globalThis.__tick = () => {
+    const tasks = mediaTasks.splice(0);
     const pending = [];
     const now = Date.now();
     for (const [id, timer] of [...timers]) {
@@ -24,6 +26,7 @@
       else timers.delete(id);
       pending.push(timer.fn(...timer.args));
     }
+    for (const task of tasks) task();
     return Promise.all(pending);
   };
   const noop = () => {};
@@ -469,7 +472,7 @@
   }
   let activeElement, elementMedia, statusContentId, nextLoad = 1;
   const proto = HTMLMediaElement.prototype;
-  const mediaSource = __installMediaSource(canDisplayType,
+  const mediaSource = __installMediaSource(fn => mediaTasks.push(fn),canDisplayType,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
     if (refill != null) {
       enqueue({type:"load",presentation:id,refill,data:{data:{media,currentTime:el.currentTime,autoplay:!el.paused}}});

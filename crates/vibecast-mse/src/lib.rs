@@ -58,6 +58,7 @@ struct Track {
     fragment: Option<Fragment>,
     need_sync: bool,
     segments: Vec<(Fragment, Bytes)>,
+    last_growth: usize,
     sequence: u64,
     target: u64,
 }
@@ -499,6 +500,12 @@ impl Track {
         ])
     }
 
+    // Estimate space for the next append before any boxes are consumed.
+    // A single append can add many DASH segments to a track.
+    fn has_room_after(&self, removed: usize) -> bool {
+        self.segments.len() - removed + self.last_growth.max(1) <= MAX_SEGMENTS
+    }
+
     // Retain a full target duration behind playback and at least three
     // target durations in the manifest, including during a paused seek.
     fn removable(&self, position: f64, target: f64) -> usize {
@@ -654,12 +661,7 @@ impl Presentation {
         if incoming > LIMIT || !position.is_finite() {
             return None;
         }
-        if incoming <= LIMIT - state.used
-            && state
-                .tracks
-                .values()
-                .all(|t| t.segments.len() < MAX_SEGMENTS)
-        {
+        if incoming <= LIMIT - state.used && state.tracks.values().all(|t| t.has_room_after(0)) {
             state.ended = false;
             return Some(false);
         }
@@ -669,7 +671,7 @@ impl Presentation {
         let mut reclaimed = 0;
         for track in state.tracks.values() {
             let count = track.removable(position, target);
-            if track.segments.len() - count >= MAX_SEGMENTS {
+            if !track.has_room_after(count) {
                 return None;
             }
             reclaimed += track.segments[..count]
@@ -742,7 +744,19 @@ impl Presentation {
             return None;
         }
         if kind == "mux" {
-            return state.append_mux(data, window);
+            let before = ["audio", "video"].map(|kind| {
+                state
+                    .tracks
+                    .get(kind)
+                    .map_or(0, |track| track.segments.len())
+            });
+            state.append_mux(data, window)?;
+            for (kind, len) in ["audio", "video"].into_iter().zip(before) {
+                if let Some(track) = state.tracks.get_mut(kind) {
+                    track.last_growth = track.segments.len().saturating_sub(len);
+                }
+            }
+            return Some(());
         }
         if state.mux.is_some() || !matches!(kind, "audio" | "video") {
             return None;
@@ -756,11 +770,13 @@ impl Presentation {
         } = &mut *state;
         let timeline = timelines.entry(kind.into()).or_default();
         let track = tracks.entry(kind.into()).or_default();
+        let before = track.segments.len();
         let result = match format {
             InputFormat::Mp4 => track.append(kind, data, window, timeline, used),
             InputFormat::Webm(codec) => track.append_webm(codec, data, window, timeline, used),
             InputFormat::Adts => track.append_adts(data, window, timeline, used),
         };
+        track.last_growth = track.segments.len().saturating_sub(before);
         if result.is_none() {
             *used -= track.abort();
             timeline.reset();
@@ -1663,6 +1679,32 @@ mod tests {
         assert!((starts[0] - starts[1]).abs() < 0.01);
         let range = source.buffered().unwrap()[0];
         assert_eq!((range.start, range.end), (starts[0], 20.0));
+    }
+
+    #[test]
+    fn repeated_fragment_batches_reach_quota_before_a_partial_append() {
+        let source = Presentation::default();
+        let mut audio = track();
+        audio.init.as_mut().unwrap().media_time = 0;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), audio);
+        assert!(source.set_sequence("audio", true));
+        let batch: Vec<_> = (0..63).flat_map(|i| fragment(i * 3072)).collect();
+        for _ in 0..MAX_SEGMENTS / 63 {
+            assert_eq!(source.make_room(batch.len(), 0.), Some(false));
+            source.append("audio", &batch).unwrap();
+        }
+        let bytes = source.retained_bytes();
+        let ranges = source.ranges("audio");
+        assert_eq!(source.make_room(batch.len(), 0.), None);
+        assert_eq!(source.retained_bytes(), bytes);
+        assert_eq!(source.ranges("audio"), ranges);
+        assert_eq!(source.make_room(batch.len(), 20.), Some(true));
+        source.append("audio", &batch).unwrap();
     }
 
     #[test]

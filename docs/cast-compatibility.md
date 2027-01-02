@@ -690,8 +690,10 @@ fragments per track. When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target
 duration as the safety margin behind the reported position, keeping at
 least three target durations in each playlist.
-An append that
-cannot fit raises `QuotaExceededError` without discarding the old window.
+The runtime estimates fragment headroom from the previous append's net
+growth per track. If the reservation fails, it raises `QuotaExceededError`
+synchronously and leaves the old window intact. A larger batch than
+predicted can still hit the hard fragment limit during parsing.
 These limits cover media payloads. Allocator capacity, in-flight responses
 and JavaScript copies can require additional memory.
 
@@ -723,8 +725,10 @@ the end. The writer rebuilds boundary boxes and copies compressed samples.
 The sender verifies a cut from 2.5 to 3 seconds removes 36 video frames
 through the next keyframe and 23 AAC frames. Reordered video can lose
 additional dependent frames. Partial cuts with sample-indexed auxiliary
-boxes are unsupported. Update events
-use the runtime's promise queue. Removal cannot revoke data already decoded
+boxes are unsupported. The runtime schedules buffer mutations on its event
+loop so timers and network callbacks can run during long chains of appends.
+It queues the associated update events as microtasks.
+Removal cannot revoke data already decoded
 or cached by a player.
 
 Track and media element `buffered` snapshots can contain multiple ranges.

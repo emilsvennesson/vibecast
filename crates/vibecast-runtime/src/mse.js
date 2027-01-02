@@ -1,5 +1,5 @@
 // Object URL revocation does not detach an already attached source.
-globalThis.__installMediaSource = (canDisplayType, position, load, durationChanged, stop) => {
+globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load, durationChanged, stop) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
@@ -318,9 +318,10 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       const source = this.source, generation = this.#generation;
       this.#reopen();
       this.#updating = true;
-      Promise.resolve().then(() => {
-        // A synchronous abort cancels the work, not the queued event.
-        fire(this,"updatestart");
+      // Let timers and network callbacks run between successive appends.
+      // A synchronous abort cancels the work, not the queued event.
+      queue(this,"updatestart");
+      scheduleMedia(() => {
         if (generation !== this.#generation) return;
         const ok = action();
         const appendFailed = !ok && !this.#removing;
