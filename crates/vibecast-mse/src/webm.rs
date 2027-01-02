@@ -421,7 +421,7 @@ impl Track {
                         return None;
                     }
                     *used += bytes.len();
-                    self.append(codec.kind(), &bytes, window, timeline, used)?;
+                    self.append(codec.kind(), &bytes, window, timeline, used, None)?;
                 }
             }
         }

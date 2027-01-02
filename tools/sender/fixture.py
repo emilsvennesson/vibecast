@@ -1704,7 +1704,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
-    if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"):
+    if name in ("mse", "mse-switch", "mse-hevc", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"):
         import mse
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1926,6 +1926,7 @@ def run(
         origin.rate_switch = name == "mse-rate"
         origin.worker = name == "mse-worker"
         origin.webm = name == "mse-webm"
+        origin.hevc = name == "mse-hevc"
         origin.vp9 = name in ("mse-vp9", "mse-webm")
         origin.gaps = {} if name in ("gap", "gapless", "mse-audio") else None
         origin.seconds = 7 if name == "gapless" else 2
@@ -1944,11 +1945,11 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"):
+        if name in ("mse", "mse-switch", "mse-hevc", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"):
             import mse
             origin.page = "/mse"
             mse.generate(stack, origin, name in ("mse-window", "mse-seek"),
-                         name in ("mse-worker", "mse-mux"), name in ("mse-switch", "mse-vp9", "mse-webm", "mse-audio"))
+                         name in ("mse-worker", "mse-mux"), name in ("mse-switch", "mse-hevc", "mse-vp9", "mse-webm", "mse-audio"))
         elif name == "live" and (chrome or kodi):
             origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"
@@ -2114,6 +2115,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                         "capabilities": {
                             "platform": "android",
                             **({"audioCodecs": codecs} if origin and hasattr(origin, "fragments") else {}),
+                            **({"videoCodecs": ["h264", "hevc"]} if origin and origin.hevc else {}),
                             **({"videoCodecs": ["h264", "vp9"]} if origin and origin.vp9 else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],

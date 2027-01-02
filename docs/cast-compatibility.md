@@ -530,12 +530,16 @@ tests use decoded frame timestamps from FFprobe by default. Pass
 `--no-decode` for startup checks without FFprobe.
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
-accepts clear AVC, VP8, VP9, Opus and AAC-LC fMP4 in separate buffers or one multiplexed
-video buffer. Additional player capabilities enable FLAC (`flac`), explicitly
+accepts clear AVC (`avc1`, `avc3`), single-layer HEVC (`hvc1`, `hev1`),
+VP8, VP9, Opus and AAC-LC fMP4 in separate buffers or one multiplexed
+video buffer. The MP4 parser checks the actual sample entry and dimensions
+of each video initialization against the configured decoder capabilities.
+The DASH codec string comes from that initialization. The `hevc` capability
+does not distinguish Main from Main 10. Additional player capabilities enable FLAC (`flac`), explicitly
 signaled HE-AAC (`heaac`) and MPEG-2 AAC-LC (`aac-mpeg2`) in MP4.
 The browser player probes these formats individually.
 Without a codecs parameter, `audio/mp4` uses AAC-LC and
-`video/mp4` accepts AVC with optional AAC according to player capabilities.
+`video/mp4` accepts AVC or HEVC with optional AAC according to player capabilities.
 On an AVC/AAC player the latter reserves both track slots. Once the first
 initialization establishes a video-only track, `changeType()` can switch
 between bare `video/mp4` and `video/webm` on that timeline. Use explicit
@@ -838,6 +842,13 @@ crossing either boundary and waits for a sync sample after a drop.
 `abort()` restores the default window. Clipping assumes one contiguous
 run of retained samples per fragment and clear tracks without sample
 group metadata at the cut.
+
+`test mse-hevc` changes from AVC to HEVC Main 10 at six seconds.
+FFprobe verifies 144 AVC frames and 180 HEVC frames including their
+dimensions and timestamps. The sender seeks to both sides of the switch.
+The Rust test `avc_and_hevc_sample_entries_survive_dash_packaging`
+compares FFmpeg frame checksums and timestamps before and after packaging
+`avc3`, `hvc1` and `hev1` through both MP4 parser paths.
 
 `test mse-switch` changes AVC from 320×180 at 24 fps to 640×360 at 30 fps
 at six seconds. The two periods use different MP4 timescales. The sender

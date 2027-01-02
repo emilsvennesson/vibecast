@@ -63,7 +63,12 @@ impl State {
                     for trak in std::mem::take(&mut moov.trak) {
                         let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
                             [Codec::Mp4a(_) | Codec::Opus(_) | Codec::Flac(_)] => "audio",
-                            [Codec::Avc1(_) | Codec::Vp08(_) | Codec::Vp09(_)] => "video",
+                            [Codec::Avc1(_)
+                            | Codec::Avc3(_)
+                            | Codec::Hvc1(_)
+                            | Codec::Hev1(_)
+                            | Codec::Vp08(_)
+                            | Codec::Vp09(_)] => "video",
                             _ => return None,
                         };
                         let mut single = moov.clone();
@@ -81,6 +86,7 @@ impl State {
                         single.encode(&mut bytes).ok()?;
                         remaining = remaining.checked_sub(bytes.len())?;
                         let mut init = Init::parse(kind, single)?;
+                        init.check_video(self.video_limits.as_ref())?;
                         init.bytes = bytes.into();
                         let id = init.defaults.track_id;
                         let existing = self.tracks.iter().find(|(_, track)| {

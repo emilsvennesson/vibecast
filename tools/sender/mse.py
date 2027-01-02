@@ -98,6 +98,12 @@ def generate(stack, origin, rolling, muxed, switch):
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100",
                 "-frames:a", "40", "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1",
             ], timeout=20)
+        if origin.hevc:
+            command = command[:command.index("-c:v")] + [
+                "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
+                "-x265-params", "log-level=error:pools=2:bframes=0:scenecut=0",
+                "-tag:v", "hvc1", "-g", "60", "-c:a", "aac",
+            ]
         if origin.vp9:
             command = command[:command.index("-c:v")] + [
                 "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
@@ -202,6 +208,7 @@ def exercise(cast, origin, player, recover):
             request["tracks"][0] = [n.replace(".m4s", ".webm") for n in request["tracks"][0]]
         request["webm"] = origin.webm
         request["vp9"] = origin.vp9
+        request["hevc"] = origin.hevc
         if not player:
             request["expectVp9"] = origin.vp9
             request["extraAudio"] = origin.rate_switch
@@ -663,6 +670,8 @@ def inspect_switch(origin):
                 ], input=data, timeout=20))["packets"]
                 audio.append([p["pts"] - priming for p in packets])
                 continue
+            if origin.hevc and i:
+                assert rep.attrib["codecs"].startswith("hvc1.2.4.L"), rep.attrib
             if origin.vp9 and i:
                 assert rep.attrib["codecs"].startswith("vp09.00."), rep.attrib
                 assert rep.attrib["codecs"].endswith(".08"), rep.attrib
@@ -670,9 +679,12 @@ def inspect_switch(origin):
             clocks.append(scale)
             decoded = json.loads(subprocess.check_output([
                 "ffprobe", "-v", "error", "-show_frames", "-show_entries",
-                "frame=width,height,pts_time:stream=codec_name", "-of", "json", "pipe:0",
+                "frame=width,height,pts_time:stream=codec_name,pix_fmt", "-of", "json", "pipe:0",
             ], input=data, timeout=20))
-            assert decoded["streams"][0]["codec_name"] == ("vp9" if origin.vp9 and i else "h264")
+            high_codec = "hevc" if origin.hevc else "vp9" if origin.vp9 else "h264"
+            assert decoded["streams"][0]["codec_name"] == (high_codec if i else "h264")
+            if origin.hevc and i:
+                assert decoded["streams"][0]["pix_fmt"] == "yuv420p10le"
             frames = decoded["frames"]
             fps = (24, 30)[i]
             assert len(frames) == 6 * fps

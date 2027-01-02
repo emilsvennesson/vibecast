@@ -3108,6 +3108,12 @@ mod tests {
                 !c.canDisplayType("video/mp4","hev1.1.6.L120.B0",1920,1080) ||
                 c.canDisplayType("video/mp4","vp09")) throw Error("profile");
             const uhd=c.canDisplayType('video/mp4; codecs="hvc1.2.4.L153.B0"');
+            if(!MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L120.B0"') ||
+               !MediaSource.isTypeSupported("video/mp4") ||
+               MediaSource.isTypeSupported('video/mp4; codecs="avc3.64001f"') ||
+               MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.badflag"') ||
+               MediaSource.isTypeSupported('video/mp4; codecs="hvc1.2.4.L153.B0"')!==uhd)
+              throw Error("MSE profile");
             if(uhd!==c.canDisplayType("video/mp4","hev1",3840,2160)) throw Error("dimensions");
             r.media.contentUrl="https://media.example/"+screen.height+"/"+uhd;
             return r;

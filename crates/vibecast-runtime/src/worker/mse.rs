@@ -44,15 +44,24 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     let owner = host.clone();
     ctx.globals().set(
         "__openMedia",
-        Function::new(ctx.clone(), move || {
-            let mut sources = owner.presentations.borrow_mut();
-            if sources.len() >= MEDIA_SLOTS {
-                return None;
-            }
-            let id = uuid::Uuid::new_v4().to_string();
-            sources.insert(id.clone(), Arc::new(vibecast_mse::Presentation::default()));
-            Some(id)
-        })?,
+        Function::new(
+            ctx.clone(),
+            move |sample_entries: Vec<String>, max_width: u32, max_height: u32| {
+                let mut sources = owner.presentations.borrow_mut();
+                if sources.len() >= MEDIA_SLOTS {
+                    return None;
+                }
+                let id = uuid::Uuid::new_v4().to_string();
+                let limits = vibecast_mse::Mp4VideoLimits {
+                    sample_entries,
+                    max_width,
+                    max_height,
+                };
+                let source = vibecast_mse::Presentation::with_mp4_video_limits(limits);
+                sources.insert(id.clone(), Arc::new(source));
+                Some(id)
+            },
+        )?,
     )?;
     let owner = host.clone();
     ctx.globals().set(

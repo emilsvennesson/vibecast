@@ -497,7 +497,7 @@
       updateTextTracks(this);
     },
   });
-  const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,
+  const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,caps.width,caps.height,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
     if (refill != null) {
       enqueue({type:"load",presentation:id,refill,data:{data:{media,currentTime:el.currentTime,autoplay:!el.paused}}});

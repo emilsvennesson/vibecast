@@ -62,8 +62,16 @@ const MAX_SEGMENTS: usize = 4096;
 #[derive(Default)]
 pub struct Presentation(Mutex<State>);
 
+/// MP4 sample entries and coded frame sizes supported by the selected decoder.
+pub struct Mp4VideoLimits {
+    pub sample_entries: Vec<String>,
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
 #[derive(Default)]
 struct State {
+    video_limits: Option<Mp4VideoLimits>,
     timelines: BTreeMap<String, Timeline>,
     availability_start: Option<time::OffsetDateTime>,
     tracks: BTreeMap<String, Track>,
@@ -145,6 +153,32 @@ impl Fragment {
     }
 }
 
+// ISO/IEC 14496-15 Annex E numbers compatibility flags from the most
+// significant bit and omits trailing zero constraint bytes.
+fn hevc_codec(tag: &str, c: &mp4_atom::Hvcc) -> Option<String> {
+    let space = ["", "A", "B", "C"].get(usize::from(c.general_profile_space))?;
+    let profile = c.general_profile_idc;
+    let flags = u32::from_be_bytes(c.general_profile_compatibility_flags).reverse_bits();
+    let tier = if c.general_tier_flag { 'H' } else { 'L' };
+    let level = c.general_level_idc;
+    let mut name = format!("{tag}.{space}{profile}.{flags:X}.{tier}{level}");
+    let mut constraints = &c.general_constraint_indicator_flags[..];
+    while let Some(rest) = constraints.strip_suffix(&[0]) {
+        constraints = rest;
+    }
+    for byte in constraints {
+        name.push_str(&format!(".{byte:02X}"));
+    }
+    Some(name)
+}
+
+fn avc_codec(tag: &str, c: &mp4_atom::Avcc) -> String {
+    format!(
+        "{tag}.{:02x}{:02x}{:02x}",
+        c.avc_profile_indication, c.profile_compatibility, c.avc_level_indication
+    )
+}
+
 impl Init {
     fn parse(kind: &str, moov: Moov) -> Option<Self> {
         let [track] = moov.trak.as_slice() else {
@@ -223,11 +257,19 @@ impl Init {
             }
             ("video", [Codec::Avc1(v)]) => {
                 dimensions = Some((v.visual.width, v.visual.height));
-                let c = &v.avcc;
-                format!(
-                    "avc1.{:02x}{:02x}{:02x}",
-                    c.avc_profile_indication, c.profile_compatibility, c.avc_level_indication
-                )
+                avc_codec("avc1", &v.avcc)
+            }
+            ("video", [Codec::Avc3(v)]) => {
+                dimensions = Some((v.visual.width, v.visual.height));
+                avc_codec("avc3", &v.avcc)
+            }
+            ("video", [Codec::Hvc1(v)]) if v.lhvc.is_none() => {
+                dimensions = Some((v.visual.width, v.visual.height));
+                hevc_codec("hvc1", &v.hvcc)?
+            }
+            ("video", [Codec::Hev1(v)]) if v.lhvc.is_none() => {
+                dimensions = Some((v.visual.width, v.visual.height));
+                hevc_codec("hev1", &v.hvcc)?
             }
             _ => return None,
         };
@@ -257,6 +299,9 @@ impl Init {
         let mut description = track.mdia.minf.stbl.stsd.clone();
         match &mut description.codecs[0] {
             Codec::Avc1(v) => v.btrt = None,
+            Codec::Avc3(v) => v.btrt = None,
+            Codec::Hev1(v) => v.btrt = None,
+            Codec::Hvc1(v) => v.btrt = None,
             Codec::Vp08(v) => v.btrt = None,
             Codec::Vp09(v) => v.btrt = None,
             Codec::Opus(a) => a.btrt = None,
@@ -291,6 +336,19 @@ impl Init {
             codec,
             dimensions,
         })
+    }
+
+    fn check_video(&self, limits: Option<&Mp4VideoLimits>) -> Option<()> {
+        if let (Some((width, height)), Some(limits)) = (self.dimensions, limits) {
+            let (tag, _) = self.codec.split_once('.')?;
+            if !limits.sample_entries.iter().any(|entry| entry == tag)
+                || u32::from(width) > limits.max_width
+                || u32::from(height) > limits.max_height
+            {
+                return None;
+            }
+        }
+        Some(())
     }
 
     // A decoder change starts a DASH period without replacing the track.
@@ -506,6 +564,7 @@ impl Track {
         window: TimeRange,
         timeline: &mut Timeline,
         used: &mut usize,
+        limits: Option<&Mp4VideoLimits>,
     ) -> Option<()> {
         self.pending.extend_from_slice(data);
         loop {
@@ -530,6 +589,7 @@ impl Track {
                 b"moov" if self.pending.get(4..8) == Some(b"ftyp") => {
                     let moov = Moov::decode(&mut atom).ok()?;
                     let mut init = Init::parse(kind, moov)?;
+                    init.check_video(limits)?;
                     if self.init.as_ref().is_some_and(|old| !old.accepts(&init)) {
                         return None;
                     }
@@ -741,6 +801,14 @@ impl State {
 }
 
 impl Presentation {
+    /// Check every initialization, including a new rendition on an existing buffer.
+    pub fn with_mp4_video_limits(limits: Mp4VideoLimits) -> Self {
+        Self(Mutex::new(State {
+            video_limits: Some(limits),
+            ..State::default()
+        }))
+    }
+
     /// MP4 track ID and language from the initialization segment.
     pub fn track_info(&self, kind: &str) -> Option<(u32, String)> {
         let state = self.0.lock().ok()?;
@@ -964,13 +1032,16 @@ impl Presentation {
             tracks,
             used,
             timelines,
+            video_limits,
             ..
         } = &mut *state;
         let timeline = timelines.entry(kind.into()).or_default();
         let track = tracks.entry(kind.into()).or_default();
         let before = track.segments.len();
         let result = match format {
-            InputFormat::Mp4 => track.append(kind, data, window, timeline, used),
+            InputFormat::Mp4 => {
+                track.append(kind, data, window, timeline, used, video_limits.as_ref())
+            }
             InputFormat::Webm(codec) => track.append_webm(codec, data, window, timeline, used),
             InputFormat::MpegAudio(format) => {
                 track.append_mpeg_audio(format, data, window, timeline, used)

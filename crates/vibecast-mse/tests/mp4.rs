@@ -104,29 +104,137 @@ fn end_of_stream_with_sub_microsecond_frames() {
 mod common;
 use mp4_atom::{Codec, Decode, Encode, Ftyp, Moov};
 
+fn frames(input: &[u8]) -> Vec<u8> {
+    let report = common::decode(
+        "mov",
+        input,
+        &[
+            "-copyts",
+            "-fps_mode:v",
+            "passthrough",
+            "-enc_time_base:v",
+            "demux",
+            "-f",
+            "framecrc",
+        ],
+    );
+    assert!(report
+        .split(|&b| b == b'\n')
+        .any(|line| line.starts_with(b"0,")));
+    report
+}
+
+fn representation_bytes(source: &Presentation, rep: roxmltree::Node<'_, '_>) -> Vec<u8> {
+    let template = rep
+        .children()
+        .find(|n| n.has_tag_name("SegmentTemplate"))
+        .unwrap();
+    let mut data = source
+        .read(template.attribute("initialization").unwrap())
+        .unwrap()
+        .0
+        .to_vec();
+    for s in template.descendants().filter(|n| n.has_tag_name("S")) {
+        let name = template
+            .attribute("media")
+            .unwrap()
+            .replace("$Time$", s.attribute("t").unwrap());
+        data.extend_from_slice(&source.read(&name).unwrap().0);
+    }
+    data
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libx264 and libx265"]
+fn avc_and_hevc_sample_entries_survive_dash_packaging() {
+    for (tag, pixel_format, codec) in [
+        ("hvc1", "yuv420p", "hvc1.1.6.L30.90"),
+        ("hev1", "yuv420p10le", "hev1.2.4.L30.90"),
+        ("avc3", "yuv420p", "avc3.64000a"),
+    ] {
+        let mut cmd = std::process::Command::new("ffmpeg");
+        cmd.args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x96:rate=24",
+            "-t",
+            "1",
+        ]);
+        if tag == "avc3" {
+            cmd.args(["-c:v", "libx264"]);
+        } else {
+            cmd.args(["-c:v", "libx265", "-x265-params", "log-level=error:pools=1"]);
+        }
+        let output = cmd
+            .args([
+                "-pix_fmt",
+                pixel_format,
+                "-tag:v",
+                tag,
+                "-g",
+                "12",
+                "-movflags",
+                "+empty_moov+frag_keyframe+default_base_moof",
+                "-f",
+                "mp4",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let expected = frames(&output.stdout);
+        assert_eq!(
+            expected
+                .split(|&b| b == b'\n')
+                .filter(|l| l.starts_with(b"0,"))
+                .count(),
+            24
+        );
+        for kind in ["video", "mux"] {
+            let player = |entry: &str, max_width| {
+                Presentation::with_mp4_video_limits(vibecast_mse::Mp4VideoLimits {
+                    sample_entries: vec![entry.into()],
+                    max_width,
+                    max_height: 96,
+                })
+            };
+            for unsupported in [player("vp09", 128), player(tag, 127)] {
+                assert!(unsupported.append(kind, &output.stdout).is_none());
+                assert!(unsupported.track_info("video").is_none());
+            }
+            let source = player(tag, 128);
+            for chunk in output.stdout.chunks(997) {
+                source
+                    .append(kind, chunk)
+                    .unwrap_or_else(|| panic!("{tag} {kind}"));
+            }
+            source.end().unwrap();
+            assert_eq!(source.video_dimensions(0.5), Some((128, 96)));
+            let mpd = source.read(source.entry()).unwrap().0;
+            let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+            let rep = doc
+                .descendants()
+                .find(|n| n.has_tag_name("Representation"))
+                .unwrap();
+            assert_eq!(rep.attribute("codecs"), Some(codec));
+            assert!(
+                frames(&representation_bytes(&source, rep)) == expected,
+                "{tag} {kind}"
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires WPT_ROOT and ffmpeg"]
 fn decoded_audio_and_video_survive_reappend_with_original_timestamps() {
-    fn frames(input: &[u8]) -> Vec<u8> {
-        let report = common::decode(
-            "mov",
-            input,
-            &[
-                "-copyts",
-                "-fps_mode:v",
-                "passthrough",
-                "-enc_time_base:v",
-                "demux",
-                "-f",
-                "framecrc",
-            ],
-        );
-        assert!(report
-            .split(|&b| b == b'\n')
-            .any(|line| line.starts_with(b"0,")));
-        report
-    }
-
     let root = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/mp4");
     let source = Presentation::default();
     let video = std::fs::read(root.join("test-boxes-video.mp4")).unwrap();
@@ -158,18 +266,7 @@ fn decoded_audio_and_video_survive_reappend_with_original_timestamps() {
                 .find(|n| n.has_tag_name("SegmentTemplate"))
                 .unwrap();
             assert_eq!(template.attribute("presentationTimeOffset"), Some("0"));
-            let mut data = source
-                .read(template.attribute("initialization").unwrap())
-                .unwrap()
-                .0
-                .to_vec();
-            for s in template.descendants().filter(|n| n.has_tag_name("S")) {
-                let name = template
-                    .attribute("media")
-                    .unwrap()
-                    .replace("$Time$", s.attribute("t").unwrap());
-                data.extend_from_slice(&source.read(&name).unwrap().0);
-            }
+            let data = representation_bytes(&source, rep);
             // framecrc reports the time base, DTS, PTS, duration, size and
             // checksum of each decoded frame, including PCM audio packets.
             assert!(

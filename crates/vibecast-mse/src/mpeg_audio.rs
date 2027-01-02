@@ -319,7 +319,7 @@ impl Track {
                 return None;
             }
             *used += bytes.len();
-            self.append("audio", &bytes, window, timeline, used)?;
+            self.append("audio", &bytes, window, timeline, used, None)?;
             if let Some((end, duration, scale)) = self.last_decode {
                 timeline.offset = (end + u64::from(duration)) as f64 / f64::from(scale);
             }
