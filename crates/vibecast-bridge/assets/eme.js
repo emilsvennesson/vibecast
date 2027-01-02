@@ -44,15 +44,26 @@ class BrowserEme {
           candidates.push({...temporary,videoCapabilities:video,audioCapabilities:audio});
         if (audio.length) candidates.push({...temporary,audioCapabilities:audio});
         if (video.length) candidates.push({...temporary,videoCapabilities:video});
-        try {
-          const request = navigator.requestMediaKeySystemAccess(keySystem,candidates);
+        const probe = async options => {
+          const request = navigator.requestMediaKeySystemAccess(keySystem,options);
           const access = await (deadline ? Promise.race([request,deadline]) : request);
-          if (!access) return profiles;
+          if (!access) return null;
           const configuration = access.getConfiguration();
-          if (!BrowserEme.temporary(configuration)) continue;
           const accepted = [...(configuration.audioCapabilities || []),...(configuration.videoCapabilities || [])];
-          if (group.length && !accepted.some(c=>group.includes(c.robustness))) continue;
-          profiles.push({keySystem,configuration});
+          if (BrowserEme.temporary(configuration) && accepted.length &&
+              (!group.length || accepted.some(c=>group.includes(c.robustness)))) {
+            profiles.push({keySystem,configuration});
+          }
+          return configuration;
+        };
+        try {
+          const selected = await probe(candidates);
+          if (!selected || profiles.length === 32) return profiles;
+          // EME stops at the first viable candidate. An audio-only grant
+          // leaves the final video-only candidate untested.
+          if (video.length && selected.audioCapabilities?.length && !selected.videoCapabilities?.length) {
+            if (!await probe([{...temporary,videoCapabilities:video}])) return profiles;
+          }
         } catch {
           // Other robustness levels may still be supported.
         }

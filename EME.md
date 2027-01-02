@@ -401,7 +401,10 @@ UHD it includes eight- and ten-bit VP9 and AV1 candidates. The [sender test](too
 player with both clear HDR decoders can restrict encrypted HDR to VP9.
 The browser filters candidates through `MediaSource.isTypeSupported`
 before requesting access. It tries combined audio and video first, then
-audio-only and video-only configurations. If no candidate survives, direct
+audio-only and video-only configurations. When the browser selects audio
+alone, the adapter probes the remaining video candidate separately under
+the same registration deadline. Two independent grants allow either track
+on its own and never imply joint support. If no candidate survives, direct
 session support stays empty. Headless adapter tests exercise the registration
 logic with simulated MediaSource and CDM responses. They do not verify
 encrypted HEVC or AV1 decoding on a device.

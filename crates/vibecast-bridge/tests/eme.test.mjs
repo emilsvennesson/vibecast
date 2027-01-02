@@ -628,3 +628,34 @@ test("surround formats are reported independently when supported in MP4", async 
     assert.deepEqual([...caps.audioCodecs].filter(c=>c==="ac3" || c==="eac3"),expected ? [expected] : []);
   }
 });
+
+test("an audio fallback does not hide a separately supported video configuration",async()=>{
+  const {Adapter,navigator} = fixture({isTypeSupported:type=>/avc1.640028|mp4a/.test(type)});
+  navigator.requestMediaKeySystemAccess = async (_,candidates) => {
+    const selected = candidates.find(c=>!c.audioCapabilities || !c.videoCapabilities);
+    if (!selected) throw new DOMException("Unsupported combination","NotSupportedError");
+    return {getConfiguration:()=>selected};
+  };
+  const offers = await Adapter.profiles([profile.keySystem]);
+  assert.equal(offers.length,2);
+  assert.ok(offers.some(p=>p.configuration.videoCapabilities?.length));
+  assert.ok(offers.some(p=>p.configuration.audioCapabilities?.length));
+  assert.ok(offers.every(p=>!p.configuration.audioCapabilities || !p.configuration.videoCapabilities));
+});
+
+test("the registration deadline preserves audio when the separate video probe stalls",async()=>{
+  const {Adapter,navigator} = fixture();
+  const deadline = Promise.withResolvers();
+  let requests = 0;
+  navigator.requestMediaKeySystemAccess = async (_,candidates) => {
+    requests++;
+    const audio = candidates.find(c=>c.audioCapabilities && !c.videoCapabilities);
+    if (audio) return {getConfiguration:()=>audio};
+    deadline.resolve();
+    return new Promise(()=>{});
+  };
+  const offers = await Adapter.profiles([profile.keySystem,"other.system"],deadline.promise);
+  assert.equal(requests,2);
+  assert.equal(offers.length,1);
+  assert.ok(offers[0].configuration.audioCapabilities.length);
+});
