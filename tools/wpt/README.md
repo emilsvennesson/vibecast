@@ -112,7 +112,27 @@ To run the native MP4 checks separately, use
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
 ```
 
-Select the encrypted-media suite explicitly. Run
+Run the complete encrypted-media directory with
+`python3 tools/wpt/mse.py --suite encrypted-media --decode`. The WPT shell
+uses the receiver's default user agent and a temporary Clear Key player.
+The upstream DRM helper chooses a proprietary system based on browser
+identity. It does not recognize the default Vibecast identity. A test can
+pass by accepting an unsupported configuration or returning early.
+Check decoded frame counts before drawing conclusions about playback.
+
+At the pinned revision the headless run produced the following page counts.
+
+| Group | Passed | Failed | Incomplete or unable to start |
+| --- | ---: | ---: | ---: |
+| Clear Key | 44 | 0 | 1 |
+| DRM | 9 | 31 | 10 |
+| Other EME pages | 4 | 0 | 1 |
+
+The default permissions-policy test passes its top-level check and waits
+for iframe navigation. Its cross-origin cases also need WPT HTTPS server
+substitutions. The separate feature discovery page runs on loopback.
+
+Run
 `python3 tools/wpt/mse.py --suite encrypted-media idlharness.https.html`
 to check the EME bindings against the pinned IDL, including the inherited
 Navigator operation, promise getters, session handlers and status map iteration.

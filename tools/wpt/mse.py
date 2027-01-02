@@ -41,7 +41,8 @@ def checkout(path, suite):
               "encrypted-media/content/video_512x288_h264-360k_enc_dashinit.mp4",
               "encrypted-media/content/video_512x288_h264-360k_enc_2keys_2sess.mp4"]
     if suite == "encrypted-media":
-        clips += ["encrypted-media/content/content-metadata.js",
+        clips += ["permissions-policy/resources/permissions-policy.js",
+                  "encrypted-media/content/content-metadata.js",
                   "encrypted-media/content/audio_aac-lc_128k_dashinit.mp4",
                   "encrypted-media/content/audio_aac-lc_128k_2keys_2sess.mp4",
                   "encrypted-media/content/video_512x288_h264-360k_multikey_dashinit.mp4",

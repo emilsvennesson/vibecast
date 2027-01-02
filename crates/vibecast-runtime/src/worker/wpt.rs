@@ -31,6 +31,7 @@ fn media_source() {
         let host = Rc::new(Host {
             page: base.join(name).unwrap(),
             capabilities: serde_json::json!({
+                "userAgent":crate::DeviceProfile::default().user_agent,
                 "device": {}, "hdr": [], "audio":["aac","opus","vorbis","mp3","flac","iamf.000.000.opus","heaac","aac-mpeg2"], "video":["h264","vp8","vp9"],
                 "width":1920, "height":1080, "frameRates":[60], "language":"en"
             })
