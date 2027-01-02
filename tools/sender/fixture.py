@@ -1595,6 +1595,15 @@ def exercise_load(cast, origin, cast_port, player):
                 assert queued["items"][0]["media"]["metadata"] == current["media"]["metadata"]
             assert "fixture-secret" not in json.dumps(status)
             assert origin.root + origin.media not in json.dumps(status)
+    if not player:
+        with connect("127.0.0.1", cast_port) as silent:
+            silent.media_controller.block_until_active(timeout=5)
+            silent.unregister_handler(silent.socket_client.heartbeat_controller)
+            started = time.monotonic()
+            media_request(cast, "GET_STATUS", customData={"delivery": "heartbeat"})
+            wait_for("silent sender timeout", lambda: cast.status.status_text == "Sender timed out", 8)
+            assert time.monotonic() - started >= 4.9
+            assert media_request(cast, "GET_STATUS")["status"][0]["playerState"] == "PLAYING"
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
     print("PASS load fields, queue context, dynamic breaks, two senders, seek and status interception")

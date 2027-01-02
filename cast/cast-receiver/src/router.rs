@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
@@ -48,6 +49,7 @@ type Outbox =
 struct ApplicationState {
     text: Option<String>,
     stopping: bool,
+    inactivity: Option<Duration>,
 }
 
 /// Cloneable address for a live session. Subscriptions are looked up at send time.
@@ -131,6 +133,17 @@ impl Channel {
                 return false;
             }
             state.text = text;
+            true
+        });
+    }
+
+    /// Enable transport heartbeats for current and future senders of this app.
+    pub fn set_inactivity_timeout(&self, timeout: Duration) {
+        self.state.send_if_modified(|state| {
+            if state.stopping || state.inactivity == Some(timeout) {
+                return false;
+            }
+            state.inactivity = Some(timeout);
             true
         });
     }
@@ -288,6 +301,32 @@ struct Session {
     peers: watch::Sender<Peers>,
 }
 
+impl Session {
+    async fn changed(&mut self) -> Option<bool> {
+        self.state.changed().await.ok()?;
+        let state = self.state.borrow_and_update();
+        if let Some(timeout) = state.inactivity {
+            let mut configured = HashSet::new();
+            for (sender, peer) in self.peers.borrow().iter() {
+                if configured.insert(sender.connection) {
+                    peer.handle.set_heartbeat(Some((&sender.id, timeout)));
+                }
+            }
+        }
+        Some(state.stopping)
+    }
+
+    // A socket can carry multiple virtual sender IDs. A CLOSE only disarms
+    // monitoring when that socket has no remaining app subscriptions.
+    fn monitor(&self, handle: &ConnectionHandle) {
+        let peers = self.peers.borrow();
+        let sender = peers.keys().find(|s| s.connection == handle.id());
+        handle.set_heartbeat(
+            sender.and_then(|s| self.state.borrow().inactivity.map(|t| (s.id.as_str(), t))),
+        );
+    }
+}
+
 struct Pending<H> {
     session_id: String,
     connection: u64,
@@ -339,8 +378,7 @@ pub async fn run<H: Handler>(
             // channel so a late callback cannot change the replacement's status.
             Some((id, stopping)) = async {
                 let (id, session) = router.sessions.iter_mut().next()?;
-                session.state.changed().await.ok()?;
-                Some((id.clone(), session.state.borrow_and_update().stopping))
+                Some((id.clone(), session.changed().await?))
             } => {
                 if stopping {
                     router.stop_session(&id).await;
@@ -378,6 +416,7 @@ impl<H: Handler> Router<H> {
         {
             Some(DisconnectCause::Eof) => DisconnectReason::TransportClosed,
             Some(DisconnectCause::Reset) => DisconnectReason::TransportAborted,
+            Some(DisconnectCause::Inactive) => DisconnectReason::TransportTooLongInactive,
             Some(DisconnectCause::Framing) => DisconnectReason::Error,
             _ => DisconnectReason::Unknown,
         };
@@ -634,6 +673,9 @@ impl<H: Handler> Router<H> {
 
     async fn stop_session(&mut self, id: &str) {
         if let Some(session) = self.sessions.remove(id) {
+            for peer in session.peers.borrow().values() {
+                peer.handle.set_heartbeat(None);
+            }
             self.host.event(id, Event::Stopped).await;
             drop(session);
         }
@@ -700,6 +742,7 @@ impl<H: Handler> Router<H> {
                             user_agent: request.user_agent.map(Arc::from),
                         });
                     });
+                    session.monitor(handle);
                     Event::Connected(sender)
                 }
                 Ok(ConnectionMessage::Close(_)) => {
@@ -707,6 +750,7 @@ impl<H: Handler> Router<H> {
                         .peers
                         .send_if_modified(|p| p.remove(&sender).is_some())
                     {
+                        session.monitor(handle);
                         self.host
                             .disconnected(&id, sender, DisconnectReason::RequestedBySender)
                             .await;

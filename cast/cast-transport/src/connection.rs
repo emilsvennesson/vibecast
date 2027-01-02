@@ -10,7 +10,8 @@ use std::sync::{Arc, OnceLock};
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as _;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::time::{sleep, Duration};
 use tokio_util::codec::Framed;
 
 use cast_proto::cast_channel::cast_message::{PayloadType, ProtocolVersion};
@@ -40,6 +41,8 @@ pub enum DisconnectCause {
     Reset,
     /// A frame could not be decoded.
     Framing,
+    /// The peer stopped responding to heartbeat probes.
+    Inactive,
     /// No more specific cause is known.
     Unknown,
 }
@@ -51,6 +54,7 @@ pub struct ConnectionHandle {
     peer: Arc<str>,
     tx: mpsc::Sender<CastMessage>,
     cause: Arc<OnceLock<DisconnectCause>>,
+    heartbeat: watch::Sender<Option<(Arc<str>, Duration)>>,
 }
 
 impl ConnectionHandle {
@@ -64,6 +68,20 @@ impl ConnectionHandle {
     #[must_use]
     pub fn disconnect_cause(&self) -> Option<DisconnectCause> {
         self.cause.get().copied()
+    }
+
+    /// Monitor this transport while an application has a subscribed sender.
+    /// A responding peer can stay connected without issuing media commands.
+    pub fn set_heartbeat(&self, config: Option<(&str, Duration)>) {
+        let config = config
+            .map(|(sender, timeout)| (Arc::from(sender), timeout.max(Duration::from_secs(5))));
+        self.heartbeat.send_if_modified(|current| {
+            if *current == config {
+                return false;
+            }
+            *current = config;
+            true
+        });
     }
 
     /// Best-effort peer address, for logging.
@@ -151,11 +169,13 @@ pub async fn run_connection<S>(
 {
     let (mut sink, mut reader) = Framed::new(stream, CastCodec).split();
     let (tx, mut rx) = mpsc::channel::<CastMessage>(64);
+    let (heartbeat, mut settings) = watch::channel(None);
     let handle = ConnectionHandle {
         id,
         peer: Arc::clone(&peer),
         tx,
         cause: Arc::default(),
+        heartbeat,
     };
 
     // Writer task: drains outbound messages onto the wire. Aborted on drop.
@@ -177,7 +197,15 @@ pub async fn run_connection<S>(
     }
 
     let cause = loop {
-        match reader.next().await {
+        // Each inbound frame, including a locally consumed PONG, restarts the
+        // quiet period. Outgoing playback status cannot keep a dead peer alive.
+        let current = settings.borrow_and_update().clone();
+        let frame = tokio::select! {
+            frame = reader.next() => frame,
+            _ = settings.changed() => continue,
+            reason = probe(&handle, current) => break reason,
+        };
+        match frame {
             Some(Ok(message)) => {
                 if !dispatch(message, &auth, &handle, &events).await {
                     break DisconnectCause::Unknown;
@@ -200,6 +228,28 @@ pub async fn run_connection<S>(
 
     tracing::info!(peer = %peer, "connection closed");
     let _ = events.send(ServerEvent::Disconnected { id, peer }).await;
+}
+
+async fn probe(handle: &ConnectionHandle, config: Option<(Arc<str>, Duration)>) -> DisconnectCause {
+    let Some((sender, timeout)) = config else {
+        return std::future::pending().await;
+    };
+    sleep(timeout / 2).await;
+    let ping = message::build_string(
+        "receiver-0",
+        &sender,
+        ns::HEARTBEAT,
+        r#"{"type":"PING"}"#.into(),
+    );
+    // A blocked or closed writer isn't evidence of an unresponsive peer.
+    if !matches!(
+        tokio::time::timeout(timeout / 2, handle.send(ping)).await,
+        Ok(Ok(()))
+    ) {
+        return DisconnectCause::Unknown;
+    }
+    sleep(timeout / 2).await;
+    DisconnectCause::Inactive
 }
 
 /// Route one message. Returns `false` if the connection should shut down.

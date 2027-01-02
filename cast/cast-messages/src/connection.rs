@@ -69,6 +69,8 @@ pub enum DisconnectReason {
     TransportClosed,
     /// The peer reset the stream.
     TransportAborted,
+    /// The peer did not respond within the application's inactivity interval.
+    TransportTooLongInactive,
     /// The transport rejected an invalid frame.
     Error,
     /// No reliable cause is available.

@@ -154,6 +154,16 @@ now reports the user agent supplied by the sender's application CONNECT.
 Each virtual connection keeps its own value, independently of the configured
 receiver user agent. Both legacy and CAF connection and disconnection events
 use the same snapshot. An omitted user agent yields an empty string.
+Downloaded receivers can set
+[maxInactivity](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverOptions#maxInactivity)
+at startup or call setInactivityTimeout later. The default is ten seconds
+and the minimum is five. A quiet transport gets a PING halfway through its
+interval. Any inbound frame resets the timer, including a PONG. Multiple
+sender IDs sharing a socket share its heartbeat. Monitoring ends when its
+last app subscription closes or the app stops. A timeout reports
+TRANSPORT_TOO_LONG_INACTIVE. The headless load scenario silences a second
+sender and confirms the first can still query active playback.
+
 The [disconnect reason](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system#DisconnectReason)
 distinguishes an explicit virtual CLOSE, transport EOF, a peer reset and a
 protocol framing error. Other I/O failures remain UNKNOWN. Unsupported

@@ -138,6 +138,44 @@ async fn heartbeat_ping_gets_pong() {
     assert_eq!(reply.payload_utf8.as_deref(), Some(r#"{"type":"PONG"}"#));
 }
 
+#[tokio::test(start_paused = true)]
+async fn receiver_heartbeat_counts_inbound_frames_and_disarms_on_leave() {
+    use tokio::time::{Duration, Instant};
+    let (mut client, mut events, handle) = connect(dummy_auth()).await;
+    let start = Instant::now();
+    handle.set_heartbeat(Some(("phone", Duration::from_secs(1))));
+    let ping = client.next().await.unwrap().unwrap();
+    assert_eq!(ping.destination_id, "phone");
+    assert_eq!(ping.namespace, ns::HEARTBEAT);
+    assert_eq!(ping.payload_utf8.as_deref(), Some(r#"{"type":"PING"}"#));
+    assert_eq!(start.elapsed(), Duration::from_millis(2500));
+    client
+        .send(message::build_string(
+            "phone",
+            "receiver-0",
+            ns::HEARTBEAT,
+            r#"{"type":"PONG"}"#.into(),
+        ))
+        .await
+        .unwrap();
+    let _ = client.next().await.unwrap().unwrap();
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    handle.set_heartbeat(None);
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert!(events.try_recv().is_err());
+    let start = Instant::now();
+    handle.set_heartbeat(Some(("phone", Duration::from_secs(10))));
+    assert!(matches!(
+        events.recv().await,
+        Some(ServerEvent::Disconnected { .. })
+    ));
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+    assert_eq!(
+        handle.disconnect_cause(),
+        Some(crate::DisconnectCause::Inactive)
+    );
+}
+
 #[tokio::test]
 async fn non_local_messages_are_forwarded_as_events() {
     let (mut client, mut events, _handle) = connect(dummy_auth()).await;

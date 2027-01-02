@@ -331,6 +331,11 @@ async fn apply(
         player.stop_application();
         return Ok(Value::Null);
     }
+    if let Some(seconds) = response["maxInactivity"].as_f64() {
+        player.set_inactivity_timeout(
+            std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::MAX),
+        );
+    }
     if let Some(text) = response["statusText"].as_str() {
         player.set_application_state(display_text(Some(text)));
     }

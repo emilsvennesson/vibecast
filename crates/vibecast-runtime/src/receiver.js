@@ -665,8 +665,11 @@
     if (!sought) fire("timeupdate");
   }
   // READY can publish state before the host attaches the session channel.
-  let statusText, stopping = false, shutdown = false;
+  let maxInactivity, statusText, stopping = false, shutdown = false;
   const context = {
+    setInactivityTimeout(seconds) {
+      if (Number.isFinite(seconds)) maxInactivity = Math.max(5,seconds);
+    },
     setApplicationState(text) { statusText = String(text ?? ""); },
     stop() {
       stopping = true;
@@ -706,6 +709,7 @@
       enqueue({type: "send", namespace, data, senderId: id, broadcast: id == null});
     },
     start(options = {}) {
+      context.setInactivityTimeout(options?.maxInactivity ?? 10);
       queue.start(options?.queue);
       configured = options?.supportedCommands != null;
       supported = options?.supportedCommands ?? Command.ALL_BASIC_MEDIA;
@@ -756,6 +760,7 @@
     isSystemReady: () => started && !stopping,
     stop: context.stop,
     setApplicationState: context.setApplicationState,
+    setInactivityTimeout: context.setInactivityTimeout,
     getSystemVolume: () => Object.assign(new SystemVolumeData(),caps.volume),
     start(options) {
       context.start(options);
@@ -849,7 +854,8 @@
   globalThis.__take = () => {
     if (shutdown) return JSON.stringify({actions:actions.filter(action=>action.type === "send")});
     if (stopping) return JSON.stringify({stopApplication:true});
-    const response = JSON.stringify({result, actions, statusText, delay: __delay()});
+    const response = JSON.stringify({result, actions, statusText, maxInactivity, delay: __delay()});
+    maxInactivity = undefined;
     statusText = undefined;
     return response;
   };

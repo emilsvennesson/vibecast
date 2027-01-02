@@ -30,6 +30,9 @@ context.addEventListener("SENDER_CONNECTED", event => {
     connected.add(sender.id);
 });
 context.addEventListener("SENDER_DISCONNECTED", event => {
+  if (event.reason === cast.framework.system.DisconnectReason.TRANSPORT_TOO_LONG_INACTIVE &&
+      event.userAgent === "PyChromecast" && !context.getSender(event.senderId))
+    context.setApplicationState("Sender timed out");
   if (event.reason === cast.framework.system.DisconnectReason.REQUESTED_BY_SENDER &&
       event.userAgent === "PyChromecast" && !context.getSender(event.senderId) &&
       connected.delete(event.senderId)) disconnected++;
@@ -138,7 +141,7 @@ player.addEventListener("PLAYING", () => {
   if (!breaks.addBreak(mid,[clip]) || breaks.addBreak(mid,[clip]) ||
       breaks.getBreakById("mid").duration !== 8 || breaks.removeBreakById("example")) throw Error();
 });
-context.start({supportedCommands:Command.PAUSE, enforceSupportedCommands:true,
+context.start({maxInactivity:30, supportedCommands:Command.PAUSE, enforceSupportedCommands:true,
   playbackConfig:{shakaConfig:{fixture:{used:false}}}});
 
 let seeks = 0;
@@ -163,6 +166,10 @@ player.setMessageInterceptor("SEEK", async request => {
 });
 player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
   switch (r.customData?.delivery) {
+    case "heartbeat":
+      context.setInactivityTimeout(1);
+      player.sendStatus(senderId,r.requestId,false,{delivery:"heartbeat"},true);
+      break;
     case "target":
       // JSON escaping takes the status beyond the Cast frame budget.
       context.setApplicationState('"'.repeat(34000));

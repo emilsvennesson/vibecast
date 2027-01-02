@@ -89,6 +89,10 @@ impl PlaybackController for HubPlaybackController {
         self.send(AppPlaybackCommand::Queue(id, edit)).await;
     }
 
+    fn set_inactivity_timeout(&self, timeout: std::time::Duration) {
+        self.channel.set_inactivity_timeout(timeout);
+    }
+
     fn stop_application(&self) {
         self.channel.stop_application();
     }
