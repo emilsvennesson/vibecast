@@ -184,16 +184,32 @@ impl Fragment {
 impl Init {
     fn parse_mp4(kind: &str, mut moov: Moov, bytes: &[u8]) -> Option<Self> {
         let table = &mut moov.trak.first_mut()?.mdia.minf.stbl;
-        let entry = table.stsd.codecs.first_mut()?;
-        let Codec::Unknown(tag, data) = entry else {
+        let entries = &mut table.stsd.codecs;
+        let Some((index, tag, data)) = entries.iter().enumerate().find_map(|(i, entry)| {
+            let Codec::Unknown(tag, data) = entry else {
+                return None;
+            };
+            (*tag == mp4_atom::FourCC::new(b"encv") || *tag == mp4_atom::FourCC::new(b"enca"))
+                .then_some((i, tag, data))
+        }) else {
             return Self::parse(kind, moov);
         };
-        if *tag == mp4_atom::FourCC::new(b"iamf") {
-            return Self::parse(kind, moov);
+        let (mut protection, codec) =
+            cenc::Protection::parse(kind, *tag, data, bytes, &table.sgpd)?;
+        // A clear lead can select a second, otherwise identical sample entry.
+        // Keep both entries in the original bytes sent to the player.
+        if entries.len() > 2 || (entries.len() == 2 && entries[1 - index] != codec) {
+            return None;
         }
-        let (protection, codec) = cenc::Protection::parse(kind, *tag, data, bytes, &table.sgpd)?;
-        *entry = codec;
+        let count = entries.len() as u32;
+        entries.clear();
+        entries.push(codec);
         let mut init = Self::parse(kind, moov)?;
+        protection.set_descriptions(
+            index as u32 + 1,
+            count,
+            init.defaults.default_sample_description_index,
+        )?;
         init.protection = Some(protection);
         Some(init)
     }

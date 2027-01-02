@@ -15,6 +15,8 @@ pub(super) struct Protection {
     headers: Vec<(Uuid, Range<usize>)>,
     iv_size: usize,
     track_groups: Vec<u8>,
+    clear_index: Option<u32>,
+    default_index: u32,
 }
 
 fn next<'a>(input: &mut &'a [u8]) -> Option<([u8; 4], &'a [u8])> {
@@ -267,6 +269,8 @@ impl Protection {
         Some((
             Self {
                 kid,
+                clear_index: None,
+                default_index: 1,
                 headers: headers(init)?,
                 scheme,
                 iv_size,
@@ -308,6 +312,31 @@ impl Protection {
         )
     }
 
+    pub(super) fn set_descriptions(
+        &mut self,
+        encrypted: u32,
+        count: u32,
+        default: u32,
+    ) -> Option<()> {
+        if !(1..=count).contains(&default) {
+            return None;
+        }
+        self.default_index = default;
+        self.clear_index = (count == 2).then_some(3 - encrypted);
+        Some(())
+    }
+
+    fn is_clear(&self, traf: &Traf) -> Option<bool> {
+        let index = traf
+            .tfhd
+            .sample_description_index
+            .unwrap_or(self.default_index);
+        if index == 0 || index > 1 + u32::from(self.clear_index.is_some()) {
+            return None;
+        }
+        Some(self.clear_index == Some(index))
+    }
+
     // A CBCS track with one constant IV can encrypt entire samples without
     // any auxiliary bytes. Never infer that layout for a group override.
     fn uses_track_iv_only(&self, traf: &Traf) -> bool {
@@ -330,6 +359,20 @@ impl Protection {
         track_index: usize,
         default_size: u32,
     ) -> Option<()> {
+        if self.is_clear(traf)? {
+            return (traf.senc.is_none()
+                && traf.saiz.is_empty()
+                && traf.saio.is_empty()
+                && !traf
+                    .sgpd
+                    .iter()
+                    .any(|g| g.grouping_type == FourCC::new(b"seig"))
+                && !traf
+                    .sbgp
+                    .iter()
+                    .any(|g| g.grouping_type == FourCC::new(b"seig")))
+            .then_some(());
+        }
         if self.uses_track_iv_only(traf) {
             return Some(());
         }
@@ -510,7 +553,7 @@ impl Protection {
     // Before rewriting a validated fragment, give auxiliary-only records
     // a stable home. The original storage may be discarded by the encoder.
     pub(super) fn prepare_edit(&self, traf: &mut Traf, moof: &[u8], index: usize) -> Option<()> {
-        if traf.senc.is_some() || self.uses_track_iv_only(traf) {
+        if self.is_clear(traf)? || traf.senc.is_some() || self.uses_track_iv_only(traf) {
             return Some(());
         }
         let sizes = traf.saiz.first()?;
@@ -554,7 +597,7 @@ impl Protection {
     }
 
     pub(super) fn retain_samples(&self, traf: &mut Traf, skip: usize, count: usize) -> Option<()> {
-        if self.uses_track_iv_only(traf) {
+        if self.is_clear(traf)? || self.uses_track_iv_only(traf) {
             let total = traf.trun.iter().map(|run| run.samples.len()).sum::<usize>();
             let end = skip.checked_add(count.min(total.checked_sub(skip)?))?;
             return Self::retain_groups(traf, skip, end, total);
