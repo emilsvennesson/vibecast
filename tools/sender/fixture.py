@@ -2655,7 +2655,7 @@ def kodi_player(stack, bundle, bridge, origin):
         addons / "service.vibecast",
         ignore=shutil.ignore_patterns("__pycache__", "tests"),
     )
-    if origin and (origin.page == "/tracks" or getattr(origin, "switch", False)):
+    if origin and (origin.page in ("/tracks", "/wv") or getattr(origin, "switch", False)):
         import track_probe
         track_probe.kodi(addons, origin)
     manifest = resources / "system/addon-manifest.xml"
@@ -2664,11 +2664,30 @@ def kodi_player(stack, bundle, bridge, origin):
         manifest.read_text().replace("</addons>", entries + "</addons>")
     )
     userdata = resources / "portable_data/userdata"
+    if origin and origin.page == "/wv":
+        cdm = userdata.parent / "cdm"
+        cdm.mkdir(parents=True)
+        for name in ("libwidevinecdm.dylib", "manifest.json", "LICENSE"):
+            shutil.copy2(installed.parent / "cdm" / name, cdm)
+        # Keep the installed version under test. Avoid interactive update
+        # prompts in this disposable profile only.
+        helper = userdata / "addon_data/script.module.inputstreamhelper/settings.xml"
+        helper.parent.mkdir(parents=True)
+        helper.write_text(
+            f'<settings version="2"><setting id="update_declined_at">{int(time.time())}</setting></settings>'
+        )
     settings = userdata / "addon_data/service.vibecast/settings.xml"
     settings.parent.mkdir(parents=True)
-    settings.write_text(
-        f'<settings version="2"><setting id="server_port">{bridge}</setting></settings>'
-    )
+    options = {"server_port": bridge}
+    if origin and origin.page == "/mse":
+        # The secondary SourceBuffer test appends Opus even for AVC/AAC.
+        options["audio_opus"] = "true"
+        if origin.high_codec in ("vp9", "av1"):
+            options["video_" + origin.high_codec] = "true"
+        if origin.webm:
+            options["audio_vorbis"] = "true"
+    entries = "".join(f'<setting id="{k}">{v}</setting>' for k, v in options.items())
+    settings.write_text(f'<settings version="2">{entries}</settings>')
     (userdata / "advancedsettings.xml").write_text(
         "<advancedsettings><fullscreen>false</fullscreen><services><zeroconf>false</zeroconf>"
         "<upnp>false</upnp></services></advancedsettings>"

@@ -5,20 +5,26 @@ for separate and multiplexed AAC and AVC from WPT through generated DASH.
 Step 3 includes initialization data events, configuration selection and
 player-backed MediaKeys and MediaKeySession operations. Step 4 has
 headless coverage using a simulated player and a loopback license service.
-Step 2 passes on installed desktop Chrome with Shaka and Widevine for AVC video.
+Step 2 passes on desktop Chrome with Shaka and macOS Kodi with inputstream.adaptive for Widevine AVC video.
 The browser adapter implements temporary sessions for generated DASH.
 The headless WPT player decodes public Clear Key fixtures with FFprobe.
 
 The [Widevine sender check](tools/sender/README.md#decoded-resolution-and-widevine)
-uses a fresh Chrome profile per case. The public Sintel 1024×436 stream
+uses a fresh player profile per case. The public Sintel 1024×436 stream
 uses two sample descriptions, one clear and one encrypted. Vibecast keeps
 both in the initialization segment and validates the description selected by
 each fragment against the track default. Direct and generated DASH reached
 the license request and response hooks, attached MediaKeys, sought to 16s
-and presented frames beyond 18s. Clear samples end at 12s. A request to the
+and presented frames beyond 18s in Chrome. Clear samples end at 12s. A request to the
 header-protected endpoint without its required header produced Shaka 6007
-and Cast ERROR. This exercises player-managed licensing. Application-managed
-Widevine, Shield L1, Kodi, protected UHD and audio still need device checks.
+and Cast ERROR.
+
+Kodi 22.0 beta 1 on macOS with inputstream.adaptive 22.3.25 and Widevine
+4.10.3050.0 also passed both paths and reported Cast ERROR on rejection.
+The disposable add-on observer sampled the active stream and Kodi's player
+clock past 18s after the seek. Kodi does not provide Chrome's frame counters
+in this test. Both runs exercise player-managed licensing. Application-managed
+Widevine, Shield L1, protected UHD and audio still need device checks.
 
 ## Current MP4 coverage
 

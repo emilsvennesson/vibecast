@@ -471,7 +471,8 @@ context.addCustomMessageListener(namespace,async event=>{
       }
       step = "WebM audio";
       const opusType = 'audio/webm; codecs="opus"';
-      if (!MediaSource.isTypeSupported(opusType) || MediaSource.isTypeSupported('audio/webm; codecs="vorbis"') !== event.data.webm)
+      if (!MediaSource.isTypeSupported(opusType) ||
+          (event.data.checkCodecs && MediaSource.isTypeSupported('audio/webm; codecs="vorbis"') !== event.data.webm))
         throw Error("WebM codec support");
       const opus = other.addSourceBuffer(opusType);
       const bytes = new Uint8Array(await (await fetch("/audio.webm")).arrayBuffer());
@@ -548,8 +549,9 @@ context.addCustomMessageListener(namespace,async event=>{
       other.removeSourceBuffer(picture);
       step = "multiplexed WebM";
       const combined = 'video/webm; codecs="opus, vp9"';
-      if (MediaSource.isTypeSupported(combined) !== (event.data.highCodec === "vp9") ||
-          MediaSource.isTypeSupported('video/webm; codecs="vp8,opus"'))
+      if (event.data.checkCodecs &&
+          (MediaSource.isTypeSupported(combined) !== (event.data.highCodec === "vp9") ||
+           MediaSource.isTypeSupported('video/webm; codecs="vp8,opus"')))
         throw Error("multiplexed codec capabilities");
       if (event.data.webm) {
         const mux = other.addSourceBuffer(combined);

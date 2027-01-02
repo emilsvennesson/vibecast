@@ -61,7 +61,7 @@ class ObservedService(VibecastService):
 if __name__ == "__main__":
     ObservedService().run()
 '''
-    if getattr(origin, "switch", False):
+    if getattr(origin, "switch", False) or origin.page == "/wv":
         origin.resolutions = []
         observer = '''
 class ObservedService(VibecastService):
@@ -75,14 +75,25 @@ class ObservedService(VibecastService):
             "playerid": 1, "properties": ["currentvideostream"],
         }).get("currentvideostream") or {}
         size = (stream.get("width", 0), stream.get("height", 0))
-        if size != self.seen and all(size):
-            self.seen = size
+        if not all(size):
+            return
+        if OBSERVE_CLOCK:
+            position = self._safe_player_time()
+            if position is None:
+                return
+            sample = (size, int(position * 4))
+            path = "/video/%d/%d/%d" % (*size, int(position * 1000))
+        else:
+            sample = size
+            path = "/resolution/%d/%d" % size
+        if sample != self.seen:
+            self.seen = sample
             from urllib.request import urlopen
-            urlopen(ORIGIN + "/resolution/%d/%d" % size, timeout=2).close()
+            urlopen(ORIGIN + path, timeout=2).close()
 
 if __name__ == "__main__":
     ObservedService().run()
-'''
+'''.replace("OBSERVE_CLOCK", repr(origin.page == "/wv"))
     service.write_text(service.read_text().split('if __name__ == "__main__":')[0]
                        + observer.replace("ORIGIN", repr(origin.root)))
 

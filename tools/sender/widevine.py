@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -77,11 +78,18 @@ c.start({playbackConfig:config});
 </script>"""
 
 
-def run(chrome, mode, manifest, video):
+def run(chrome, kodi, mode, manifest, video):
+    print("testing", mode, flush=True)
     challenge, licensed = threading.Event(), threading.Event()
 
     class Handler(Origin):
         def do_GET(self):
+            if match := re.fullmatch(r"/video/(\d+)/(\d+)/(\d+)", self.path):
+                width, height, millis = map(int, match.groups())
+                self.server.video = {"width": width, "height": height, "time": millis / 1000}
+                self.send_response(204)
+                self.end_headers()
+                return
             if self.path == "/challenge":
                 challenge.set()
             elif self.path == "/licensed":
@@ -91,6 +99,7 @@ def run(chrome, mode, manifest, video):
     with ExitStack() as stack:
         origin = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         origin.page = "/wv"
+        origin.video = {"time": 0}
         origin.root = f"http://127.0.0.1:{origin.server_port}"
         origin.live_receiver = origin.dash = False
         origin.gaps = None
@@ -105,7 +114,7 @@ def run(chrome, mode, manifest, video):
         threading.Thread(target=origin.serve_forever, daemon=True).start()
         stack.callback(origin.shutdown)
         probe = {}
-        cast, _ = start(stack, origin, chrome, None, None, True, False, probe, "1920x1080")
+        cast, _ = start(stack, origin, chrome, kodi, None, True, False, probe, "1920x1080")
         launch(cast, IDS["default"])
         if mode == "generated":
             send(cast, "urn:x-cast:test.wv", {"type": "start"})
@@ -113,19 +122,30 @@ def run(chrome, mode, manifest, video):
             send(cast, MEDIA, dict(type="LOAD", autoplay=True, media=dict(
                 contentId="public-test", contentType="application/dash+xml", streamType="BUFFERED")))
         mc = cast.media_controller
-        read = probe["read"]
+        read = (lambda: origin.video) if kodi else probe["read"]
         wait_for("license request", challenge.is_set, 30)
         if mode == "reject":
             wait_for("license failure", lambda: mc.status.idle_reason == "ERROR"
-                     and "6007" in read()["errors"], 30)
+                     and (not chrome or "6007" in read()["errors"]), 30)
             if licensed.is_set() or read()["time"] >= 12:
                 raise RuntimeError("unexpected license response or protected playback")
-            print("PASS rejected license, Shaka 6007 and Cast ERROR")
+            print("PASS rejected license and Cast ERROR")
             return
         wait_for("license response", licensed.is_set, 30)
         wait_for("clear lead", lambda: 0.1 < read()["time"] < 12)
         mc.seek(16)
-        # Clear samples end at 12s. Require new frames well inside protected media.
+        # Clear samples end at 12s. Observe the actual player after the seek.
+        if kodi:
+            def playing():
+                info = read()
+                return (info.get("width") == 1024 and info.get("height") == 436
+                        and 16 <= info["time"] < 24 and mc.status.player_state == "PLAYING")
+
+            wait_for("protected Kodi video", playing)
+            start_time = read()["time"]
+            wait_for("Kodi clock", lambda: playing() and read()["time"] >= start_time + 2)
+            print("PASS", mode, "Kodi video clock", start_time, "to", read())
+            return
         first = None
         for _ in range(60):
             info = read()
@@ -142,7 +162,9 @@ def run(chrome, mode, manifest, video):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--chrome", required=True)
+    player = parser.add_mutually_exclusive_group(required=True)
+    player.add_argument("--chrome")
+    player.add_argument("--kodi")
     parser.add_argument("--save-video", type=Path, help="Save public fragments for Rust tests")
     args = parser.parse_args()
     manifest, video = assets()
@@ -150,4 +172,4 @@ if __name__ == "__main__":
         with args.save_video.open("xb") as file:
             file.write(video)
     for mode in ("direct", "generated", "reject"):
-        run(args.chrome, mode, manifest, video)
+        run(args.chrome, args.kodi, mode, manifest, video)

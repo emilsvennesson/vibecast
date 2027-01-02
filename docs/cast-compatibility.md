@@ -13,7 +13,7 @@ The counts in that inventory are historical.
 ## Playback verification and open work
 
 The [sender checks](../tools/sender/README.md#decoded-resolution-and-widevine)
-use CastV2 and isolated, muted instances of installed Chrome on macOS.
+use CastV2 and isolated, muted instances of installed Chrome and Kodi on macOS.
 The results below include the receiver changes through `750d26f`.
 
 | Area | Observed | Still to verify or implement |
@@ -21,7 +21,7 @@ The results below include the receiver changes through `750d26f`.
 | Cast media | A second sender joined the running YouTube session. Pause, seek, resume and stop passed on the 2160p run. | Reproduce intermittent second-sender timeouts during adaptation. [Status, size and error checks](#remaining-audit-checks) remain open. |
 | CAF | The downloaded YouTube receiver paired without sign-in. A local CAF receiver exercised LOAD and both license hooks. | Test more downloaded receivers, including application-managed EME. Recheck the historical API counts and remaining ad tracking macros. |
 | MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. | Some [3840×2026 switches](https://www.youtube.com/watch?v=k2tt-oMTAJI) reported Shaka 1001 and reloaded. Check stale segment requests and continuity across periods. Verify long playback, HDR and 60 fps separately. |
-| EME and Widevine | [Direct and generated DASH](../EME.md) decoded encrypted AVC after a seek on Chrome. A rejected request reached the sender as an error. | Check protected audio, renewal, application-managed sessions, Kodi and Shield L1. The UHD video above was clear. No protected UHD claim follows from these runs. |
+| EME and Widevine | [Direct and generated DASH](../EME.md) decoded encrypted AVC after a seek on Chrome. Kodi reported active 1024×436 video and an advancing player clock beyond 18s on both paths. Both reported a rejected license to the sender. | Check protected audio, renewal, application-managed sessions and Shield L1. The UHD video above was clear. No protected UHD claim follows from these runs. |
 
 The virtual display size sets the test environment. Video dimensions,
 advancing media time and frame counters come from the player element.

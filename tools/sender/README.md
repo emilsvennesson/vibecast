@@ -254,14 +254,17 @@ including metadata sent after playback starts.
 ### Decoded resolution and Widevine
 
 Run these opt-in network checks from `tools/sender` after building the fixture.
-Use installed Chrome with working Widevine. Each run uses a temporary, muted
-headless profile. No sign-in or device certificate is required.
+Use installed Chrome with working Widevine or macOS Kodi with inputstream.adaptive
+and a previously installed Widevine CDM. Chrome runs headless. Kodi opens a
+window using a disposable portable profile. Both profiles start muted.
+No sign-in or device certificate is required.
 
 ```sh
 chrome='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 uv run --locked sender.py live 233637DE qkO2BJFYqvE --controller youtube \
   --chrome "$chrome" --screen 3840x2160 --min-video-size 3840x2160
 uv run --locked widevine.py --chrome "$chrome"
+uv run --locked widevine.py --kodi /Applications/Kodi.app
 ```
 
 The [silent fireplace](https://www.youtube.com/watch?v=qkO2BJFYqvE) uses
@@ -277,9 +280,17 @@ Widevine demo and [license test endpoints](https://github.com/shaka-project/shak
 It keeps one AVC representation and omits audio. Direct DASH uses the
 upstream media. Generated DASH takes six complete fragments through the
 receiver's SourceBuffer. Each scenario requires both license callbacks,
-a Cast seek beyond the 12-second clear lead and new frames in the protected
-interval. A third run uses the header-protected endpoint without a header
-and expects Shaka 6007 and a Cast error. Only callback occurrence is recorded.
+a Cast seek beyond the 12-second clear lead and at least two seconds of
+player progress past 16 seconds. Chrome checks MediaKeys and at least 24
+new non-dropped frames. Kodi checks active 1024×436 video and reads time
+directly from Kodi's player, independently of Cast reports. This does not
+count individual frames. The disposable profile uses a temporary copy of
+the CDM library, license notice and manifest from Kodi's local `cdm` directory.
+CDM update prompts are suppressed only in that profile.
+
+A third run uses the header-protected endpoint without a header and expects
+a Cast error and no successful license callback. Chrome also requires Shaka
+6007. The test records callback occurrence without logging license data.
 
 To repeat the packaging test offline, add `--save-video /tmp/sintel-test.mp4`
 to the Widevine command with an unused path. Then run from the repository root
