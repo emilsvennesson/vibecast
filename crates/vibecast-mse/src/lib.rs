@@ -12,6 +12,7 @@ use bytes::{Bytes, BytesMut};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use symphonia_common::mpeg::audio::{AudioObjectType, AudioSpecificConfig};
 use timing::Timeline;
 pub use webm::WebmCodecs;
 
@@ -144,10 +145,32 @@ impl Init {
             {
                 "Opus".into()
             }
+            ("audio", [Codec::Flac(a)]) => {
+                let mp4_atom::FlacMetadataBlock::StreamInfo { sample_rate, .. } =
+                    a.dfla.blocks.first()?
+                else {
+                    return None;
+                };
+                if *sample_rate == 0 {
+                    return None;
+                }
+                "fLaC".into()
+            }
             ("audio", [Codec::Mp4a(a)]) => {
                 let config = &a.esds.es_desc.dec_config;
                 match config.object_type_indication {
                     0x40 if config.dec_specific.as_ref()?.profile == 2 => "mp4a.40.2".into(),
+                    0x40 if config.dec_specific.as_ref()?.profile == 5 => {
+                        let asc =
+                            AudioSpecificConfig::read(&config.dec_specific.as_ref()?.raw).ok()?;
+                        if !asc.sbr_present || asc.object_type != AudioObjectType::Lc {
+                            return None;
+                        }
+                        "mp4a.40.5".into()
+                    }
+                    0x67 if config.dec_specific.as_ref().is_none_or(|d| d.profile == 2) => {
+                        "mp4a.67".into()
+                    }
                     0x69 => "mp4a.69".into(),
                     0x6b => "mp4a.6B".into(),
                     _ => return None,
@@ -200,6 +223,7 @@ impl Init {
             Codec::Vp08(v) => v.btrt = None,
             Codec::Vp09(v) => v.btrt = None,
             Codec::Opus(a) => a.btrt = None,
+            Codec::Flac(_) => (),
             Codec::Mp4a(a) => {
                 a.btrt = None;
                 let config = &mut a.esds.es_desc.dec_config;

@@ -248,7 +248,10 @@ impl Track {
             // Retain a packet prefix when the container can signal the
             // shortened duration. AAC-LC uses a silence frame instead.
             let keep_prefix = init.dimensions.is_some()
-                || matches!(init.codec.as_str(), "vorbis" | "mp4a.69" | "mp4a.6B");
+                || matches!(
+                    init.codec.as_str(),
+                    "vorbis" | "mp4a.69" | "mp4a.6B" | "fLaC" | "mp4a.40.5" | "mp4a.67"
+                );
             let original = init.fragment_from(&moof, f.start, |sample| {
                 let t = sample.timestamp as f64 / scale;
                 if replacing

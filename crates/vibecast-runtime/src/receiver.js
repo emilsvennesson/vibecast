@@ -457,6 +457,8 @@
     return requested.split(",").every(c => {
       const parts = c.trim().toLowerCase().split(".");
       let token = parts[0];
+      if (token === "mp4a" && parts[1] === "40" && parts[2] === "5") token = "heaac";
+      if (token === "mp4a" && parts[1] === "67") token = "aac-mpeg2";
       if (token === "mp4a" && ["69","6b"].includes(parts[1])) token = "mp3";
       if (token === "mp4a" && parts[1] === "a5") token = "ac-3";
       if (token === "mp4a" && parts[1] === "a6") token = "ec-3";

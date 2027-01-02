@@ -218,6 +218,18 @@
     return out.length ? out : ["h264"];
   }
 
+  function detectAudioCodecs() {
+    const supports = type => window.MediaSource?.isTypeSupported?.(type);
+    const mp4 = codec => supports(`audio/mp4; codecs="${codec}"`);
+    const codecs = ["aac", "opus"];
+    if (supports('audio/webm; codecs="vorbis"')) codecs.push("vorbis");
+    if (mp4("mp4a.69") && mp4("mp4a.6B")) codecs.push("mp3");
+    if (mp4("mp4a.40.5")) codecs.push("heaac");
+    if (mp4("mp4a.67")) codecs.push("aac-mpeg2");
+    if (mp4("fLaC")) codecs.push("flac");
+    return codecs;
+  }
+
   function buildRegisterFrame() {
     const screen = window.screen || {};
     return {
@@ -233,11 +245,7 @@
           trackControl: true,
           drm: [{ system: "com.widevine.alpha" }, { system: "org.w3.clearkey" }],
           videoCodecs: detectVideoCodecs(),
-          audioCodecs: ["aac", "opus",
-            ...(window.MediaSource?.isTypeSupported?.('audio/webm; codecs="vorbis"') ? ["vorbis"] : []),
-            ...(["69", "6B"].every(id => window.MediaSource?.isTypeSupported?.(
-              `audio/mp4; codecs="mp4a.${id}"`)) ? ["mp3"] : []),
-          ],
+          audioCodecs: detectAudioCodecs(),
           maxResolution: {
             width: screen.width || 1920,
             height: screen.height || 1080,

@@ -2086,7 +2086,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
         if origin and origin.webm:
             codecs.append("vorbis")
         if origin and origin.rate_switch:
-            codecs.append("mp3")
+            codecs.extend(["mp3", "heaac", "aac-mpeg2", "flac"])
         ws.send(
             json.dumps(
                 {

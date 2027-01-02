@@ -26,7 +26,10 @@ subtest count and individual failures or a startup error. The command exits
 nonzero if any page fails, cannot start or has incomplete results. The
 Rust test stays ignored in ordinary offline Cargo runs.
 
-The MP4 test checks the short-frame WPT timeline and DASH addressing
+The MP4 tests use FFmpeg to compare decoded samples before and after DASH
+packaging for FLAC and MPEG-2 AAC-LC. On macOS they also require the
+AudioToolbox encoder for HE-AAC with explicit SBR signaling. A separate
+test checks the short-frame WPT timeline and DASH addressing
 directly. FFprobe can interpret its unsigned 4,096,000,000 Hz timescale
 as negative. The test does not substitute for the WPT playback result.
 

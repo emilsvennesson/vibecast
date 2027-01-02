@@ -444,7 +444,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     const match = /^(video|audio)\/mp4\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))$/.exec(mime);
     if (!match || !canDisplayType(type.trim())) return;
     const codecs = (match[2] ?? match[3]).split(",").map(c=>c.trim());
-    const audio = codecs.includes("mp4a.40.2") || codecs.includes("opus");
+    const audio = codecs.some(c=>["mp4a.40.2","mp4a.40.5","mp4a.67","mp4a.69","mp4a.6b","opus","flac"].includes(c));
     const video = codecs.some(c=>/^avc1(\.[\da-f]{6})?$/.test(c) ||
       /^vp0[89]\.0[0-3]\.\d{2}\.(08|10|12)(?:(?:\.\d{2}){4}\.0[01])?$/.test(c));
     if (codecs.length !== Number(audio) + Number(video)) return;

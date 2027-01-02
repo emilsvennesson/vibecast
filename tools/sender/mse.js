@@ -287,10 +287,14 @@ context.addCustomMessageListener(namespace,async event=>{
       if (replacement.buffered.length !== 1 || replacement.buffered.start(0) !== 0.5 ||
           replacement.buffered.end(0) !== 1.524 || replacement.timestampOffset !== 1.524)
         throw Error("ADTS clock");
-      if (event.data.expectMp3 !== undefined &&
-          MediaSource.isTypeSupported("audio/mpeg") !== event.data.expectMp3)
-        throw Error("MP3 capability");
-      if (event.data.expectMp3) {
+      if (event.data.extraAudio !== undefined) {
+        const types = ["audio/mpeg", ...["mp4a.69","mp4a.6B","mp4a.40.5","mp4a.67","fLaC"]
+          .map(c=>`audio/mp4; codecs="${c}"`)];
+        for (const type of types)
+          if (MediaSource.isTypeSupported(type) !== event.data.extraAudio)
+            throw Error("unexpected codec support for "+type);
+      }
+      if (event.data.extraAudio) {
         step = "MPEG audio";
         replacement.changeType("audio/mpeg");
         expectError("TypeError",()=>{replacement.mode = "segments";});
@@ -306,6 +310,15 @@ context.addCustomMessageListener(namespace,async event=>{
       if (replacement.mode !== "sequence") throw Error("lost sequence mode");
       replacement.mode = "segments";
       other.removeSourceBuffer(replacement);
+      if (event.data.extraAudio) {
+        step = "FLAC in MP4";
+        const lossless = other.addSourceBuffer('audio/mp4; codecs="fLaC"');
+        await append(lossless,new Uint8Array(await (await fetch("/audio.flac.mp4")).arrayBuffer()));
+        if (lossless.audioTracks.length !== 1 || lossless.buffered.length !== 1 ||
+            lossless.buffered.start(0) !== 0 || lossless.buffered.end(0) !== 1.25)
+          throw Error("FLAC timeline");
+        other.removeSourceBuffer(lossless);
+      }
       step = "WebM audio";
       const opusType = 'audio/webm; codecs="opus"';
       if (!MediaSource.isTypeSupported(opusType) || MediaSource.isTypeSupported('audio/webm; codecs="vorbis"') !== event.data.webm)

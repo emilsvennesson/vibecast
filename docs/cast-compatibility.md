@@ -513,7 +513,10 @@ tests use decoded frame timestamps from FFprobe by default. Pass
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
 accepts clear AVC, VP8, VP9, Opus and AAC-LC fMP4 in separate buffers or one multiplexed
-video buffer. Without a codecs parameter, `audio/mp4` uses AAC-LC and
+video buffer. Additional player capabilities enable FLAC (`flac`), explicitly
+signaled HE-AAC (`heaac`) and MPEG-2 AAC-LC (`aac-mpeg2`) in MP4.
+The browser player probes these formats individually.
+Without a codecs parameter, `audio/mp4` uses AAC-LC and
 `video/mp4` accepts AVC with optional AAC according to player capabilities.
 On an AVC/AAC player the latter reserves both track slots. Once the first
 initialization establishes a video-only track, `changeType()` can switch

@@ -72,6 +72,12 @@ def generate(stack, origin, rolling, muxed, switch):
             command[command.index("-g") + 1] = "60"
         if origin.rate_switch:
             command.extend(["-ar", "32000", "-ac", "2"])
+            origin.fragments["audio.flac.mp4"] = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100",
+                "-t", "1.25", "-ac", "2", "-c:a", "flac", "-strict", "experimental",
+                "-movflags", "+empty_moov+default_base_moof+frag_keyframe+skip_trailer",
+                "-frag_duration", "320000", "-f", "mp4", "pipe:1",
+            ], timeout=20)
             origin.fragments["audio.mp3"] = subprocess.check_output([
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100",
                 "-frames:a", "40", "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1",
@@ -182,7 +188,7 @@ def exercise(cast, origin, player, recover):
         request["vp9"] = origin.vp9
         if not player:
             request["expectVp9"] = origin.vp9
-            request["expectMp3"] = origin.rate_switch
+            request["extraAudio"] = origin.rate_switch
             if origin.rate_switch:
                 # A flushed encoder can emit an additional packet.
                 request["mp3Packets"] = int(subprocess.check_output([

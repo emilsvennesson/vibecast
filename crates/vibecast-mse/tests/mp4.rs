@@ -35,3 +35,104 @@ fn end_of_stream_with_sub_microsecond_frames() {
     assert_eq!(segment.attribute("d"), Some("4096"));
     assert!(source.read("video-1024.m4s").is_some());
 }
+
+mod common;
+use mp4_atom::{Codec, Decode, Encode, Ftyp, Moov};
+
+fn audio(encoder: &str, options: &[&str], expected: &str) {
+    let output = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=44100",
+            "-t",
+            "1.25",
+            "-ac",
+            "2",
+            "-c:a",
+            encoder,
+        ])
+        .args(options)
+        .args([
+            "-movflags",
+            "+empty_moov+default_base_moof+frag_keyframe+skip_trailer",
+            "-frag_duration",
+            "320000",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut input = output.stdout.as_slice();
+    let ftyp = Ftyp::decode(&mut input).unwrap();
+    let mut movie = Moov::decode(&mut input).unwrap();
+    let mut init = Vec::new();
+    if let Codec::Mp4a(aac) = &mut movie.trak[0].mdia.minf.stbl.stsd.codecs[0] {
+        let config = &mut aac.esds.es_desc.dec_config;
+        if expected == "mp4a.67" {
+            config.object_type_indication = 0x67;
+        } else {
+            // AudioToolbox writes a backwards-compatible SBR extension.
+            // Signal the same stereo AAC-LC core and doubled rate explicitly.
+            let descriptor = config.dec_specific.as_mut().unwrap();
+            assert!(descriptor.raw.starts_with(&[0x13, 0x90]));
+            descriptor.raw = vec![0x2b, 0x92, 0x08, 0x00];
+        }
+        ftyp.encode(&mut init).unwrap();
+        movie.encode(&mut init).unwrap();
+    } else {
+        init.extend_from_slice(&output.stdout[..output.stdout.len() - input.len()]);
+    }
+    let source = Presentation::default();
+    source.append("audio", &init).unwrap();
+    for chunk in input.chunks(217) {
+        source.append("audio", chunk).unwrap();
+    }
+    source.end().unwrap();
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let rep = doc
+        .descendants()
+        .find(|n| n.has_tag_name("Representation"))
+        .unwrap();
+    assert_eq!(rep.attribute("codecs"), Some(expected));
+    let mut bytes = source.read("audio.mp4").unwrap().0.to_vec();
+    assert_eq!(bytes, init);
+    for segment in rep.descendants().filter(|n| n.has_tag_name("S")) {
+        let t = segment.attribute("t").unwrap();
+        bytes.extend_from_slice(&source.read(&format!("audio-{t}.m4s")).unwrap().0);
+    }
+    let original = common::pcm("mov", &output.stdout);
+    let decoded = common::pcm("mov", &bytes);
+    assert!(!decoded.is_empty());
+    assert_eq!(original.len(), decoded.len());
+    assert!(original == decoded);
+}
+
+#[test]
+#[ignore = "requires ffmpeg"]
+fn flac() {
+    audio("flac", &["-strict", "experimental"], "fLaC");
+}
+
+#[test]
+#[ignore = "requires ffmpeg"]
+fn mpeg2_aac_lc() {
+    audio("aac", &[], "mp4a.67");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires ffmpeg with AudioToolbox"]
+fn he_aac() {
+    audio("aac_at", &["-profile:a", "4", "-b:a", "48k"], "mp4a.40.5");
+}
