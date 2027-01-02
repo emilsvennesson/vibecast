@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod cenc;
+mod chunks;
 mod clock;
 mod dash;
 mod iamf;
@@ -14,6 +15,7 @@ mod trim;
 mod video;
 mod webm;
 use bytes::{Bytes, BytesMut};
+pub use chunks::{ChunkConfig, EncodedChunk};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -90,6 +92,7 @@ struct State {
 
 #[derive(Clone, Default)]
 struct Track {
+    chunk_sequence: u32,
     mpeg_audio: mpeg_audio::Input,
     webm: Option<webm::Input>,
     disabled: bool,
@@ -1044,6 +1047,17 @@ impl Presentation {
         window: TimeRange,
         format: InputFormat,
     ) -> Option<cenc::InitData> {
+        let mut state = self.0.lock().ok()?;
+        Self::append_locked(&mut state, kind, data, window, format)
+    }
+
+    fn append_locked(
+        state: &mut State,
+        kind: &str,
+        data: &[u8],
+        window: TimeRange,
+        format: InputFormat,
+    ) -> Option<cenc::InitData> {
         if !window.start.is_finite()
             || window.start < 0.
             || window.end.is_nan()
@@ -1051,7 +1065,6 @@ impl Presentation {
         {
             return None;
         }
-        let mut state = self.0.lock().ok()?;
         if state.ended || data.len() > LIMIT - state.used {
             return None;
         }
@@ -1085,7 +1098,7 @@ impl Presentation {
             timelines,
             mp4_limits,
             ..
-        } = &mut *state;
+        } = state;
         let timeline = timelines.entry(kind.into()).or_default();
         let track = tracks.entry(kind.into()).or_default();
         let before = track.segments.len();

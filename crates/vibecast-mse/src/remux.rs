@@ -1,8 +1,8 @@
 //! Shared single-track fragmented MP4 output for elementary inputs.
 use super::{trim::encode_fragment, Bytes};
 use mp4_atom::{
-    Codec, Edts, Elst, ElstEntry, Encode, Ftyp, Mfhd, Moof, Moov, Mvex, Tfdt, Tfhd, Traf, Trak,
-    Trex, Trun, TrunEntry, TrunSamples, Url,
+    Audio, Codec, Dops, Edts, Elst, ElstEntry, Encode, Ftyp, Mfhd, Moof, Moov, Mvex, Opus, Tfdt,
+    Tfhd, Traf, Trak, Trex, Trun, TrunEntry, TrunSamples, Url,
 };
 
 pub(super) fn initialization(
@@ -99,4 +99,34 @@ pub(super) fn fragment(
         }],
     };
     encode_fragment(moof, data)
+}
+
+pub(super) fn opus(dops: Dops) -> Codec {
+    Codec::Opus(Opus {
+        audio: Audio {
+            data_reference_index: 1,
+            channel_count: dops.output_channel_count.into(),
+            sample_size: 16,
+            sample_rate: 48000u16.into(),
+        },
+        dops,
+        btrt: None,
+    })
+}
+
+// RFC 6716 §3.1. Decode the packet duration on the Opus 48 kHz clock.
+pub(super) fn opus_samples(data: &[u8]) -> Option<u32> {
+    let config = data.first()? >> 3;
+    let frame = match config {
+        0..=11 => [480, 960, 1920, 2880][usize::from(config & 3)],
+        12..=15 => [480, 960][usize::from(config & 1)],
+        _ => 120 << (config & 3),
+    };
+    let count = match data[0] & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => data.get(1)? & 63,
+    };
+    let n = frame * u32::from(count);
+    (1..=5760).contains(&n).then_some(n)
 }

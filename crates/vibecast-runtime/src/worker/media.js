@@ -2,6 +2,8 @@
 // bindings and event targets private to the realm that owns them.
 globalThis.__installWorkerMedia = (host,messages,invoke) => {
   const mediaBytes = __mediaBytes;
+  const chunks = __installChunks(mediaBytes);
+  delete globalThis.__installChunks;
   delete globalThis.__mediaBytes;
   const links = new WeakMap(), wrappers = new WeakMap();
   const owner = {active:new Set(),closed:false};
@@ -60,6 +62,12 @@ globalThis.__installWorkerMedia = (host,messages,invoke) => {
     abort() { call(()=>links.get(this).abort()); }
     changeType(type) { call(()=>links.get(this).changeType(type)); }
     remove(start,end) { call(()=>links.get(this).remove(start,end)); }
+    async appendEncodedChunks(input) {
+      const target = links.get(this);
+      const batch = chunks.batch(input,target.kind);
+      try { await host.media.appendBatch(target,batch); }
+      catch (e) { throw new DOMException(e.message,e.name); }
+    }
     appendBuffer(data) {
       const bytes = mediaBytes(data);
       call(()=>links.get(this).appendBuffer(new host.destination.Uint8Array(bytes)));

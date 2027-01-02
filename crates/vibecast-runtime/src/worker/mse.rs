@@ -230,6 +230,47 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     )?;
     let owner = host.clone();
     ctx.globals().set(
+        "__appendChunks",
+        Function::new(
+            ctx.clone(),
+            move |id: String,
+                  kind: String,
+                  parameter: u8,
+                  records: Vec<List<(bool, u64, u32, String)>>,
+                  start: f64,
+                  end: f64| {
+                use vibecast_mse::{ChunkConfig, EncodedChunk, TimeRange};
+                let config = match kind.as_str() {
+                    "audio" => ChunkConfig::Opus {
+                        channels: parameter,
+                    },
+                    "video" => ChunkConfig::Vp9 { level: parameter },
+                    _ => return None,
+                };
+                let sources = owner.presentations.borrow();
+                let source = sources.get(&id)?;
+                let mut chunks = Vec::new();
+                for List((key, timestamp_us, duration_us, data)) in records {
+                    if owner.expired() {
+                        return None;
+                    }
+                    chunks.push(EncodedChunk {
+                        key,
+                        timestamp_us,
+                        duration_us,
+                        data: STANDARD.decode(data).ok()?,
+                    });
+                }
+                source.append_encoded(config, &chunks, TimeRange { start, end })?;
+                Some(List((
+                    source.initial_duration(&kind).unwrap_or(f64::NAN),
+                    Vec::<String>::new(),
+                )))
+            },
+        )?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
         "__appendMedia",
         Function::new(
             ctx.clone(),

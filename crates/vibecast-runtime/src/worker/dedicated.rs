@@ -31,6 +31,7 @@ impl Page {
                     ctx.eval::<(), _>(include_str!("../browser.js"))?;
                     ctx.eval::<(), _>(include_str!("../fetch.js"))?;
                     ctx.eval::<(), _>(include_str!("../managed_mse.js"))?;
+                    ctx.eval::<(), _>(include_str!("../chunks.js"))?;
                     ctx.eval::<(), _>(include_str!("media.js"))
                 })?,
             )?;

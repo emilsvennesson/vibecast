@@ -66,6 +66,7 @@
     if (!service) globalThis.onconnect = null;
     else delete globalThis.close;
     delete globalThis.MediaSourceHandle;
+    delete globalThis.__installChunks;
     delete globalThis.__mediaBytes;
   }
   delete globalThis.__installWorkerMedia;

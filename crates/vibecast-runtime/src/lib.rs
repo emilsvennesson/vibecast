@@ -1707,6 +1707,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn encoded_opus_batches_snapshot_data_abort_and_validate_in_both_realms() {
+        let script = r#"
+          async function check(source) {
+            const config = {audioConfig:{codec:"opus",numberOfChannels:2,sampleRate:48000}};
+            const buffer=source.addSourceBuffer(config);
+            const bytes = Uint8Array.of(0,0xfc,0xff,0xfe,0);
+            const init = {data:bytes.subarray(1,4),type:"key",timestamp:0,duration:20000};
+            const first = new EncodedAudioChunk(init);
+            const video = new EncodedVideoChunk(init);
+            const second = new EncodedAudioChunk({...init,timestamp:20000,transfer:[bytes.buffer]});
+            if (bytes.length || first.byteLength !== 3 || second.timestamp !== 20000) throw Error("snapshot");
+            const copy = new Uint8Array(4);
+            first.copyTo(copy.subarray(1));
+            if (copy.join() !== "0,252,255,254") throw Error("copy");
+            try { await buffer.appendEncodedChunks([first,video]); throw Error("mixed"); }
+            catch(e) { if (e.name !== "TypeError" || buffer.updating) throw e; }
+            const pending = buffer.appendEncodedChunks(first);
+            if (!buffer.updating) throw Error("not pending");
+            buffer.abort();
+            try { await pending; throw Error("abort"); }
+            catch(e) { if (e.name !== "AbortError" || buffer.buffered.length) throw e; }
+            await buffer.appendEncodedChunks([first,second]);
+            if (buffer.updating || buffer.buffered.end(0) !== 0.04) throw Error("range");
+            buffer.changeType('audio/mp4; codecs="opus"');
+            try { await buffer.appendEncodedChunks(first); throw Error("container"); }
+            catch(e) { if (e.name !== "InvalidStateError") throw e; }
+            buffer.changeType(config);
+            await buffer.appendEncodedChunks(first);
+          }
+          if (typeof window==="undefined") {
+            const source=new MediaSource();
+            source.onsourceopen=()=>check(source).then(()=>postMessage("done"),e=>postMessage("failed"));
+            postMessage(source.handle,[source.handle]);
+          } else {
+            const c=cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+              const video=document.createElement("video");
+              const source=new MediaSource();
+              const opened=new Promise(resolve=>source.onsourceopen=resolve);
+              video.src=URL.createObjectURL(source);
+              await opened;
+              await check(source);
+              const worker = new Worker("/worker.js");
+              await new Promise((resolve,reject)=>{
+                worker.onerror=reject;
+                worker.onmessage=({data})=>{
+                  if (data==="done") resolve();
+                  else if (data==="failed") reject(Error());
+                  else video.srcObject=data;
+                };
+              });
+              worker.terminate();
+              r.media.contentUrl="https://cdn.example/ok";
+              return r;
+            });
+            c.start();
+          }
+        "#;
+        let (server, resolver) = fixture(script).await;
+        Mock::given(path("/worker.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(script))
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare(
+                "ABCDEF01",
+                &vibecast_sdk::PlayerCapabilities {
+                    audio_codecs: vec!["opus".into()],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url(),
+            Some("https://cdn.example/ok")
+        );
+    }
+
+    #[tokio::test]
     async fn mse_rejects_shared_and_resizable_buffer_sources_before_updating() {
         let script = r#"
           function check(source) {

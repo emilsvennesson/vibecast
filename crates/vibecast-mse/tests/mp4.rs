@@ -625,3 +625,44 @@ fn iamf_preserves_descriptors_and_decoded_samples() {
         assert!(rejected.ranges("audio").is_empty());
     }
 }
+
+#[test]
+#[ignore = "requires ffmpeg"]
+fn encoded_opus_appends_keep_fragment_order_and_sample_count() {
+    use vibecast_mse::{ChunkConfig, EncodedChunk, TimeRange};
+    let source = Presentation::default();
+    for timestamp_us in [0, 20_000] {
+        let chunk = EncodedChunk {
+            key: true,
+            timestamp_us,
+            duration_us: 20_000,
+            data: vec![0xfc, 0xff, 0xfe],
+        };
+        source
+            .append_encoded(
+                ChunkConfig::Opus { channels: 2 },
+                &[chunk],
+                TimeRange { start: 0., end: 1. },
+            )
+            .unwrap();
+    }
+    source.end().unwrap();
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let rep = doc
+        .descendants()
+        .find(|n| n.has_tag_name("Representation"))
+        .unwrap();
+    let output = representation_bytes(&source, rep);
+    assert_eq!(common::pcm("mov", &output).len(), 2 * 960 * 2 * 4);
+    let mut input = output.as_slice();
+    Ftyp::decode(&mut input).unwrap();
+    Moov::decode(&mut input).unwrap();
+    for expected in [1, 2] {
+        let moof = mp4_atom::Moof::decode(&mut input).unwrap();
+        assert_eq!(moof.mfhd.sequence_number, expected);
+        let header = mp4_atom::Header::decode(&mut input).unwrap();
+        input = &input[header.size.unwrap()..];
+    }
+    assert!(input.is_empty());
+}

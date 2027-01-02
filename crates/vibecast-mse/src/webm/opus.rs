@@ -1,6 +1,7 @@
 //! Preserve the Opus 48 kHz sample clock across coarse WebM timestamps.
+use super::remux::opus_samples as samples;
 use super::{remux, Bytes, Detected, MkvReader, MkvTrack, Packet, TrunEntry};
-use mp4_atom::{Audio, Codec, Dops, Opus};
+use mp4_atom::Dops;
 use symphonia_common::xiph::audio::opus::OpusHead;
 use symphonia_core::{
     codecs::audio::well_known::CODEC_ID_OPUS, formats::FormatReader, io::BufReader,
@@ -23,21 +24,12 @@ pub(super) fn initialization(mkv: &MkvReader<'_>, track: &MkvTrack) -> Option<(B
     }
     let head = OpusHead::read(&mut BufReader::new(extra), 1).ok()?;
     let channels = u8::try_from(head.channels.count()).ok()?;
-    let codec = Codec::Opus(Opus {
-        audio: Audio {
-            data_reference_index: 1,
-            channel_count: channels.into(),
-            sample_size: 16,
-            sample_rate: 48000u16.into(),
-        },
-        dops: Dops {
-            output_channel_count: channels,
-            pre_skip: head.pre_skip,
-            input_sample_rate: head.original_sample_rate,
-            output_gain: head.gain,
-            channel_mapping: None,
-        },
-        btrt: None,
+    let codec = remux::opus(Dops {
+        output_channel_count: channels,
+        pre_skip: head.pre_skip,
+        input_sample_rate: head.original_sample_rate,
+        output_gain: head.gain,
+        channel_mapping: None,
     });
     let base = track.time_base?;
     if base.numer.get() != 1 {
@@ -57,23 +49,6 @@ pub(super) fn initialization(mkv: &MkvReader<'_>, track: &MkvTrack) -> Option<(B
             next: None,
         }),
     ))
-}
-
-// RFC 6716 §3.1. WebM BlockDuration is optional and rounded to whole ticks.
-fn samples(data: &[u8]) -> Option<u32> {
-    let config = data.first()? >> 3;
-    let frame = match config {
-        0..=11 => [480, 960, 1920, 2880][usize::from(config & 3)],
-        12..=15 => [480, 960][usize::from(config & 1)],
-        _ => 120 << (config & 3),
-    };
-    let count = match data[0] & 3 {
-        0 => 1,
-        1 | 2 => 2,
-        _ => data.get(1)? & 63,
-    };
-    let n = frame * u32::from(count);
-    (1..=5760).contains(&n).then_some(n)
 }
 
 fn end_padding(cluster: &[u8], audio: u32) -> Option<u32> {

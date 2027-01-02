@@ -43,6 +43,23 @@ order assertion. Its first `updateend` listener registers a `test.step_func`
 wrapper and attempts to remove the inner function, leaving the wrapper
 registered for the second append.
 
+Run the tentative clear WebCodecs tests with
+
+```sh
+python3 tools/wpt/mse.py --decode \
+  mse-for-webcodecs/tentative/mediasource-webcodecs-addsourcebuffer.html \
+  mse-for-webcodecs/tentative/mediasource-webcodecs-appendencodedchunks-play.html
+cargo test --locked -p vibecast-mse --test mp4 encoded_opus -- --ignored
+```
+
+The configuration page expects `TypeError` for `addSourceBuffer(null)` in
+three source states. The core `mediasource-addsourcebuffer.html` test requires
+`NotSupportedError` for the same call on an open MediaSource. Vibecast preserves the
+core behavior. The playback page decodes ten VP9 frames. The Rust test checks
+fragment numbering across separate appends and uses FFmpeg to count decoded
+Opus samples. The encrypted tentative page needs Web Crypto
+`subtle.importKey` and encrypted chunk support.
+
 The headless player advertises the Simple profile IAMF Opus codec. Run
 `python3 tools/wpt/mse.py --decode mediasource-iamf-playback.html` with an
 IAMF-capable FFprobe. The vendor script dispatches a synthetic click on

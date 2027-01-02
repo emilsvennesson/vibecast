@@ -1059,6 +1059,7 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("media_tracks.js"))?;
         ctx.eval::<(), _>(include_str!("text_tracks.js"))?;
         ctx.eval::<(), _>(include_str!("managed_mse.js"))?;
+        ctx.eval::<(), _>(include_str!("chunks.js"))?;
         ctx.eval::<(), _>(include_str!("mse.js"))?;
         let fire: Function = ctx.globals().get("__fireEvent")?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;

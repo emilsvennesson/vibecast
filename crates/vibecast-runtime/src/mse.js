@@ -3,6 +3,9 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   const encrypted = __encryptedMedia, waitingForKeys = new WeakSet();
   delete globalThis.__encryptedMedia;
   const mediaBytes = __mediaBytes;
+  const chunks = __installChunks(mediaBytes), appendChunks = __appendChunks;
+  delete globalThis.__installChunks;
+  delete globalThis.__appendChunks;
   const lookup = __objectURL, create = __openMedia, append = __appendMedia, end = __endMedia;
   const entries = ["avc1","avc3","hvc1","hev1","vp08","vp09","av01"].filter(c=>canDisplayType("video/mp4",c));
   const iamf = audioCodecs.filter(c=>c.toLowerCase().startsWith("iamf.") && canDisplayType("audio/mp4",c));
@@ -236,6 +239,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     managed.monitor(source);
   }
   const cancel = Symbol(), snapshot = Symbol();
+  let appendBatch;
   class SourceBuffer extends EventTarget {
     #removing = false;
     #pending = 0;
@@ -288,6 +292,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       this.#end = end;
     }
     #input;
+    #config;
+    #completion;
     constructor(key = null,source,kind,type) {
       super();
       if (key !== internal) throw TypeError("Illegal constructor");
@@ -296,8 +302,9 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       this.#setInput(type);
     }
     #setInput(type) {
-      const mime = type.trim().toLowerCase();
-      this.#input = mime === "audio/aac" ? "adts" : mime === "audio/mpeg" ? "mp3" : webmCodec(type);
+      this.#config = typeof type === "object" ? type : null;
+      const mime = (this.#config?.mime ?? type).trim().toLowerCase();
+      this.#input = mime === "audio/aac" ? "adts" : mime === "audio/mpeg" ? "mp3" : webmCodec(mime);
       if (this.#input === "adts" || this.#input === "mp3") {
         timing(this.source.id,this.kind,true,null);
         this.#mode = "sequence";
@@ -305,7 +312,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     }
     changeType(type) {
       if (!arguments.length) throw TypeError();
-      type = `${type}`;
+      const config = chunks.config(type);
+      type = config?.mime ?? String(type);
       if (!type) throw TypeError();
       this.#check();
       // Bare video/mp4 accepts either one video track or a multiplexed
@@ -318,7 +326,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
         throw new DOMException("Unsupported media configuration","NotSupportedError");
       this.#reopen();
       changeType(this.source.id,this.kind);
-      this.#setInput(type);
+      this.#setInput(config ?? type);
     }
     abort() {
       if (this.source.readyState !== "open" || this.#removing || ![...this.source.sourceBuffers].includes(this)) throw invalidState();
@@ -334,6 +342,11 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       this.#pending = 0;
       if (this.updating) {
         this.#updating = false;
+        if (this.#completion) {
+          this.#completion.reject(new DOMException("Append cancelled","AbortError"));
+          this.#completion = null;
+          return;
+        }
         queue(this,"abort");
         queue(this,"updateend");
       }
@@ -353,11 +366,26 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     }
     appendBuffer(data) {
       const bytes = mediaBytes(data);
+      if (this.#config) throw invalidState();
+      this.#append(bytes.length,bytes);
+    }
+    async appendEncodedChunks(input) {
+      const batch = chunks.batch(input,this.kind);
+      return this.#appendBatch(batch);
+    }
+    #appendBatch({size,records}) {
+      if (!this.#config) throw invalidState();
+      return new Promise((resolve,reject)=>{
+        this.#append(size,records,{resolve,reject});
+      });
+    }
+    static { appendBatch = (buffer,batch)=>buffer.#appendBatch(batch); }
+    #append(size,data,completion=null) {
       this.#check();
       if (this.source.element.error) throw invalidState();
       const source = this.source;
-      const incoming = pending + bytes.byteLength;
-      if (bytes.byteLength > 16*1024*1024) throw new QuotaExceededError("Append too large");
+      const incoming = pending + size;
+      if (size > 16*1024*1024) throw new QuotaExceededError("Append too large");
       const time = position(source.element);
       let evicted = makeRoom(source.id,incoming,time);
       if (evicted == null && presentations.size > 1 && reclaim())
@@ -366,11 +394,14 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
         throw new QuotaExceededError("Insufficient space for media");
       }
       if (evicted) updateRanges(source);
-      const encoded = bytes.toBase64();
-      this.#pending = bytes.byteLength;
-      pending += bytes.byteLength;
+      const encoded = this.#config ? data : data.toBase64();
+      this.#completion = completion;
+      this.#pending = size;
+      pending += size;
       this.#update(()=>{
-        const result = append(source.id,this.kind,encoded,this.#start,this.#end,this.#input);
+        const result = this.#config
+          ? appendChunks(source.id,this.kind,this.#config.parameter,encoded,this.#start,this.#end)
+          : append(source.id,this.kind,encoded,this.#start,this.#end,this.#input);
         if (!result) return false;
         const [duration,groups] = result;
         const element = source.element;
@@ -409,7 +440,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       this.#updating = true;
       // Let timers and network callbacks run between successive appends.
       // A synchronous abort cancels the work, not the queued event.
-      queue(this,"updatestart");
+      if (!this.#completion) queue(this,"updatestart");
       scheduleMedia(() => {
         if (generation !== this.#generation) return;
         const ok = action();
@@ -418,6 +449,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
         pending -= this.#pending;
         this.#pending = 0;
         this.#updating = false;
+        const completion = this.#completion;
+        this.#completion = null;
         if (ok) {
           updateRanges(this.source);
           updateReadiness(this.source);
@@ -425,11 +458,15 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
         }
         if (appendFailed) {
           append(source.id,this.kind,null,0,Infinity,null);
-          queue(this,"error");
-          queue(this,"updateend");
+          if (completion) completion.reject(new DOMException("Invalid encoded data","SyntaxError"));
+          else {
+            queue(this,"error");
+            queue(this,"updateend");
+          }
           fail(source,"decode");
           return;
         }
+        if (completion) return completion.resolve();
         queue(this,ok ? "update" : "error");
         queue(this,"updateend");
       });
@@ -553,14 +590,15 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     addSourceBuffer(type) {
       if (!(#buffers in this)) throw TypeError();
       if (!arguments.length || type === "") throw TypeError();
-      const kind = bufferKind(type);
+      const config = chunks.config(type);
+      const kind = bufferKind(config?.mime ?? type);
       if (!kind) throw new DOMException("Unsupported media configuration","NotSupportedError");
       if (this.sent || [...this.sourceBuffers].some(b => kind === "mux" || b.kind === "mux" || b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
       if (!MediaSource.#hasBufferSlot() && !(reclaim() && MediaSource.#hasBufferSlot()))
         throw new QuotaExceededError("Too many source buffers");
       if (this.readyState !== "open") throw invalidState();
       const BufferType = this instanceof managed.ManagedMediaSource ? managed.ManagedSourceBuffer : SourceBuffer;
-      const buffer = new BufferType(internal,this,kind,type);
+      const buffer = new BufferType(internal,this,kind,config ?? type);
       changeList(this.sourceBuffers,this.sourceBuffers.length,0,buffer);
       return buffer;
     }
@@ -908,5 +946,5 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     queue(el,"error");
   }
   const element = id => presentations.get(id)?.deref()?.element;
-  return {element,play,pause,keysChanged,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release,playerFailed};
+  return {appendBatch,element,play,pause,keysChanged,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release,playerFailed};
 };
