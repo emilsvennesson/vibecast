@@ -2632,7 +2632,7 @@ mod tests {
               if(data.length!==72000 || data[71999]!==255) throw Error("bytes");
               data[71999]=0;
             };
-            await read("/clip");
+            await Promise.all(Array.from({length:48},()=>read("/clip")));
             for(let i=0;i<34;i++) {
               const data=await new Promise((resolve,reject)=>{
                 const x=new XMLHttpRequest();
@@ -2662,8 +2662,7 @@ mod tests {
             if(partial.status!==206 || (await partial.arrayBuffer()).byteLength!==2)
               throw Error("range");
             for(const path of ["/vary","/stale","/private","/cookie"]) {
-              await read(path);
-              await read(path);
+              await Promise.all([read(path),read(path)]);
             }
             await read("/clip");
             r.media.contentUrl="https://cdn.example/ok";
@@ -2898,6 +2897,14 @@ mod tests {
               return response.text();
             }));
             if (burst.some(value=>value!=="done")) throw Error();
+            for(const index of [0,1]) {
+              const stop=new AbortController();
+              const pair=[0,1].map(i=>fetch("/pair",i===index?{signal:stop.signal}:{})
+                .then(response=>response.text()).catch(e=>e));
+              stop.abort("cancelled");
+              const values=await Promise.all(pair);
+              if(values[index]!=="cancelled" || values[1-index]!=="done") throw Error();
+            }
             const xhr=new XMLHttpRequest();
             const events=[];
             for(const type of ["abort","loadend","timeout","load","error"])
@@ -2941,6 +2948,12 @@ mod tests {
         Mock::given(path("/small"))
             .respond_with(ResponseTemplate::new(200).set_body_string("done"))
             .expect(12)
+            .mount(&server)
+            .await;
+        // An abort can race delivery to the server. Both surviving readers must finish.
+        Mock::given(path("/pair"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("done"))
+            .expect(2..=4)
             .mount(&server)
             .await;
         let session = resolver

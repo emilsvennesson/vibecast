@@ -119,8 +119,8 @@ This mode requires uniquely named callback-style `async_test` cases.
 It checks that each group sees the same list of tests and that WPT scored
 exactly the expected names. The run stops at the first failing or incomplete
 group. Batched results do not count as a full-page pass. The negative
-codec-switch page also passes all 49 cases in one realm with `--serial`
-alone.
+codec-switch page passes all 49 cases in one realm in both concurrent
+and serial runs.
 
 The default mode uses FFprobe on PATH to drive pending playback tests.
 Use `--no-decode` to stop after receiver startup. The runner follows up

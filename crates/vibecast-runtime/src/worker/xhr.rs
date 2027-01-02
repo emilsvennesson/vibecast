@@ -5,7 +5,7 @@ use reqwest::{cookie::CookieStore, header, ResponseBuilderExt};
 use serde_json::json;
 use std::{cell::RefCell, collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
-    sync::{mpsc, Mutex, Semaphore},
+    sync::{mpsc, watch, Mutex, Semaphore},
     task::JoinHandle,
 };
 
@@ -15,10 +15,16 @@ const BINARY_LIMIT: usize = 16 * 1024 * 1024;
 const CACHE_ITEM_LIMIT: usize = 512 * 1024;
 type MediaCache = Mutex<cache::Cache<http::Response<bytes::Bytes>>>;
 
+struct Pending {
+    task: JoinHandle<()>,
+    fill: Option<(url::Url, watch::Receiver<()>)>,
+}
+
 pub(super) struct Requests {
     media: Arc<MediaCache>,
+    network: Arc<Semaphore>,
     slots: Arc<Semaphore>,
-    pending: RefCell<HashMap<u32, JoinHandle<()>>>,
+    pending: RefCell<HashMap<u32, Pending>>,
     tx: mpsc::Sender<Event>,
     rx: Mutex<mpsc::Receiver<Event>>,
 }
@@ -28,6 +34,7 @@ impl Default for Requests {
         let (tx, rx) = mpsc::channel(16);
         Self {
             media: Default::default(),
+            network: Arc::new(Semaphore::new(32)),
             slots: Arc::new(Semaphore::new(8)),
             pending: RefCell::default(),
             tx,
@@ -38,16 +45,16 @@ impl Default for Requests {
 
 impl Drop for Requests {
     fn drop(&mut self) {
-        for (_, task) in self.pending.get_mut().drain() {
-            task.abort();
+        for (_, pending) in self.pending.get_mut().drain() {
+            pending.task.abort();
         }
     }
 }
 
 impl Requests {
     pub(super) fn abort(&self, id: u32) {
-        if let Some(task) = self.pending.borrow_mut().remove(&id) {
-            task.abort();
+        if let Some(pending) = self.pending.borrow_mut().remove(&id) {
+            pending.task.abort();
         }
     }
 
@@ -85,7 +92,7 @@ impl Requests {
         url.set_fragment(None);
 
         if host.expired()
-            || self.pending.borrow().len() >= 32
+            || self.pending.borrow().len() >= 64
             || self.pending.borrow().contains_key(&id)
             || fields.len() > 8192
         {
@@ -114,10 +121,50 @@ impl Requests {
         let slots = self.slots.clone();
         let media = self.media.clone();
         let use_cache = matches!(cache_mode, "default" | "force-cache" | "only-if-cached");
+        let eligible = use_cache
+            && binary
+            && body.is_none()
+            && headers.is_empty()
+            && url.origin() == page
+            && (mode == "omit" || cookies.cookies(&url).is_none());
+        let network = self.network.clone();
         let require_hit = cache_mode == "only-if-cached";
+        let wait = if eligible && !require_hit {
+            self.pending
+                .borrow()
+                .values()
+                .filter_map(|p| p.fill.as_ref())
+                .find(|(key, rx)| *key == url && rx.has_changed().is_ok())
+                .map(|(_, rx)| rx.clone())
+        } else {
+            None
+        };
+        // Readers waiting for the same cache entry need no network slot.
+        // On a miss they must acquire one like any independent request.
+        let reservation = if wait.is_none() && !require_hit {
+            network.clone().try_acquire_owned().ok()
+        } else {
+            None
+        };
+        if !eligible && !require_hit && reservation.is_none() {
+            return Err(Error::Limit);
+        }
+        let (notify, fill) = if eligible && reservation.is_some() {
+            let (tx, rx) = watch::channel(());
+            (Some(tx), Some((url.clone(), rx)))
+        } else {
+            (None, None)
+        };
         let reload = matches!(cache_mode, "reload" | "no-cache");
         let task = host.handle.spawn(async move {
             let result = async {
+                // Dropping the sender on completion or cancellation wakes all
+                // readers. Bound the wait for streams that never finish.
+                let _notify = notify;
+                let mut reservation = reservation;
+                if let Some(mut rx) = wait {
+                    let _ = tokio::time::timeout(Duration::from_millis(250), rx.changed()).await;
+                }
                 // Queue bursts behind active transfers. Aborting the task also
                 // cancels a queued acquisition or releases its in-flight slot.
                 let _permit = slots.acquire().await.map_err(|_| Error::Closed)?;
@@ -146,6 +193,14 @@ impl Requests {
                     }
                     if require_hit {
                         return Err(Error::Fetch);
+                    }
+                    if reservation.is_none() {
+                        reservation = Some(
+                            network
+                                .clone()
+                                .try_acquire_owned()
+                                .map_err(|_| Error::Limit)?,
+                        );
                     }
                     let preflight =
                         cross && (body.is_some() || headers.keys().any(|k| k != header::RANGE));
@@ -246,7 +301,7 @@ impl Requests {
             let event = json!({"type":"xhr","id":id,"done":true,"ok":ok}).to_string();
             let _ = tx.send((id, event, None, true)).await;
         });
-        self.pending.borrow_mut().insert(id, task);
+        self.pending.borrow_mut().insert(id, Pending { task, fill });
         Ok(())
     }
 }

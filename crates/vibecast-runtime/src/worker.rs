@@ -725,6 +725,11 @@ fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
                 .map(|v| rquickjs::TypedArray::<u8>::new_copy(ctx.clone(), v))
                 .transpose()?;
             handler.call::<_, ()>((event, bytes))?;
+            // A continually ready XHR queue must not starve already due tasks.
+            if wait == Some(0) {
+                ctx.drain_jobs().map_err(|_| Error::Script)?;
+                ctx.eval::<(), _>("__tick()")?;
+            }
             break;
         }
     }

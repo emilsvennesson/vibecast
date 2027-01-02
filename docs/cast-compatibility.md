@@ -507,8 +507,9 @@ Fetch also supports `redirect: "error"` and opaque manual redirects.
 The resulting URL is available as `Response.url` or `XMLHttpRequest.responseURL`.
 Script and license downloads retain separate redirect policies.
 
-Each receiver can have 32 outstanding XHRs, with eight transferring at
-once. Aborting a fetch cancels its queued or active XHR. Tests cancel a
+Each receiver can track 64 pending reads including cache readers. At most
+32 can reserve network access and eight can transfer at once. Aborting a
+fetch cancels its queued or active XHR. Tests cancel a
 burst of twelve requests, complete a second burst, expire a slow XHR,
 abort during binary progress and reuse the
 same object without completing it with bytes from an earlier request.
@@ -633,7 +634,12 @@ Binary fetch and XHR share a separate per-document media cache with the
 same freshness policy, 32-entry limit and 4 MiB budget. Only complete,
 same-origin MP4, WebM, MP3 and AAC responses with a known length up to
 512 KiB qualify. The receiver streams the first download immediately and
-stores it after successful completion. A hit returns fresh JS buffers
+stores it after successful completion. Concurrent readers of the same URL
+can wait up to 250 ms for that entry before checking the cache again.
+They recheck cookies and freshness independently. A miss still needs a
+network reservation and counts against the request budget. Cancelling one
+reader leaves the others running. A test exercises 48 simultaneous reads
+of one fresh clip with a single download. A hit returns fresh JS buffers
 without charging another network request. Range requests, custom headers,
 cookies, redirects and `cache: "no-store"` bypass reuse. A successful POST
 invalidates cached media at its URL. Manifest and license proxy requests
