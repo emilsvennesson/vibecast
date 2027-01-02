@@ -123,9 +123,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
   }
   function start(source) {
     const el = source.element;
-    if (el.error || !source.requested || source.sent || queuedSeeks.has(el) || !el.buffered.length ||
-        ![...source.sourceBuffers].every(initialized)) return;
-    if ((el.seeking || source.refill != null) && !bufferedAtPlayhead(el)) return;
+    if (el.error || !source.requested || source.sent || queuedSeeks.has(el) ||
+        !bufferedAtPlayhead(el) || ![...source.sourceBuffers].every(initialized)) return;
     if (el.seeking) el._time = seekTarget(el);
     source.sent = true;
     load(el,source.id,source.duration,source.refill);

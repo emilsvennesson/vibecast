@@ -701,7 +701,11 @@ pending request with `AbortError`.
 `endOfStream()` updates duration to the highest buffered end. A continuous
 tail from the playhead can trigger `canplaythrough`. The readiness check
 allows up to one second of initial track skew while preserving the actual
-buffered timestamps. Network and decode failures expose `MediaError` on
+buffered timestamps. When only later fragments are available beyond that
+allowance, a pending play request waits for data at the playhead or a
+seek into buffered media before opening the player.
+
+Network and decode failures expose `MediaError` on
 the affected element. Before metadata, either failure reports an
 unsupported source and detaches it. After metadata, the source remains
 ended and rejects additional appends. A failed parse also signals
@@ -931,8 +935,7 @@ Android TV.
 
 - Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
-  work on reordered frames, rendered audio splice timing,
-  initial gaps and error recovery.
+  work on reordered frames, rendered audio splice timing and error recovery.
   Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide

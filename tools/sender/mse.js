@@ -248,6 +248,17 @@ context.addCustomMessageListener(namespace,async event=>{
       await append(secondary,await (await fetch("/"+header)).arrayBuffer());
       if (metadata !== 1 || audio.readyState !== audio.HAVE_METADATA || Number.isNaN(other.duration))
         throw Error("metadata before playback");
+      step = "start with a future fragment";
+      const pending = audio.play();
+      const later = await (await fetch("/"+second)).arrayBuffer();
+      await append(secondary,later);
+      if (audio.readyState !== audio.HAVE_METADATA || audio.currentTime !== 0 ||
+          secondary.buffered.start(0) <= 1) throw Error("skipped initial gap");
+      audio.pause();
+      if (await pending.then(()=>"resolved",error=>error.name) !== "AbortError")
+        throw Error("played without the first fragment");
+      await update(secondary,()=>secondary.remove(0,Infinity));
+      step = "paused readiness";
       const readiness = [];
       for (const name of ["loadeddata","canplay","seeking","seeked"])
         audio.addEventListener(name,()=>readiness.push(name));
@@ -272,7 +283,7 @@ context.addCustomMessageListener(namespace,async event=>{
       await Promise.resolve();
       if (audio.readyState !== audio.HAVE_METADATA || readiness.at(-1) !== "seeking")
         throw Error("unbuffered seek");
-      await append(secondary,await (await fetch("/"+second)).arrayBuffer());
+      await append(secondary,later);
       if (audio.seeking || !audio.paused || audio.currentTime !== 3 ||
           audio.readyState < audio.HAVE_CURRENT_DATA ||
           readiness.join() !== "loadeddata,canplay,seeking,canplay,seeked")
