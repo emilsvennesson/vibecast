@@ -43,6 +43,17 @@ class Origin(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def do_POST(self):
+        if self.server.page != "/eme" or self.path != "/eme-license" or self.headers.get("Content-Length") != "1":
+            return self.send_error(400)
+        challenge = self.rfile.read(1)
+        if challenge not in (b"A", b"B", b"C"):
+            return self.send_error(400)
+        self.send_response(200)
+        self.send_header("Content-Length", "1")
+        self.end_headers()
+        self.wfile.write(challenge.lower())
+
     def do_GET(self):
         root = self.server.root
         mime = "application/json"
@@ -1963,7 +1974,7 @@ def run(
                 raise SystemExit("eme requires the headless test player")
             import eme
             origin.page = "/eme"
-            origin.eme_profiles = [eme.PROFILE]
+            origin.eme_profiles = [eme.PROFILE, eme.PERSISTENT]
         elif name == "mse-cenc":
             if chrome or kodi or android:
                 raise SystemExit("mse-cenc requires the headless test player")

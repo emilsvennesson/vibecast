@@ -24,6 +24,28 @@ pub trait Connection {
     rename_all_fields = "camelCase"
 )]
 pub enum Operation {
+    GenerateRequest {
+        keys_id: u32,
+        handle: u32,
+        session_type: SessionType,
+        init_data_type: String,
+        init_data: String,
+    },
+    Load {
+        keys_id: u32,
+        handle: u32,
+        session_id: String,
+    },
+    Update {
+        handle: u32,
+        response: String,
+    },
+    Close {
+        handle: u32,
+    },
+    Remove {
+        handle: u32,
+    },
     CreateMediaKeys {
         keys_id: u32,
         key_system: String,
@@ -54,6 +76,10 @@ pub struct Reply {
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum Outcome {
     Done,
+    Session(String),
+    Loaded(bool),
+    /// Unsolicited events use request ID zero, never a command ID.
+    Event(SessionEvent),
     Certificate(bool),
     Policy(KeyStatus),
     Error(Failure),
@@ -89,4 +115,56 @@ impl std::fmt::Debug for Reply {
             .field("request_id", &self.request_id)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionType {
+    Temporary,
+    PersistentLicense,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MessageType {
+    LicenseRequest,
+    LicenseRenewal,
+    LicenseRelease,
+    IndividualizationRequest,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseReason {
+    InternalError,
+    ClosedByApplication,
+    ReleaseAcknowledged,
+    HardwareContextReset,
+    ResourceEvicted,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "name",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SessionEvent {
+    Message {
+        handle: u32,
+        message_type: MessageType,
+        message: String,
+    },
+    Statuses {
+        handle: u32,
+        entries: Vec<(String, KeyStatus)>,
+    },
+    Expiration {
+        handle: u32,
+        expiration: Option<f64>,
+    },
+    Closed {
+        handle: u32,
+        reason: CloseReason,
+    },
 }

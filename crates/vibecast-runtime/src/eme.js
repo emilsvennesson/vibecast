@@ -1,5 +1,5 @@
 // Expose EME only to secure Window contexts. The host owns the profiles.
-((select,send,receive) => {
+((select,send,receive,installSessions,fire) => {
   const internal = Symbol();
   const pending = new Map(), handles = new WeakMap(), attachments = new WeakMap();
   const elements = new WeakMap(), attaching = new WeakSet(), owners = new WeakMap();
@@ -14,14 +14,35 @@
     if (outcome.type === entry.expected) entry.resolve(outcome.value);
     else entry.reject(fail(outcome.type === "error" ? outcome.value : "OperationError"));
   }
+  function encode(input) {
+    const view = ArrayBuffer.isView(input);
+    const buffer = view ? input.buffer : input;
+    if (!(buffer instanceof ArrayBuffer) || buffer.resizable || !input.byteLength)
+      throw TypeError("Expected nonempty binary data");
+    if (input.byteLength > 1024*1024) throw fail("QuotaExceededError");
+    return (view ? new Uint8Array(buffer,input.byteOffset,input.byteLength) : new Uint8Array(buffer)).toBase64();
+  }
+  function cancel(handle,reason) {
+    for (const [id,entry] of pending) {
+      if (handle !== undefined && entry.handle !== handle) continue;
+      if (entry.name === "close" && reason === "closed-by-application") finish(id,{type:"done"});
+      else finish(id,{type:"error",value:"AbortError"});
+    }
+  }
+  const sessions = installSessions({internal,request,fail,encode,cancel,fire});
   const parse = JSON.parse;
+  globalThis.__emeActive = sessions.active;
   globalThis.__emePending = () => pending.size > 0;
   globalThis.__emeEvent = () => {
     const data = receive();
     if (!data) return;
     const reply = parse(data);
-    if (reply) finish(reply.requestId,reply.result);
-    else for (const id of pending.keys()) finish(id,{type:"error",value:"AbortError"});
+    if (!reply) {
+      cancel();
+      sessions.disconnect();
+    } else if (reply.requestId === 0 && reply.result.type === "event") {
+      sessions.event(reply.result.value);
+    } else finish(reply.requestId,reply.result);
   };
   function request(operation,expected="done") {
     return new Promise((resolve,reject) => {
@@ -29,26 +50,28 @@
       const id = nextRequest++;
       const data = JSON.stringify(operation);
       const timer = setTimeout(()=>finish(id,{type:"error",value:"AbortError"}),5000);
-      pending.set(id,{resolve,reject,expected,timer});
+      pending.set(id,{resolve,reject,expected,timer,handle:operation.handle,name:operation.name});
       if (!send(id,data)) finish(id,{type:"error",value:"NotSupportedError"});
     });
   }
   class MediaKeys {
-    constructor(token = null, id) {
+    #types;
+    constructor(token = null, id, types) {
       if (token !== internal) throw TypeError("Illegal constructor");
       handles.set(this,id);
+      this.#types = types;
+    }
+    createSession(sessionType="temporary") {
+      const type = string(sessionType);
+      if (!["temporary","persistent-license"].includes(type)) throw TypeError("Invalid session type");
+      if (!this.#types.includes(type)) throw fail("NotSupportedError");
+      return sessions.create(handles.get(this),type);
     }
     get [Symbol.toStringTag]() { return "MediaKeys"; }
     async setServerCertificate(certificate) {
       const keysId = handles.get(this);
       if (!keysId) throw TypeError("Invalid MediaKeys receiver");
-      const view = ArrayBuffer.isView(certificate);
-      const buffer = view ? certificate.buffer : certificate;
-      if (!(buffer instanceof ArrayBuffer) || buffer.resizable || !certificate.byteLength)
-        throw TypeError("Expected a nonempty certificate");
-      if (certificate.byteLength > 1024*1024) throw fail("QuotaExceededError");
-      const bytes = view ? new Uint8Array(buffer,certificate.byteOffset,certificate.byteLength) : new Uint8Array(buffer);
-      return request({name:"setServerCertificate",keysId,certificate:bytes.toBase64()},"certificate");
+      return request({name:"setServerCertificate",keysId,certificate:encode(certificate)},"certificate");
     }
     async getStatusForPolicy(policy={}) {
       const keysId = handles.get(this);
@@ -98,12 +121,12 @@
     getConfiguration() { return JSON.parse(this.#configuration); }
     async createMediaKeys() {
       const keysId = nextHandle++;
-      await request({name:"createMediaKeys",keysId,keySystem:this.#system,configuration:this.getConfiguration()});
-      return new MediaKeys(internal,keysId);
+      await request({name:"createMediaKeys",keysId,keySystem:this.#system,configuration:parse(this.#configuration)});
+      return new MediaKeys(internal,keysId,parse(this.#configuration).sessionTypes);
     }
     get [Symbol.toStringTag]() { return "MediaKeySystemAccess"; }
   }
-  for (const Type of [MediaKeySystemAccess,MediaKeys]) {
+  for (const Type of [MediaKeySystemAccess,MediaKeys,...sessions.types]) {
     Object.defineProperty(globalThis,Type.name,{value:Type,writable:true,configurable:true});
     for (const key of Object.getOwnPropertyNames(Type.prototype)) {
       if (key !== "constructor") Object.defineProperty(Type.prototype,key,{enumerable:true});

@@ -35,7 +35,7 @@ impl Host {
     }
 }
 
-pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> Result<()> {
+pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>, fire: Function<'js>) -> Result<()> {
     let profiles = host.eme_profiles.clone();
     let select = Function::new(ctx.clone(), move |system: String, json: String| {
         let candidates: Vec<vibecast_eme::Configuration> = serde_json::from_str(&json).ok()?;
@@ -85,6 +85,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> Result<()> {
     let install: Function = ctx.eval(include_str!("../eme.js"))?;
     let owner = host.clone();
     let receive = Function::new(ctx.clone(), move || owner.eme.response.take())?;
-    install.call::<_, ()>((select, send, receive))?;
+    let sessions: Function = ctx.eval(include_str!("../eme-session.js"))?;
+    install.call::<_, ()>((select, send, receive, sessions, fire))?;
     Ok(())
 }

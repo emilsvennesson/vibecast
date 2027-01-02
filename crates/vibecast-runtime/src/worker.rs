@@ -721,7 +721,10 @@ fn suspend<'js>(
 
 fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
     let wait = ctx.eval::<Option<u64>, _>("__delay()")?;
-    if wait.is_none() && !host.xhr.active() {
+    if wait.is_none()
+        && !host.xhr.active()
+        && !ctx.eval::<bool, _>("globalThis.__emeActive?.() ?? false")?
+    {
         return Err(Error::Script);
     }
     let until = Instant::now() + Duration::from_millis(wait.unwrap_or(8000).clamp(1, 8000));
@@ -981,11 +984,12 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("text_tracks.js"))?;
         ctx.eval::<(), _>(include_str!("managed_mse.js"))?;
         ctx.eval::<(), _>(include_str!("mse.js"))?;
+        let fire: Function = ctx.globals().get("__fireEvent")?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;
         let secure = secure_context(&host.page);
         ctx.globals().set("isSecureContext", secure)?;
         if secure {
-            eme::install(&ctx, &host)?;
+            eme::install(&ctx, &host, fire)?;
         }
         Ok(Persistent::save(&ctx, provide))
     })?;

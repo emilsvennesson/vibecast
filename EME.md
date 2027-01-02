@@ -3,9 +3,10 @@
 **Status** — The [CENC tests](crates/vibecast-mse/tests/cenc.rs) cover step 1
 for separate and multiplexed AAC and AVC from WPT through generated DASH.
 Step 3 includes initialization data events, configuration selection and
-player-backed MediaKeys operations.
+player-backed MediaKeys and MediaKeySession operations. Step 4 has
+headless coverage using a simulated player and a loopback license service.
 Step 2 needs a player CDM and remains unverified under headless testing.
-MediaKeySession and production player adapters remain pending.
+Direct EME support in production player adapters remains pending.
 
 ## Current MP4 coverage
 
@@ -70,8 +71,9 @@ Only single-codec capability entries are currently supported.
 The WPT player supplies a synthetic Clear Key negotiation profile for
 temporary CENC sessions with AVC and AAC. Production players currently
 advertise license forwarding only. No direct profiles are enabled for them,
-so well-formed access requests reject with `NotSupportedError`. The test
-profile has no connection, so `createMediaKeys()` also rejects there.
+so well-formed access requests reject with `NotSupportedError`. The [WPT player](crates/vibecast-runtime/src/worker/wpt/eme.rs)
+simulates temporary session creation and key ID requests. It cannot install
+a license or decrypt samples.
 
 ## Direct MediaKeys transport
 
@@ -88,6 +90,25 @@ and a `reply` containing `requestId` and `result`.
 | `setMediaKeys` | `done` after attaching or detaching on the indicated element |
 | `setServerCertificate` | `certificate` with the CDM's boolean result |
 | `getStatusForPolicy` | `policy` with the CDM's key status |
+| `generateRequest` | `session` with the CDM-assigned session ID |
+| `load` | `loaded` with a boolean indicating whether the persistent session exists |
+| `update`, `remove`, `close` | `done` after the matching operation succeeds |
+
+The [session binding](crates/vibecast-runtime/src/eme-session.js) assigns
+each session a document-local numeric `handle`. Players must check the
+negotiated session types and isolate persistent data by origin. Send the
+creation or load reply before events for the handle. Unsolicited events
+use `requestId` zero and result type `event`. The value carries `handle`
+and an event name.
+
+- `message` carries a `messageType` and base64 `message`. The receiver
+  application chooses its license endpoint and calls `update` with the response.
+- `statuses` replaces the status map with `entries` of base64 key IDs and
+  status strings. Only the player reports whether keys are usable.
+- `expiration` supplies milliseconds since the Unix epoch or null for unknown.
+- `closed` supplies the CDM closure reason. This clears statuses, resolves
+  `closed` and cancels outstanding updates. Late replies and events for
+  retired handles are ignored.
 
 Failures carry an enumerated error name. Failed attachment leaves the
 previous mapping intact. The runtime allows 32 outstanding requests per
@@ -96,8 +117,9 @@ handles on `emeRelease` or socket loss. A document can request keys before
 Cast launch completes, so replies travel independently of playback reports.
 
 Run `uv run --locked sender.py test eme` from `tools/sender` to check
-startup, reply correlation, attachment rollback and release over the
-player WebSocket. The simulated player never decrypts media.
+startup, concurrent session requests before playback, license rejection
+after HTTP success, renewal, key status rotation, persistent load, cancellation,
+attachment rollback and release over the player WebSocket. The simulated player never decrypts media.
 
 ## Decision
 
@@ -116,7 +138,7 @@ media on the playback device. Vibecast never needs the content keys.
 | Component | Responsibility |
 | --- | --- |
 | `vibecast-mse` | Preserve encrypted samples, timing, key IDs, initialization data and encryption metadata through buffering and DASH generation. |
-| [`vibecast-eme`](crates/vibecast-eme/src/lib.rs) | Select the first supported configuration using the player's joint capabilities. Define typed player commands and replies. Session state remains pending. |
+| [`vibecast-eme`](crates/vibecast-eme/src/lib.rs) | Select the first supported configuration using the player's joint capabilities. Define typed player commands and replies. The JavaScript binding owns per-document session state. |
 | `vibecast-runtime` | Expose EME objects to receiver JavaScript and connect media elements to the selected backend. |
 | Player API and bridge | Advertise capabilities, route license exchanges and carry optional session commands and events. |
 | Player adapters | Translate the generic protocol to local playback and CDM interfaces. |

@@ -1,4 +1,4 @@
-"""A direct-session protocol fixture. No license service or real CDM."""
+"""Simulated player for direct CDM operations with a loopback license fixture."""
 import json
 
 from sender import IDS, launch, send, wait_for
@@ -13,13 +13,23 @@ PROFILE = {
     },
 }
 
+PERSISTENT = {
+    **PROFILE,
+    "configuration": {**PROFILE["configuration"], "persistentState": "required",
+                      "sessionTypes": ["persistent-license"]},
+}
+
 
 def respond(ws, origin):
     document = certificate = keys = None
+    persistent = None
+    pending = {}
+    sessions = {}
     for frame in ws:
         cmd = json.loads(frame)
         if cmd["type"] == "emeRelease":
             assert cmd["documentId"] == document
+            assert not sessions
             origin.released = True
             return
         if cmd["type"] != "eme":
@@ -35,9 +45,60 @@ def respond(ws, origin):
             ws.send(json.dumps({"type": "emeReply", "documentId": target,
                                 "reply": {"requestId": request, "result": result}}))
 
-        if op["name"] == "createMediaKeys":
+        handle = op.get("handle")
+
+        def event(name, target=handle, **data):
+            reply("event", {"name": name, "handle": target, **data}, request=0)
+
+        if op["name"] == "generateRequest":
+            assert op["keysId"] == keys and op["sessionType"] == "temporary"
+            assert op["initDataType"] == "cenc" and op["initData"] in ("AQ==", "Ag==")
+            pending[op["initData"]] = (handle, cmd["requestId"])
+            if len(pending) == 2:
+                for init, name, challenge in [("Ag==", "second", "Qg=="), ("AQ==", "first", "QQ==")]:
+                    target, request = pending[init]
+                    sessions[target] = name
+                    reply("session", name, request)
+                    event("message", target, messageType="license-request", message=challenge)
+        elif op["name"] == "load":
+            assert persistent and op["keysId"] == persistent
+            found = op["sessionId"] == "saved"
+            if found:
+                sessions[handle] = "saved"
+            reply("loaded", found)
+        elif op["name"] == "update":
+            if sessions[handle] == "saved":
+                event("closed", reason="hardware-context-reset")
+                reply("done")  # Late completion cannot revive this session.
+                del sessions[handle]
+            elif sessions[handle] == "second":
+                assert op["response"] == "Yg=="
+                reply("error", "TypeError")
+            elif op["response"] == "YQ==":
+                reply("done")
+                event("expiration", expiration=1234567890000)
+                event("statuses", entries=[["AQ==", "usable"]])
+                event("message", messageType="license-renewal", message="Qw==")
+            else:
+                assert op["response"] == "Yw=="
+                reply("done")
+                event("expiration", expiration=None)
+                event("statuses", entries=[["Ag==", "usable"]])
+        elif op["name"] in ("close", "remove"):
+            closing = op["name"] == "close"
+            assert sessions.pop(handle) == ("first" if closing else "second")
+            if closing:
+                event("closed", reason="closed-by-application")
+            reply("done")
+            if not closing:
+                event("closed", reason="resource-evicted")
+            event("statuses", entries=[["AQ==", "usable"]])
+        elif op["name"] == "createMediaKeys":
             assert op["keySystem"] == PROFILE["keySystem"]
             assert len(op["configuration"]["videoCapabilities"]) == 1
+            if op["configuration"]["sessionTypes"] == ["persistent-license"]:
+                assert op["configuration"]["persistentState"] == "required"
+                persistent = op["keysId"]
             keys = keys or op["keysId"]
             reply("error", "AbortError", target="wrong-document")
             reply("done")
@@ -68,4 +129,4 @@ def exercise(cast, origin):
         cast.unregister_handler(channel)
     cast.quit_app()
     wait_for("CDM document teardown", lambda: getattr(origin, "released", False))
-    print("PASS EME launch, out-of-order replies, policy, attachment rollback and release")
+    print("PASS EME launch, out-of-order replies, license rejection, renewal, rotation, closure and release")

@@ -3,6 +3,7 @@
 use super::*;
 
 mod decode;
+mod eme;
 
 #[test]
 #[ignore = "requires the WPT fixture server (python3 tools/wpt/mse.py)"]
@@ -13,17 +14,7 @@ fn media_source() {
     let base = Url::parse(&format!("http://127.0.0.1:{port}/{suite}/")).unwrap();
     let mut failed = 0;
     for name in std::env::var("WPT_PAGES").unwrap().lines() {
-        let host = Rc::new(Host {
-            page: base.join(name).unwrap(),
-            capabilities: serde_json::json!({
-                "device": {}, "hdr": [], "audio":["aac","opus","vorbis","mp3","flac","heaac","aac-mpeg2"], "video":["h264","vp8","vp9"],
-                "width":1920, "height":1080, "frameRates":[60], "language":"en"
-            })
-            .to_string(),
-            // The test player can negotiate these capabilities. It has no CDM.
-            backend: None,
-            eme: Default::default(),
-            eme_profiles: vec![serde_json::from_value(serde_json::json!({
+        let profiles = vec![serde_json::from_value(serde_json::json!({
                 "keySystem":"org.w3.clearkey",
                 "configuration":{
                     "initDataTypes":["keyids","cenc"],
@@ -31,7 +22,17 @@ fn media_source() {
                     "videoCapabilities":[{"contentType":"video/mp4; codecs=avc1.4d401e","encryptionScheme":"cenc"}],
                     "persistentState":"not-allowed","distinctiveIdentifier":"not-allowed"
                 }
-            })).unwrap()],
+            })).unwrap()];
+        let host = Rc::new(Host {
+            page: base.join(name).unwrap(),
+            capabilities: serde_json::json!({
+                "device": {}, "hdr": [], "audio":["aac","opus","vorbis","mp3","flac","heaac","aac-mpeg2"], "video":["h264","vp8","vp9"],
+                "width":1920, "height":1080, "frameRates":[60], "language":"en"
+            })
+            .to_string(),
+            backend: (suite == "encrypted-media").then(|| Arc::new(eme::Player(profiles.clone())) as Arc<dyn vibecast_eme::backend::Backend>),
+            eme: Default::default(),
+            eme_profiles: profiles,
             cookies: Default::default(),
             xhr: Default::default(),
             scripts: Default::default(),
