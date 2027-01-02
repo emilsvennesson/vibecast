@@ -22,9 +22,8 @@ pub(super) fn play(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
 }
 
 fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
-    let actions: String = ctx.eval("__take()")?;
-    let response: Value = serde_json::from_str(&actions).map_err(|_| Error::Invalid)?;
-    let Some([load]) = response["actions"].as_array().map(Vec::as_slice) else {
+    let actions = playback_actions(ctx)?;
+    let [load] = actions.as_slice() else {
         return Ok(None);
     };
     if load["type"] != "load" || load["data"]["data"]["autoplay"] != true {
@@ -42,7 +41,7 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     let start = load["data"]["data"]["currentTime"]
         .as_f64()
         .unwrap_or_default();
-    let Some((mut times, duration, sealed)) = decode(&source) else {
+    let Some((mut times, duration, sealed)) = decode(&source, start) else {
         return Ok(None);
     };
     host.deadline.set(Instant::now() + TIME);
@@ -53,6 +52,14 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     }
     let count = times.len();
     let dispatch: Function = ctx.globals().get("__dispatch")?;
+    // A replacement load transitions through BUFFERING, even when
+    // the previous presentation was already playing.
+    let loading = serde_json::json!({"type":"state","data":{
+        "playerState":"BUFFERING","currentTime":start
+    }})
+    .to_string();
+    finish(ctx, host, dispatch.call((loading,))?)?;
+    ctx.drain_jobs().map_err(|_| Error::Script)?;
     let mut seeks = 0;
     loop {
         let data = if let Some(&time) = times.get(index) {
@@ -67,34 +74,26 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
         let input = serde_json::json!({"type":"state","data":data}).to_string();
         finish(ctx, host, dispatch.call((input,))?)?;
         ctx.drain_jobs().map_err(|_| Error::Script)?;
-        while !host.expired()
-            && !ctx.eval::<bool, _>("wptReport.complete")?
-            && (host.xhr.active()
-                || ctx
-                    .eval::<Option<u64>, _>("__delay()")?
-                    .is_some_and(|ms| ms <= 100))
-        {
-            tick(ctx, host)?;
-        }
+        settle(ctx, host)?;
         if ctx.eval::<bool, _>("wptReport.complete")?
             || source.duration_bounds().map(|b| b[1]) != Some(duration)
             || data["playerState"] == "IDLE"
         {
             break;
         }
-        let actions: String = ctx.eval("__take()")?;
-        let response: Value = serde_json::from_str(&actions).map_err(|_| Error::Invalid)?;
-        match response["actions"].as_array().map(Vec::as_slice) {
-            Some([]) => continue,
-            Some([action]) if action["type"] == "seek" && seeks < 8 => {
+        let actions = playback_actions(ctx)?;
+        match actions.as_slice() {
+            [] => continue,
+            [action] if action["type"] == "seek" && seeks < 8 => {
                 let position = action["data"].as_f64().ok_or(Error::Invalid)?;
                 index = times.partition_point(|&t| t < position);
-                if index == times.len()
-                    || !source.buffered().is_some_and(|ranges| {
-                        ranges
-                            .iter()
-                            .any(|r| r.start <= position && position < r.end)
-                    })
+                let ranges = source.buffered().ok_or(Error::Invalid)?;
+                let refill = !ranges
+                    .iter()
+                    .any(|r| r.start <= position && position < r.end)
+                    && ranges.last().is_none_or(|r| position != r.end);
+                if !refill
+                    && (index == times.len() || ranges.last().is_none_or(|r| position < r.start))
                 {
                     break;
                 }
@@ -102,16 +101,22 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
                 // Match hub ordering: the coordinator reports the new
                 // position before it notifies the app about the seek.
                 let input = serde_json::json!({"type":"state","data":{
-                    "playerState":"PLAYING","currentTime":position,"duration":sealed.then_some(duration)
+                    "playerState":if refill {"BUFFERING"} else {"PLAYING"},"currentTime":position,"duration":sealed.then_some(duration)
                 }}).to_string();
                 finish(ctx, host, dispatch.call((input,))?)?;
                 ctx.drain_jobs().map_err(|_| Error::Script)?;
                 if ctx.eval::<bool, _>("JSON.parse(__take()).actions.length > 0")? {
                     break;
                 }
-                let input = serde_json::json!({"type":"seek","position":position}).to_string();
+                let input = serde_json::json!({"type":"seek","position":position,"refill":refill.then_some(seeks)}).to_string();
                 finish(ctx, host, dispatch.call((input,))?)?;
                 ctx.drain_jobs().map_err(|_| Error::Script)?;
+                if refill {
+                    // The coordinator stops this load. Let receiver callbacks
+                    // append at the new position and issue a replacement load.
+                    settle(ctx, host)?;
+                    break;
+                }
             }
             _ => break,
         }
@@ -119,16 +124,19 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     Ok(Some(count))
 }
 
-fn decode(source: &Presentation) -> Option<(Vec<f64>, f64, bool)> {
+fn decode(source: &Presentation, position: f64) -> Option<(Vec<f64>, f64, bool)> {
     let ranges = source.buffered()?;
-    let [range] = ranges.as_slice() else {
+    // Decode preroll across gaps only when the requested start points
+    // into the final continuous range. Never advance playback across holes.
+    let range = ranges.last()?;
+    if position < range.start && (ranges.len() > 1 || range.start > 1.) {
         return None;
-    };
+    }
     let [last_pts, duration] = source.duration_bounds()?;
     let mpd = source.read(source.entry())?.0;
     let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).ok()?).ok()?;
     let sealed = doc.root_element().attribute("type")? == "static";
-    if range.start > 1.0 || (sealed && range.end < duration) {
+    if sealed && range.end < duration {
         return None;
     }
     let mut times = Vec::new();
@@ -228,4 +236,25 @@ fn decode(source: &Presentation) -> Option<(Vec<f64>, f64, bool)> {
         }
     }
     (times.iter().copied().max_by(f64::total_cmp)? == last_pts).then_some((times, duration, sealed))
+}
+
+fn settle(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
+    while !host.expired()
+        && !ctx.eval::<bool, _>("wptReport.complete")?
+        && (host.xhr.active()
+            || ctx
+                .eval::<Option<u64>, _>("__delay()")?
+                .is_some_and(|ms| ms <= 100))
+    {
+        tick(ctx, host)?;
+    }
+    Ok(())
+}
+
+// Metadata notifications can accompany the next load or seek.
+fn playback_actions(ctx: &Ctx<'_>) -> Result<Vec<Value>> {
+    let actions: String = ctx.eval(
+        "JSON.stringify(JSON.parse(__take()).actions.filter(a => a.type !== 'information'))",
+    )?;
+    serde_json::from_str(&actions).map_err(|_| Error::Invalid)
 }

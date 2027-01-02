@@ -59,6 +59,8 @@ class Fixture(SimpleHTTPRequestHandler):
                     + b"\nglobalThis.document = globalThis.wptDoc; delete globalThis.wptDoc;")
         elif self.path == "/resources/testharnessreport.js":
             body = Path(__file__).with_name("report.js").read_bytes()
+            if self.server.serial:
+                body += b"\n" + Path(__file__).with_name("serial.js").read_bytes()
         else:
             return super().do_GET()
         self.send_response(200)
@@ -70,6 +72,7 @@ class Fixture(SimpleHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--serial", action="store_true", help="Run callback-style async tests one at a time")
     parser.add_argument("--checkout", type=Path, default=ROOT / "target/wpt" / REVISION)
     parser.add_argument("pages", nargs="*", help="HTML filenames under media-source (default all)")
     parser.add_argument("--decode", action=argparse.BooleanOptionalAction, default=True,
@@ -101,6 +104,7 @@ def main():
     selected = args.pages or pages
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Fixture, directory=args.checkout)) as server:
         server.wrappers = wrappers
+        server.serial = args.serial
         threading.Thread(target=server.serve_forever, daemon=True).start()
         env = dict(os.environ, WPT_PORT=str(server.server_port),
                    WPT_DECODE=str(int(args.decode)), WPT_PAGES="\n".join(selected))

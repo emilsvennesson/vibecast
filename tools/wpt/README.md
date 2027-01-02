@@ -4,6 +4,7 @@ Run from the repository root with Python 3.9+, FFprobe and the workspace Rust to
 
 ```sh
 python3 tools/wpt/mse.py
+python3 tools/wpt/mse.py --serial mediasource-seek-during-pending-seek.html
 python3 tools/wpt/mse.py --no-decode URL-createObjectURL.html
 python3 tools/wpt/mse.py --decode mediasource-play.html mediasource-config-change-mp4-av-framesize.html
 python3 tools/wpt/mse.py mediasource-closed.html mediasource-remove.html
@@ -18,7 +19,7 @@ clips from `media/` without downloading the full WPT media collection.
 
 A loopback server supplies upstream scripts and media. Each document runs
 in a fresh QuickJS receiver using the production initialization path with
-AVC, VP8, VP9 and AAC capabilities. Upstream testharness.js runs in JS shell mode,
+AVC, VP8, VP9, Opus and AAC capabilities. Upstream testharness.js runs in JS shell mode,
 with a JSON reporter in place of its browser UI. The test scripts and
 assertions are unchanged. Each WPT line includes the page name, passing
 subtest count and individual failures or a startup error. The command exits
@@ -41,14 +42,22 @@ WPT's window variant of `GLOBAL`. The IDL harness checks exposure in the
 receiver's Window realm. This is a compatibility probe.
 It excludes visual reftests, worker variants and the HTTPS WPT server.
 
+Some pages start several independent playback tests concurrently. A Cast
+player has a single playback target. Use `--serial` for a separate diagnostic
+run that queues callback-style async tests until the preceding test finishes.
+WPT still registers and scores each test. A stalled test holds up the queue.
+Keep these results separate from the default concurrent run.
+
 The default mode uses FFprobe on PATH to drive pending playback tests.
 Use `--no-decode` to stop after receiver startup. The runner follows up
 to four consecutive loads, including replays. For each autoplay load with
-continuous buffered media, the test player reads the
+a start in the last continuous buffered range, the test player reads the
 generated initialization and media segments for each DASH representation.
 FFprobe decodes each track from a temporary file. The runner checks frame
 dimensions and timestamps, then feeds the sorted timestamps through the
 receiver's player state interface. Buffered seeks reposition the clock.
+An unbuffered seek sends a buffering report and requests a refill. The
+replacement load must supply decodable media at the new position.
 A dynamic MPD runs up to the available data in one snapshot. Only a
 static MPD can signal playback completion. The report includes `decodedFrames`
 when this path runs. Unsupported loads, timeline gaps and decoder failures
