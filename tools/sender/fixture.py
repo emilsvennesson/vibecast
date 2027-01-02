@@ -1727,7 +1727,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_load(cast, origin, cast_port)
     if name in MSE_SCENARIOS:
         import mse
-        if name in ("mse-cenc", "mse-eme"):
+        if name in ("mse-cenc", "mse-eme", "mse-eme-late"):
             return mse.exercise_cenc(cast, origin)
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1975,13 +1975,14 @@ def run(
             import eme
             origin.page = "/eme"
             origin.eme_profiles = [eme.PROFILE, eme.PERSISTENT]
-        elif name in ("mse-cenc", "mse-eme"):
+        elif name in ("mse-cenc", "mse-eme", "mse-eme-late"):
             if chrome or kodi or android:
                 raise SystemExit("mse-cenc requires the headless test player")
             import mse
             origin.page = "/mse-cenc"
             origin.fragments = mse.encrypted_clips()
-            if name == "mse-eme":
+            if name != "mse-cenc":
+                origin.late = name == "mse-eme-late"
                 import eme
                 origin.eme_profiles = [eme.PROFILE]
         elif name in MSE_SCENARIOS:

@@ -1,5 +1,8 @@
 // Expose EME only to secure Window contexts. The host owns the profiles.
-((select,send,receive,installSessions,fire) => {
+((select,send,receive,installSessions,fire,available) => {
+  const keysChanged = globalThis.__mediaKeysChanged;
+  delete globalThis.__mediaKeysChanged;
+  globalThis.__needsMediaKeys = element => available && !attachments.get(element);
   const internal = Symbol();
   const pending = new Map(), handles = new WeakMap(), attachments = new WeakMap();
   const elements = new WeakMap(), attaching = new WeakSet(), owners = new WeakMap();
@@ -112,6 +115,7 @@
         await request({name:"setMediaKeys",elementId:elements.get(this),keysId:handles.get(keys) ?? null});
         if (previous) owners.delete(previous);
         attachments.set(this,keys);
+        if (keys) keysChanged(this);
       } catch (error) {
         if (keys) owners.delete(keys);
         throw error;

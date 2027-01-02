@@ -819,6 +819,21 @@ impl Presentation {
         Some((init.defaults.track_id, init.language.clone()))
     }
 
+    /// Only selected protected sample entries with buffered media need a CDM.
+    /// A PSSH box alone can also occur on a clear track.
+    pub fn has_encrypted_media(&self) -> bool {
+        self.0.lock().is_ok_and(|state| {
+            state.tracks.values().any(|track| {
+                !track.disabled
+                    && !track.segments.is_empty()
+                    && track
+                        .init
+                        .as_ref()
+                        .is_some_and(|init| init.protection.is_some())
+            })
+        })
+    }
+
     /// Keep disabled tracks buffered so they can be enabled again without a new append.
     pub fn select_track(&self, kind: &str, selected: bool) {
         if let Ok(mut state) = self.0.lock() {

@@ -1,5 +1,7 @@
 // Object URL revocation does not detach an already attached source.
-globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width, height, hevcProfiles, position, load, durationChanged, stop) => {
+globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width, height, hevcProfiles, position, load, durationChanged, stop, needsKeys) => {
+  const encrypted = __encryptedMedia, waitingForKeys = new WeakSet();
+  delete globalThis.__encryptedMedia;
   const mediaBytes = __mediaBytes;
   delete globalThis.__mediaBytes;
   const lookup = __objectURL, create = __openMedia, append = __appendMedia, end = __endMedia;
@@ -138,7 +140,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   }
   function updateReadiness(source) {
     const el = source.element;
-    if (!el.readyState || el.error) return;
+    if (!el.readyState || el.error || waitingForKeys.has(source)) return;
     if (!bufferedAtPlayhead(el)) {
       if (el.seeking || !source.sent) el.readyState = HTMLMediaElement.HAVE_METADATA;
       return;
@@ -163,6 +165,17 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     const el = source.element;
     if (el.error || !source.requested || source.sent || queuedSeeks.has(el) ||
         !bufferedAtPlayhead(el) || ![...source.sourceBuffers].every(initialized)) return;
+    if (needsKeys(el) && encrypted(source.id)) {
+      if (!waitingForKeys.has(source)) {
+        waitingForKeys.add(source);
+        el.readyState = HTMLMediaElement.HAVE_METADATA;
+        scheduleMedia(() => {
+          if (attached.get(el) === source && waitingForKeys.has(source)) fire(el,"waitingforkey");
+        });
+      }
+      return;
+    }
+    waitingForKeys.delete(source);
     if (el.seeking) el._time = seekTarget(el);
     source.sent = true;
     load(el,source.id,source.duration,source.refill);
@@ -582,7 +595,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       const el = this.element, buffered = el.buffered;
       el.networkState = HTMLMediaElement.NETWORK_IDLE;
       // Only a continuous tail from the playhead can play through to the end.
-      if (buffered.length && coversPosition(el,buffered.length-1) && last(buffered) >= duration &&
+      if (!waitingForKeys.has(this) && buffered.length && coversPosition(el,buffered.length-1) && last(buffered) >= duration &&
           el.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) {
         const previous = el.readyState;
         el.readyState = HTMLMediaElement.HAVE_ENOUGH_DATA;
@@ -739,6 +752,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     el.duration = NaN;
     el.buffered = el.seekable = ranges();
     el.currentSrc = url;
+    waitingForKeys.delete(source);
     source.loadedData = false;
     source.requested = el.autoplay || el.hasAttribute("autoplay");
     source.sent = false;
@@ -847,7 +861,9 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     el.paused = false;
     if (paused) queue(el,"play");
     if (paused && active.refill != null) resume();
-    if (!bufferedAtPlayhead(el)) {
+    const buffered = bufferedAtPlayhead(el);
+    if (buffered) start(active);
+    if (!buffered || waitingForKeys.has(active)) {
       if (paused) queue(el,"waiting");
       if (!pendingPlay.has(el)) {
         const pending = {};
@@ -856,8 +872,13 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       }
       return pendingPlay.get(el).promise;
     }
-    start(active);
     return true;
+  }
+  function keysChanged(el) {
+    const source = attached.get(el);
+    if (source && waitingForKeys.delete(source)) scheduleMedia(() => {
+      if (attached.get(el) === source) start(source);
+    });
   }
   function reload(el) {
     if (!attached.has(el)) return;
@@ -887,5 +908,5 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     detach(el);
     queue(el,"error");
   }
-  return {play,pause,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release,playerFailed};
+  return {play,pause,keysChanged,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release,playerFailed};
 };

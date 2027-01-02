@@ -6,17 +6,25 @@ let reply;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
   if (event.data.direct) {
+    const late = event.data.late;
+    if (late) delete playbackConfig.licenseUrl;
     let count = 0;
-    video.onwaitingforkey = event => {
+    video.onwaitingforkey = async event => {
       if (++count !== 1 || !event.isTrusted || event.target !== video || event.cancelable ||
           event.bubbles || video.readyState !== HTMLMediaElement.HAVE_METADATA)
         reply("invalidWait");
-      else reply("waitingForKey");
+      else {
+        if (late) {
+          if (video.mediaKeys) return reply("invalidWait");
+          await video.setMediaKeys(await access.createMediaKeys());
+        }
+        reply("waitingForKey");
+      }
     };
     const access = await navigator.requestMediaKeySystemAccess("example.fixture",[{
       initDataTypes:["cenc"],videoCapabilities:[{contentType:'video/mp4; codecs="avc1.4d401e"',encryptionScheme:"cenc"}],
     }]);
-    await video.setMediaKeys(await access.createMediaKeys());
+    if (!late) await video.setMediaKeys(await access.createMediaKeys());
   }
   const headers = [];
   video.onencrypted = event => {
@@ -51,7 +59,7 @@ context.addCustomMessageListener(namespace, async event => {
   source.endOfStream();
   video.play().catch(() => {});
 });
-context.start({playbackConfig:{
+const playbackConfig = {
   licenseUrl:"https://license.invalid/reject",
   protectionSystem:cast.framework.ContentProtection.WIDEVINE,
   licenseRequestHandler(info) {
@@ -60,4 +68,5 @@ context.start({playbackConfig:{
     // The receiver must reject this downgrade before making a request.
     info.url = "http://license.invalid/reject";
   },
-}});
+};
+context.start({playbackConfig});

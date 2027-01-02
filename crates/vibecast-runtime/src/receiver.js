@@ -546,7 +546,8 @@
       activeElement = null;
       player.stop();
     }
-  });
+  }, el => !defaults.licenseUrl && globalThis.__needsMediaKeys?.(el));
+  globalThis.__mediaKeysChanged = mediaSource.keysChanged;
   delete globalThis.__installMediaSource;
   const provisionWorker = __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
   delete globalThis.__installWorkers;

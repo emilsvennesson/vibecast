@@ -30,6 +30,10 @@ fn encrypted_fragments_keep_initialization_and_sample_metadata() {
                 .append(kind, chunk)
                 .unwrap_or_else(|| panic!("{kind} append"));
         }
+        assert!(source.has_encrypted_media());
+        source.select_track(kind, false);
+        assert!(!source.has_encrypted_media());
+        source.select_track(kind, true);
         source.end().unwrap();
         let mpd = source.read(source.entry()).unwrap().0;
         let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
@@ -470,5 +474,6 @@ fn clear_track_with_version_one_pssh_still_plays() {
         .unwrap();
     assert!(groups == [box_bytes(&init, b"pssh")]);
     source.append("video", &media).unwrap();
+    assert!(!source.has_encrypted_media());
     assert!(source.read(source.entry()).is_some());
 }

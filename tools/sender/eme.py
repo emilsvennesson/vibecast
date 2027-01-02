@@ -33,7 +33,10 @@ def respond(ws, origin):
             origin.released = True
             return
         if cmd["type"] == "load":
+            origin.premature = getattr(origin, "premature", False) or not hasattr(origin, "attachment")
             origin.stream = cmd["media"]["streams"][0]
+            if origin.late:
+                continue
             attached = origin.attachment
             for key in (attached["keysId"] + 1, attached["keysId"]):
                 ws.send(json.dumps({"type": "emeReply", "documentId": document,

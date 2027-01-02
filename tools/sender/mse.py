@@ -773,7 +773,7 @@ def exercise_cenc(cast, origin):
     from urllib.request import Request
     launch(cast, IDS["default"])
     direct = bool(getattr(origin, "eme_profiles", None))
-    channel = send(cast, "urn:x-cast:test.fragments", {"type": "start", "direct": direct})
+    channel = send(cast, "urn:x-cast:test.fragments", {"type": "start", "direct": direct, "late": getattr(origin, "late", False)})
     try:
         wait_for("initialization data", lambda: bool(channel.received))
         assert "encrypted" in channel.received, "missing or incorrect encrypted events"
@@ -794,6 +794,7 @@ def exercise_cenc(cast, origin):
             seen.add(kind)
         assert seen == {"video", "audio"}
         if direct:
+            assert not origin.premature, "load sent before the player accepted MediaKeys"
             assert stream["eme"] == origin.attachment and "drm" not in stream
             wait_for("player waiting for key", lambda: "waitingForKey" in channel.received or "invalidWait" in channel.received)
             assert "invalidWait" not in channel.received

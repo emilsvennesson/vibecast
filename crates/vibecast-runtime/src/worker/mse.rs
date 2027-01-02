@@ -78,6 +78,17 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     )?;
     let owner = host.clone();
     ctx.globals().set(
+        "__encryptedMedia",
+        Function::new(ctx.clone(), move |id: String| {
+            owner
+                .presentations
+                .borrow()
+                .get(&id)
+                .is_some_and(|source| source.has_encrypted_media())
+        })?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
         "__resetMedia",
         Function::new(ctx.clone(), move |id: String| {
             owner

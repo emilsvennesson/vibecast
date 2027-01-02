@@ -205,7 +205,14 @@ without persistent state or distinctive identifiers. Downloaded receivers
 share the browser player's web origin, so the adapter declines persistent
 licenses even when the underlying CDM supports them.
 
-Attach MediaKeys before loading a generated presentation. The adapter
+Receivers may attach MediaKeys before or after calling `play()`. If a
+selected track has protected samples and there is no CAF license URL, a
+player with direct EME waits for attachment before its first DASH load.
+The media element fires `waitingforkey` once during that wait. Clear samples
+with PSSH metadata alone can still play. The `test mse-eme-late` scenario
+attaches in that event handler and checks the first load.
+
+The adapter
 supports one attached media element at a time. It checks the stream binding
 against the native video element before and after Shaka loads. For that
 stream only, the DASH preprocessor leaves license acquisition to the receiver

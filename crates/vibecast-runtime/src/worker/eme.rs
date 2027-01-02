@@ -109,6 +109,13 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>, fire: Function<'js>)
     let owner = host.clone();
     let receive = Function::new(ctx.clone(), move || owner.eme.response.take())?;
     let sessions: Function = ctx.eval(include_str!("../eme-session.js"))?;
-    install.call::<_, ()>((select, send, receive, sessions, fire))?;
+    install.call::<_, ()>((
+        select,
+        send,
+        receive,
+        sessions,
+        fire,
+        host.backend.is_some(),
+    ))?;
     Ok(())
 }
