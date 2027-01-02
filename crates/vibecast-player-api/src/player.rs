@@ -10,6 +10,11 @@ use crate::protocol::PlayerCommand;
 /// can implement this trait without touching the coordinator.
 #[async_trait]
 pub trait Player: Send + Sync {
+    /// Per-player display observations, independent of media session lifetime.
+    fn display_updates(&self) -> Option<tokio::sync::watch::Receiver<cast_messages::DisplayState>> {
+        None
+    }
+
     /// Direct control of the playback CDM, when available.
     fn eme(&self) -> Option<std::sync::Arc<dyn crate::eme::backend::Backend>> {
         None

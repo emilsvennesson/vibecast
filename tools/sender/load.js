@@ -14,7 +14,17 @@ function reject(type) {
 let app, loadSender;
 const volumes = [];
 const legacy = cast.receiver.CastReceiverManager.getInstance();
-let initialVolume;
+let initialVolume, initialDisplay;
+const displayEvents = [], visibility = [];
+document.addEventListener("visibilitychange", () => visibility.push(document.visibilityState));
+context.addEventListener("STANDBY_CHANGED", e => {
+  if (e instanceof cast.framework.system.StandbyChangedEvent)
+    displayEvents.push(["standby", e.isStandby, context.getStandbyState()]);
+});
+context.addEventListener("VISIBILITY_CHANGED", e => {
+  if (e instanceof cast.framework.system.VisibilityChangedEvent)
+    displayEvents.push(["visible", e.isVisible, context.getVisibilityState(), document.hidden]);
+});
 context.addEventListener("SYSTEM_VOLUME_CHANGED", event => {
   const {level, muted} = legacy.getSystemVolume();
   if (event instanceof cast.framework.system.SystemVolumeChangedEvent &&
@@ -45,6 +55,7 @@ player.addEventListener(cast.framework.events.EventType.ALL, e => {
 player.addEventListener("REQUEST_LOAD", e => { loadSender = e.senderId; });
 context.addEventListener(cast.framework.system.EventType.READY, () => {
   app = context.getApplicationData();
+  initialDisplay = [context.getVisibilityState(), context.getStandbyState(), document.hidden];
   initialVolume = legacy.getSystemVolume().level;
   context.setApplicationState("Waiting for media");
 });
@@ -187,7 +198,7 @@ player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
 player.setMessageInterceptor("GET_STATUS", r => r.customData?.delivery ? null : r);
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
   ...status, customData:{...status.customData,seeks,beforeStart, transitions,
-    senderCount:connected.size, disconnected, initialVolume, volumes,
+    senderCount:connected.size, disconnected, initialVolume, volumes, initialDisplay, displayEvents, visibility,
     clipTime:player.getBreakClipCurrentTimeSec(), clipDuration:player.getBreakClipDurationSec(),
     promo:!!breaks.getBreakClipById("promo"),
     configured:player.getSupportedMediaCommands(), current:player.getCurrentSupportedMediaCommands()},

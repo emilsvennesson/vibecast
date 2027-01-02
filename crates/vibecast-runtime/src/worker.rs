@@ -349,6 +349,7 @@ async fn prepare(
             "launchingSenderId":identity.sender_id,"launchedFrom":"CAST",
             "iconUrl":app["icon_url"].as_str().unwrap_or_default()},
         "deviceId":identity.device_id,"brand":profile.manufacturer,
+        "display":{"visible":identity.display.visible(),"standby":identity.display.standby},
         "volume":{"level":identity.volume.as_ref().map_or(profile.volume_level, |v| v.level),
             "muted":identity.volume.as_ref().map_or(profile.muted, |v| v.muted)},
         "audio":player.audio_codecs, "video":profile.video_codecs.as_ref().unwrap_or(&player.video_codecs),

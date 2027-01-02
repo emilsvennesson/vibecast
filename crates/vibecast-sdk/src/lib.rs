@@ -100,8 +100,8 @@ pub use types::{
 
 // Re-export the Cast protocol types apps need so they depend on this crate only.
 pub use cast_messages::{
-    DisconnectReason, IdleReason, LoadRequest, MediaImage, MediaInfo, MediaMetadata, PlayerState,
-    QueueItem, StreamType, Track, TrackType,
+    DisconnectReason, DisplayState, IdleReason, LoadRequest, MediaImage, MediaInfo, MediaMetadata,
+    PlayerState, QueueItem, StreamType, Track, TrackType,
 };
 
 // Re-export the HTTP header types used in the license proxy API so app crates
@@ -402,6 +402,9 @@ pub trait AppSession: Send + Sync {
     ) -> LicenseResponse {
         forward.forward(request, route).await
     }
+
+    /// Display observations at launch and when the registered player reports a change.
+    async fn on_display_state(&self, _ctx: &AppContext, _display: DisplayState) {}
 
     /// Receiver output level and mute state, independent of media stream gain.
     async fn on_system_volume(&self, _ctx: &AppContext, _level: f64, _muted: bool) {}

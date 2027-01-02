@@ -23,8 +23,9 @@ mod util;
 mod tests;
 
 pub use common::{
-    AdSchedule, ApplicationStatus, CastNamespace, IdleReason, MediaCategory, MediaImage, MediaInfo,
-    MediaMetadata, PlayerState, ReceiverStatus, StreamType, Track, TrackType, Volume, VolumeUpdate,
+    AdSchedule, ApplicationStatus, CastNamespace, DisplayState, IdleReason, MediaCategory,
+    MediaImage, MediaInfo, MediaMetadata, PlayerState, ReceiverStatus, StreamType, Track,
+    TrackType, Volume, VolumeUpdate,
 };
 pub use connection::{
     CloseRequest, ConnectRequest, ConnectionMessage, DisconnectReason, SenderInfo,

@@ -67,6 +67,18 @@
   class ShutdownEvent extends SystemEvent {
     constructor() { super("SHUTDOWN"); }
   }
+  class VisibilityChangedEvent extends SystemEvent {
+    constructor(isVisible) {
+      super("VISIBILITY_CHANGED");
+      this.isVisible = isVisible;
+    }
+  }
+  class StandbyChangedEvent extends SystemEvent {
+    constructor(isStandby) {
+      super("STANDBY_CHANGED");
+      this.isStandby = isStandby;
+    }
+  }
   class SystemVolumeData {
     constructor() { this.level = 1; this.muted = false; }
   }
@@ -450,6 +462,13 @@
   const senders = new Map();
   const caps = JSON.parse(__capabilities);
   delete globalThis.__capabilities;
+  let {visible = null, standby = null} = caps.display ?? {};
+  const fire = __fireEvent;
+  function updateDocumentVisibility() {
+    document.hidden = document.webkitHidden = visible === false;
+    document.visibilityState = document.webkitVisibilityState = document.hidden ? "hidden" : "visible";
+  }
+  updateDocumentVisibility();
   globalThis.innerWidth = caps.width;
   globalThis.innerHeight = caps.height;
   globalThis.screen = {width: caps.width, height: caps.height};
@@ -684,8 +703,8 @@
     canDisplayType, setLoggerLevel: noop,
     isSystemReady: () => ready,
     getSystemState: () => stopping ? "STOPPING" : ready ? "READY" : started ? "STARTING" : "NOT_STARTED",
-    getVisibilityState: () => "UNKNOWN",
-    getStandbyState: () => "UNKNOWN",
+    getVisibilityState: () => visible == null ? "UNKNOWN" : visible ? "VISIBLE" : "NOT_VISIBLE",
+    getStandbyState: () => standby == null ? "UNKNOWN" : standby ? "STANDBY" : "NOT_STANDBY",
     getApplicationData: () => ready ? {...caps.application, namespaces:[...namespaces(), mediaNamespace]} : null,
     getDeviceCapabilities: () => ready ? {...device} : null,
     getDeviceInformation: () => ready ? {
@@ -814,7 +833,7 @@
       LoggerLevel: names, events, breaks:{CreativeInformation:ads.CreativeInformation,BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData,
         BreakClipLoadInterceptorContext:ads.BreakClipLoadInterceptorContext},
       system: {
-        ShutdownEvent, SystemVolumeData, SystemVolumeChangedEvent,
+        ShutdownEvent, VisibilityChangedEvent, StandbyChangedEvent, SystemVolumeData, SystemVolumeChangedEvent,
         Event:SystemEvent, Sender, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
         SystemState:values("NOT_STARTED STARTING_IN_BACKGROUND STARTING READY STOPPING_IN_BACKGROUND STOPPING"),
@@ -953,6 +972,24 @@
       const message = new Message(event.type, event.senderId, event.data);
       message.namespace = event.namespace;
       await messages.fire(event.namespace, message);
+    } else if (event.type === "display") {
+      const wasVisible = visible, wasStandby = standby;
+      ({visible, standby} = event);
+      updateDocumentVisibility();
+      if (wasStandby !== standby) {
+        const change = new StandbyChangedEvent(standby === true);
+        await manager.onStandbyChanged?.(change);
+        await system.fire(change.type, change);
+      }
+      if ((wasVisible === false) !== document.hidden) {
+        fire(document, new Event("visibilitychange"));
+        fire(document, new Event("webkitvisibilitychange"));
+      }
+      if (wasVisible !== visible) {
+        const change = new VisibilityChangedEvent(visible === true);
+        await manager.onVisibilityChanged?.(change);
+        await system.fire(change.type, change);
+      }
     } else if (event.type === "SYSTEM_VOLUME_CHANGED") {
       if (caps.volume.level === event.level && caps.volume.muted === event.muted) return;
       caps.volume = {level:event.level,muted:event.muted};

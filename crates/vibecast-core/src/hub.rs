@@ -4,8 +4,8 @@ mod vast;
 use async_trait::async_trait;
 use cast_media::{Command, MediaSession as Coordinator, PreloadKey};
 use cast_messages::{
-    DisconnectReason, IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest, MediaInfo,
-    MediaMetadata, PlayerState, Volume,
+    DisconnectReason, DisplayState, IdleReason, LaunchRequest, LoadFailedResponse, LoadRequest,
+    MediaInfo, MediaMetadata, PlayerState, Volume,
 };
 use cast_receiver::{
     namespace as ns, Application, Channel, DeviceIdentity, Event, Handler, Sender, SessionError,
@@ -160,6 +160,7 @@ struct QueueBoundary {
 }
 
 enum HubEvent {
+    Display(DisplayState),
     RefillExpired(String, i64),
     BreakResolved(String, stitched::Resolution),
     Prepared(String, u64, Box<PlaybackMedia>),
@@ -242,6 +243,7 @@ struct MediaResolved {
 /// slow app (HTTP auth, token exchange, ...) never blocks the hub mailbox. Jobs
 /// for one session run in the order the hub enqueues them.
 enum AppJob {
+    Display(DisplayState),
     SystemVolume(f64, bool),
     ResolveBreak(stitched::Resolution),
     Tracking(Vec<String>),
@@ -291,6 +293,7 @@ async fn run_app_session(
 ) {
     while let Some(job) = jobs.recv().await {
         match job {
+            AppJob::Display(display) => app.on_display_state(&ctx, display).await,
             AppJob::SystemVolume(level, muted) => app.on_system_volume(&ctx, level, muted).await,
             AppJob::MediaRequest(sender, sender_id, data, queue_epoch) => {
                 let id = data["requestId"].as_i64().unwrap_or_default();
@@ -567,6 +570,8 @@ pub struct HubConfig {
 
 /// The device hub actor.
 pub struct DeviceHub {
+    display: DisplayState,
+    display_updates: Option<tokio::sync::watch::Receiver<DisplayState>>,
     prepared: Option<crate::PreparedApp>,
     identity: DeviceIdentity,
     registry: AppRegistry,
@@ -587,7 +592,14 @@ pub struct DeviceHub {
 impl DeviceHub {
     pub fn new(config: HubConfig, reports: mpsc::Receiver<PlayerReport>) -> Self {
         let (tx, rx) = mpsc::channel(128);
+        let mut display_updates = config.player.display_updates();
+        let display = display_updates
+            .as_mut()
+            .map(|updates| *updates.borrow_and_update())
+            .unwrap_or_default();
         Self {
+            display,
+            display_updates,
             prepared: None,
             identity: config.identity,
             registry: config.registry,
@@ -643,8 +655,17 @@ impl Handler for DeviceHub {
     fn available(&self, _: &str) -> bool {
         true
     }
+    fn display_state(&self) -> DisplayState {
+        self.display
+    }
+
     async fn next_input(&mut self) -> Input {
         tokio::select! {
+            Some(display) = async {
+                let updates = self.display_updates.as_mut()?;
+                updates.changed().await.ok()?;
+                Some(*updates.borrow_and_update())
+            } => Input(HubEvent::Display(display)),
             Some(event)=self.events.recv()=>Input(event),
             Some(report)=self.reports.recv()=>Input(HubEvent::Report(report)),
         }
@@ -652,6 +673,14 @@ impl Handler for DeviceHub {
 
     async fn input(&mut self, input: Input) {
         match input.0 {
+            HubEvent::Display(display) => {
+                if display != self.display {
+                    self.display = display;
+                    for session in self.sessions.values() {
+                        let _ = session.jobs.send(AppJob::Display(display)).await;
+                    }
+                }
+            }
             HubEvent::Intercepted {
                 breaks,
                 session_id,
@@ -848,6 +877,7 @@ impl Handler for DeviceHub {
         };
 
         // Reconcile changes made while an asynchronous receiver was starting.
+        let _ = jobs_tx.send(AppJob::Display(self.display)).await;
         let _ = jobs_tx
             .send(AppJob::SystemVolume(volume.level, volume.muted))
             .await;

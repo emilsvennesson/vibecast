@@ -79,6 +79,7 @@ pub enum PlayerEvent {
 
 /// A per-player command sink: serializes commands to one socket's out channel.
 struct PlayerSink {
+    display: tokio::sync::watch::Receiver<cast_messages::DisplayState>,
     eme: Option<Arc<crate::eme::Endpoint>>,
     preload: bool,
     gapless_audio: bool,
@@ -87,6 +88,10 @@ struct PlayerSink {
 
 #[async_trait]
 impl Player for PlayerSink {
+    fn display_updates(&self) -> Option<tokio::sync::watch::Receiver<cast_messages::DisplayState>> {
+        Some(self.display.clone())
+    }
+
     fn eme(&self) -> Option<Arc<dyn vibecast_player_api::eme::backend::Backend>> {
         self.eme.clone().map(|backend| backend as Arc<_>)
     }
@@ -565,7 +570,9 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
     let profiles = &registration.capabilities.eme_profiles;
     let eme = (!profiles.is_empty() && profiles.len() <= 32)
         .then(|| Arc::new(crate::eme::Endpoint::new(profiles.clone(), &out_tx)));
+    let (display_tx, display) = tokio::sync::watch::channel(Default::default());
     let player: Arc<dyn Player> = Arc::new(PlayerSink {
+        display,
         eme: eme.clone(),
         out: out_tx,
         preload: registration.capabilities.preload,
@@ -651,6 +658,9 @@ async fn handle_socket(socket: WebSocket, state: BridgeState) {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         match serde_json::from_str::<ClientMessage>(text.as_str()) {
+                            Ok(ClientMessage::Display(display)) => {
+                                display_tx.send_replace(display);
+                            }
                             Ok(ClientMessage::EmeReply {document_id, reply}) => {
                                 if let Some(eme) = &eme {
                                     eme.deliver(&document_id,reply);

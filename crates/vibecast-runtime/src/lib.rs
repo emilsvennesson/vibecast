@@ -774,6 +774,15 @@ impl AppSession for Session {
             .await;
     }
 
+    async fn on_display_state(&self, ctx: &AppContext, display: vibecast_sdk::DisplayState) {
+        let _ = self
+            .dispatch(
+                ctx,
+                json!({"type":"display", "visible":display.visible(), "standby":display.standby}),
+            )
+            .await;
+    }
+
     async fn on_system_volume(&self, ctx: &AppContext, level: f64, muted: bool) {
         let _ = self
             .dispatch(
@@ -2468,6 +2477,8 @@ mod tests {
           c.addEventListener(s.EventType.READY, async event=>{
             if (!c.isSystemReady() || c.getSystemState()!==s.SystemState.READY ||
                 !(event instanceof s.Event) || c.getApplicationData().id!=="ABCDEF01" ||
+                c.getVisibilityState()!==s.VisibilityState.UNKNOWN ||
+                c.getStandbyState()!==s.StandbyState.UNKNOWN || document.hidden ||
                 c.getDeviceInformation()[s.DeviceInformation.MODEL_NAME]!=="Chromecast" ||
                 c.getDeviceCapabilities()[s.DeviceCapabilities.IS_DV_SUPPORTED]!==false ||
                 !c.getApplicationData().namespaces.includes("urn:x-cast:test.declared")) throw Error();

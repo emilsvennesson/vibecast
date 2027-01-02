@@ -1569,10 +1569,17 @@
     app.eme = eme;
     setConnected(false);
 
+    function reportDisplay() {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({type: "display", activeInput: !document.hidden}));
+      }
+    }
     socket.addEventListener("open", () => {
       pushLog("info", "WebSocket connected: " + url);
       try {
         socket.send(JSON.stringify(buildRegisterFrame()));
+        reportDisplay();
+        document.addEventListener("visibilitychange", reportDisplay);
       } catch (err) {
         pushLog("err", "Failed to send register frame: " + err);
       }
@@ -1600,6 +1607,7 @@
     });
 
     socket.addEventListener("close", async () => {
+      document.removeEventListener("visibilitychange", reportDisplay);
       await eme.dispose();
       cancelClip();
       cancelPreload();

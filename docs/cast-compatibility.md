@@ -127,6 +127,35 @@ are a shared dependency for custom receivers and Google's default page.
   [receiver v2 migration behavior](https://developers.google.com/cast/docs/migrate_v2/receiver)
   separately from CAF.
 
+### Display state
+
+A player can send a display snapshot over its existing WebSocket at any
+time after registration, including before a sender launches an app.
+
+```json
+{"type":"display","activeInput":true,"standby":false}
+```
+
+Each field is optional. Omission or null means unknown. Send both known
+values on every change. The latest snapshot belongs to that connection,
+independently of media sessions. Rapid changes can coalesce. Standby makes
+the application invisible even if its input is selected. The browser
+player reports tab visibility and leaves hardware standby unknown.
+
+The receiver passes the snapshot to READY and reconciles changes that
+arrived during startup. The [CAF getters](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverContext#getVisibilityState)
+preserve UNKNOWN. [VisibilityChangedEvent](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system.VisibilityChangedEvent)
+and [StandbyChangedEvent](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system.StandbyChangedEvent)
+carry booleans. Receiver documents also get visibilitychange and
+webkitvisibilitychange when document.hidden changes. For unknown values
+the virtual receiver retains its previous defaults on the Cast wire
+(active input and awake), and the document defaults to visible.
+
+Run `uv run --locked sender.py test load --dynamic` in `tools/sender`
+to check launch, two senders, duplicate observations and standby changes.
+
+### Application lifecycle and messages
+
 Custom [message types](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system#MessageType)
 are selected per namespace at launch. CAF customNamespaces and explicitly
 typed legacy message buses can opt into STRING for verbatim UTF-8 input,

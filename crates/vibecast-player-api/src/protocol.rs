@@ -409,6 +409,8 @@ pub struct AppSettingsPayload {
 pub enum ClientMessage {
     #[serde(rename = "register")]
     Register { player: PlayerRegistration },
+    #[serde(rename = "display")]
+    Display(cast_messages::DisplayState),
     #[serde(rename = "emeReply")]
     EmeReply {
         document_id: String,
@@ -510,7 +512,10 @@ impl ClientMessage {
                 tracks,
                 active_track_ids,
             }),
-            Self::Register { .. } | Self::SettingsUpdate { .. } | Self::EmeReply { .. } => None,
+            Self::Display(_)
+            | Self::Register { .. }
+            | Self::SettingsUpdate { .. }
+            | Self::EmeReply { .. } => None,
         }
     }
 }
@@ -674,6 +679,35 @@ mod tests {
         .unwrap();
         assert!(matches!(report, PlayerReport::Error { .. }));
         assert_eq!(report.session_id(), "s1");
+    }
+
+    #[test]
+    fn display_snapshots_distinguish_unknown_input_from_standby() {
+        for (frame, visible, standby) in [
+            (json!({"type":"display"}), None, None),
+            (
+                json!({"type":"display","activeInput":true}),
+                Some(true),
+                None,
+            ),
+            (json!({"type":"display","standby":false}), None, Some(false)),
+            (
+                json!({"type":"display","standby":true}),
+                Some(false),
+                Some(true),
+            ),
+            (
+                json!({"type":"display","standby":true,"activeInput":true}),
+                Some(false),
+                Some(true),
+            ),
+        ] {
+            let ClientMessage::Display(display) = serde_json::from_value(frame).unwrap() else {
+                panic!("expected display snapshot");
+            };
+            assert_eq!(display.visible(), visible);
+            assert_eq!(display.standby, standby);
+        }
     }
 
     #[test]

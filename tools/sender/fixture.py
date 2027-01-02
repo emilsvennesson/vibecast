@@ -1450,6 +1450,13 @@ def exercise_delivery(cast, peer):
 
 def exercise_load(cast, origin, cast_port, player):
     if not player:
+        def display(active, standby):
+            origin.player_socket.send(json.dumps({
+                "type": "display", "activeInput": active, "standby": standby,
+            }))
+
+        display(False, False)
+        wait_for("inactive display before launch", lambda: cast.status.is_active_input is False, 4)
         origin.volume_commands = []
         cast.set_volume(0.75)
     launch(cast, IDS["default"])
@@ -1539,6 +1546,23 @@ def exercise_load(cast, origin, cast_port, player):
             assert current["customData"]["disconnected"] == int(item == "second")
             if item == "first":
                 if not player:
+                    assert current["customData"]["initialDisplay"] == ["NOT_VISIBLE", "NOT_STANDBY", True]
+                    for active, standby in [(True, False), (True, False), (True, True), (True, None)]:
+                        display(active, standby)
+                        wait_for("display broadcast", lambda: all(
+                            c.status.is_active_input == (active and not standby)
+                            and c.status.is_stand_by == bool(standby) for c in (cast, peer)
+                        ))
+                    expected = [
+                        ["visible", True, "VISIBLE", False],
+                        ["standby", True, "STANDBY"],
+                        ["visible", False, "NOT_VISIBLE", True],
+                        ["standby", False, "UNKNOWN"],
+                        ["visible", True, "VISIBLE", False],
+                    ]
+                    report = media_request(peer, "GET_STATUS")["status"][0]["customData"]
+                    assert report["displayEvents"] == expected
+                    assert report["visibility"] == ["visible", "hidden", "visible"]
                     assert current["customData"]["initialVolume"] == 0.75
                     assert current["volume"]["level"] == 1
                     peer.set_volume(0.5)
@@ -2263,6 +2287,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
             )
         )
         if not queue_audio:
+            origin.player_socket = ws
             threading.Thread(target=simulate, args=(ws, origin), daemon=True).start()
     cast_port = port(receiver, "cast")
     if android:

@@ -178,6 +178,7 @@ Start vibecast, then connect a player on the same network.
   player's name and capabilities, then handle playback commands and report
   state changes. See the [protocol](crates/vibecast-player-api/src/protocol.rs)
   and [browser implementation](crates/vibecast-bridge/assets/player.js).
+  Players can also [report input visibility and standby](docs/cast-compatibility.md#display-state).
 
 Open a supported app on your phone, tap the Cast icon and select the player.
 It appears in the list only while connected to vibecast.

@@ -294,6 +294,7 @@ pub struct LaunchIdentity {
     pub device_id: String,
     /// Snapshot at preparation time. The launch callback receives the latest value.
     pub volume: Option<Volume>,
+    pub display: DisplayState,
 }
 
 /// Calls are ordered per receiver. Delegate slow work to a task and return its
@@ -326,6 +327,10 @@ pub trait Handler: Send + Sync + 'static {
         volume: Volume,
     ) -> Result<Application, SessionError>;
     async fn event(&mut self, session: &str, event: Event);
+    /// Current observations from this receiver's display.
+    fn display_state(&self) -> DisplayState {
+        DisplayState::default()
+    }
     /// Receiver volume is independent of each media session's stream gain.
     async fn system_volume_changed(&mut self, _volume: &Volume) {}
     /// Override to observe the reason. Existing handlers still receive Disconnected.
@@ -430,7 +435,14 @@ pub async fn run<H: Handler>(
                 let response = router.receiver_status(0);
                 router.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
             }
-            input = router.host.next_input() => router.host.input(input).await,
+            input = router.host.next_input() => {
+                let previous = router.host.display_state();
+                router.host.input(input).await;
+                if previous != router.host.display_state() {
+                    let response = router.receiver_status(0);
+                    router.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
+                }
+            }
             event = events.recv() => match event {
                 None => break,
                 Some(ServerEvent::Connected(handle)) => {
@@ -646,6 +658,7 @@ impl<H: Handler> Router<H> {
             sender_id: source.into(),
             device_id: self.identity.device_id.clone(),
             volume: Some(self.volume.clone()),
+            display: self.host.display_state(),
         };
         if let Some(work) = self.host.prepare_launch(&request.app_id, &identity) {
             self.pending = Some(Pending {
@@ -725,6 +738,7 @@ impl<H: Handler> Router<H> {
         }
     }
     fn receiver_status(&self, request_id: i64) -> ReceiverStatusResponse {
+        let display = self.host.display_state();
         let applications: Vec<ApplicationStatus> = self
             .sessions
             .iter()
@@ -761,8 +775,9 @@ impl<H: Handler> Router<H> {
             ReceiverStatus {
                 applications,
                 volume: self.volume.clone(),
-                is_active_input: Some(true),
-                is_stand_by: Some(false),
+                // Keep the virtual receiver's defaults for unreported TV properties.
+                is_active_input: display.visible().or(Some(true)),
+                is_stand_by: display.standby.or(Some(false)),
             },
         )
     }

@@ -183,6 +183,25 @@ pub struct ApplicationStatus {
     pub universal_app_id: Option<String>,
 }
 
+/// Player observations. A missing observation means the hardware state is unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayState {
+    pub active_input: Option<bool>,
+    pub standby: Option<bool>,
+}
+
+impl DisplayState {
+    /// A selected HDMI input is invisible while the display is asleep.
+    pub fn visible(self) -> Option<bool> {
+        if self.standby == Some(true) {
+            Some(false)
+        } else {
+            self.active_input
+        }
+    }
+}
+
 /// Top-level receiver status in RECEIVER_STATUS responses.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

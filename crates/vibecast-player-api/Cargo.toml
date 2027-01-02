@@ -21,5 +21,6 @@ async-trait = { workspace = true }
 xot = { workspace = true }
 url = { workspace = true }
 
+tokio.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
