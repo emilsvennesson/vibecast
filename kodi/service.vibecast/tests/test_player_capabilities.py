@@ -368,6 +368,14 @@ class ResolutionAndCodecTests(unittest.TestCase):
         self.assertEqual(config.video_codecs, ["h264", "hevc"])
         self.assertEqual(config.audio_codecs, ["aac", "ac3", "eac3"])
 
+    def test_optional_media_codecs_are_advertised_on_registration(self):
+        config = config_with({
+            "video_vp8": "true", "audio_vorbis": "true", "audio_mp3": "true",
+        })
+        caps = register_frame_for(config)["player"]["capabilities"]
+        self.assertEqual(caps["videoCodecs"], ["h264", "hevc", "vp8"])
+        self.assertEqual(caps["audioCodecs"], ["aac", "ac3", "eac3", "vorbis", "mp3"])
+
     def test_codec_toggles_select_and_fall_back(self):
         config = config_with({
             "video_h264": "false", "video_hevc": "false",

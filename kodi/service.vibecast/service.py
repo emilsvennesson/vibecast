@@ -132,6 +132,7 @@ def _enabled_codecs(
 VIDEO_CODEC_SETTINGS: tuple[tuple[str, str, bool], ...] = (
     ("h264", "video_h264", True),
     ("hevc", "video_hevc", True),
+    ("vp8", "video_vp8", False),
     ("vp9", "video_vp9", False),
     ("av1", "video_av1", False),
 )
@@ -141,6 +142,8 @@ AUDIO_CODEC_SETTINGS: tuple[tuple[str, str, bool], ...] = (
     ("ac3", "audio_ac3", True),
     ("eac3", "audio_eac3", True),
     ("opus", "audio_opus", False),
+    ("vorbis", "audio_vorbis", False),
+    ("mp3", "audio_mp3", False),
 )
 
 

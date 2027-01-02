@@ -90,6 +90,11 @@
           <default>true</default>
           <control type="toggle"/>
         </setting>
+        <setting id="video_vp8" type="boolean" label="30088">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
         <setting id="video_vp9" type="boolean" label="30074">
           <level>0</level>
           <default>false</default>
@@ -118,6 +123,16 @@
           <control type="toggle"/>
         </setting>
         <setting id="audio_opus" type="boolean" label="30080">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="audio_vorbis" type="boolean" label="30089">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="audio_mp3" type="boolean" label="30090">
           <level>0</level>
           <default>false</default>
           <control type="toggle"/>
