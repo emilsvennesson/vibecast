@@ -112,7 +112,7 @@ impl Input {
     ) -> Option<Output> {
         let mkv = reader(&header, &[0x1f, 0x43, 0xb6, 0x75, 0x80])?;
         let mux = codec.kind() == "mux";
-        if kid.is_some() && (mux || !codec.vp9) {
+        if kid.is_some() && mux {
             return None;
         }
         if mkv.tracks().len() != 1 + usize::from(mux) {
@@ -133,14 +133,22 @@ impl Input {
                 return None;
             }
             let (init, format) = if audio && codec.vorbis && vorbis::accepts(track) {
+                if kid.is_some() {
+                    return None;
+                }
                 let init = vorbis::init(&mkv, track, &header)?;
                 let format = Detected::Vorbis(init.media_time);
                 (init, format)
             } else {
                 let (bytes, format) = if audio && codec.opus {
-                    opus::initialization(&mkv, track)?
+                    opus::initialization(&mkv, track, kid)?
                 } else {
                     initialization(&mkv, track, codec, kid)?
+                };
+                let bytes = if let Some(key_id) = kid {
+                    crate::CencSample::initialization(&bytes, &key_id, 8)?.into()
+                } else {
+                    bytes
                 };
                 let mut cursor = bytes.as_ref();
                 Ftyp::decode(&mut cursor).ok()?;
@@ -353,14 +361,9 @@ fn initialization(
         codec,
         Some((params.width?, params.height?)),
     )?;
-    let bytes = if let Some(key_id) = kid {
-        if params.codec != CODEC_ID_VP9 {
-            return None;
-        }
-        crate::CencSample::initialization(&bytes, &key_id, 8)?.into()
-    } else {
-        bytes
-    };
+    if kid.is_some() && params.codec != CODEC_ID_VP9 {
+        return None;
+    }
     Some((bytes, Detected::Video(params.codec, kid)))
 }
 
@@ -409,14 +412,25 @@ fn fragment(
         });
         data.extend_from_slice(payload);
     }
-    let mut moof = remux::movie_fragment(track_id, sequence_number, first?, samples);
-    if kid.is_some() {
+    encode(track_id, sequence_number, first?, samples, &data, &records)
+}
+
+fn encode(
+    track_id: u32,
+    sequence_number: u32,
+    first: u64,
+    samples: Vec<TrunEntry>,
+    data: &[u8],
+    records: &[(crate::CencSample, usize)],
+) -> Option<Bytes> {
+    let mut moof = remux::movie_fragment(track_id, sequence_number, first, samples);
+    if !records.is_empty() {
         crate::CencSample::attach_records(
             &mut moof.traf[0],
             records.iter().map(|(record, size)| (record, *size)),
         )?;
     }
-    super::trim::encode_fragment(moof, &data)
+    super::trim::encode_fragment(moof, data)
 }
 
 fn encounter(events: &mut super::cenc::InitData, init: &Init) -> Option<()> {

@@ -8,11 +8,16 @@ const RATE: u32 = 48000;
 #[derive(Clone)]
 pub(super) struct Clock {
     skip: u16,
+    kid: Option<[u8; 16]>,
     scale: u32,
     pub(super) next: Option<u64>,
 }
 
-pub(super) fn initialization(mkv: &MkvReader<'_>, track: &MkvTrack) -> Option<(Bytes, Detected)> {
+pub(super) fn initialization(
+    mkv: &MkvReader<'_>,
+    track: &MkvTrack,
+    kid: Option<[u8; 16]>,
+) -> Option<(Bytes, Detected)> {
     let params = track.codec_params.as_ref()?.audio()?;
     let extra = params.extra_data.as_deref()?;
     if params.codec != CODEC_ID_OPUS || track.id == 0 {
@@ -35,6 +40,7 @@ pub(super) fn initialization(mkv: &MkvReader<'_>, track: &MkvTrack) -> Option<(B
         bytes,
         Detected::Opus(Clock {
             skip,
+            kid,
             scale: base.denom.get(),
             next: None,
         }),
@@ -44,6 +50,23 @@ pub(super) fn initialization(mkv: &MkvReader<'_>, track: &MkvTrack) -> Option<(B
 fn end_padding(cluster: &[u8], audio: u32) -> Option<u32> {
     let ns = u128::from(super::end_padding_ns(cluster, audio)?);
     u32::try_from((ns * u128::from(RATE) + 500_000_000) / 1_000_000_000).ok()
+}
+
+// Full-sample encryption hides the Opus TOC. Use the block duration or
+// the following timestamp. Opus packets span multiples of 2.5 ms, while
+// WebM rounds block boundaries to track ticks.
+fn packet_samples(ticks: u64, scale: u32) -> Option<u32> {
+    let scale = u64::from(scale);
+    if scale < 1000 {
+        return None;
+    }
+    let scaled = ticks.checked_mul(400)?;
+    let units = scaled.checked_add(scale / 2)? / scale;
+    // The difference between two rounded timestamps can be off by one tick.
+    if !(1..=48).contains(&units) || scaled.abs_diff(units * scale) > 400 {
+        return None;
+    }
+    Some(units as u32 * 120)
 }
 
 impl Clock {
@@ -60,7 +83,9 @@ impl Clock {
         let mut data = Vec::new();
         let mut first = None;
         let mut next = self.next.unwrap_or(0);
-        for packet in packets {
+        let mut records = Vec::new();
+        let mut packets = packets.into_iter().peekable();
+        while let Some(packet) = packets.next() {
             let pts = packet.pts.get().checked_mul(RATE.into())? / i64::from(self.scale);
             let dts = pts.checked_add(self.skip.into())?;
             if i128::from(dts).abs_diff(next.into()) > tolerance.into() {
@@ -70,27 +95,70 @@ impl Clock {
                 next = dts.try_into().ok()?;
             }
             first.get_or_insert(next);
-            let duration = samples(&packet.data)?;
+            let (duration, payload) = if let Some(key_id) = self.kid {
+                let [1, rest @ ..] = packet.data.as_ref() else {
+                    return None;
+                };
+                let (iv, payload) = rest.split_at_checked(8)?;
+                if payload.is_empty() {
+                    return None;
+                }
+                let ticks = if packet.dur.get() != 0 {
+                    packet.dur.get()
+                } else {
+                    packets
+                        .peek()?
+                        .pts
+                        .get()
+                        .checked_sub(packet.pts.get())?
+                        .try_into()
+                        .ok()?
+                };
+                let duration = packet_samples(ticks, self.scale)?;
+                records.push((
+                    crate::CencSample {
+                        key_id,
+                        iv: iv.to_vec(),
+                        subsamples: Vec::new(),
+                    },
+                    payload.len(),
+                ));
+                (duration, payload)
+            } else {
+                (samples(&packet.data)?, packet.data.as_ref())
+            };
             next = next.checked_add(duration.into())?;
             entries.push(TrunEntry {
                 duration: Some(duration),
-                size: Some(packet.data.len().try_into().ok()?),
+                size: Some(payload.len().try_into().ok()?),
                 flags: Some(0x02000000),
                 cts: None,
             });
-            data.extend_from_slice(&packet.data);
+            data.extend_from_slice(payload);
         }
         let padding = end_padding(cluster, id)?;
         let last = entries.last_mut()?;
         last.duration = Some(last.duration?.checked_sub(padding).filter(|&d| d > 0)?);
         self.next = Some(next.checked_sub(padding.into())?);
-        remux::fragment(id, sequence, first?, entries, &data)
+        super::encode(id, sequence, first?, entries, &data, &records)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encrypted_duration_requires_unambiguous_packet_timing() {
+        assert_eq!(packet_samples(2, 1000), Some(120));
+        assert_eq!(packet_samples(3, 1000), Some(120));
+        assert_eq!(packet_samples(21, 1000), Some(960));
+        assert_eq!(packet_samples(0, 1000), None);
+        assert_eq!(packet_samples(123, 1000), None);
+        assert_eq!(packet_samples(1, 100), None);
+        assert_eq!(packet_samples(900, 48000), None);
+        assert_eq!(packet_samples(u64::MAX, 48000), None);
+    }
 
     #[test]
     fn toc_limits_packets_to_120_ms() {

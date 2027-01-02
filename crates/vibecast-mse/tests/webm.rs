@@ -810,9 +810,12 @@ fn switch_reordered_avc_and_webm() {
     }
 }
 
-#[test]
-#[ignore = "requires ffmpeg with libvpx and Shaka Packager"]
-fn encrypted_vp9_preserves_frames_and_timestamps() {
+fn encrypted_track(
+    kind: &str,
+    codec: &str,
+    args: &[&str],
+    format: &str,
+) -> (Vec<u8>, Vec<u8>, f64) {
     let dir = tempfile::tempdir().unwrap();
     let run = |program: &str, args: &[&str]| {
         let output = Command::new(program)
@@ -823,30 +826,15 @@ fn encrypted_vp9_preserves_frames_and_timestamps() {
         assert!(output.status.success(), "{program} failed");
         output.stdout
     };
-    run(
-        "ffmpeg",
-        &[
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=160x90:rate=25:duration=1",
-            "-c:v",
-            "libvpx-vp9",
-            "-threads",
-            "2",
-            "-speed",
-            "6",
-            "clear.webm",
-        ],
-    );
+    run("ffmpeg", args);
     // Public, synthetic test vector. Only the test player receives the key.
     let key = "00112233445566778899aabbccddeeff";
     run(
         "packager",
         &[
-            "in=clear.webm,stream=video,output=enc.webm",
+            &format!("in=clear.webm,stream={kind},output=enc.webm"),
+            "--segment_duration",
+            "0.6",
             "--enable_raw_key_encryption",
             "--keys",
             &format!("label=:key_id=000102030405060708090a0b0c0d0e0f:key={key}"),
@@ -864,14 +852,19 @@ fn encrypted_vp9_preserves_frames_and_timestamps() {
     for part in input.chunks(37) {
         ids.extend(
             source
-                .append_webm_to("video", codecs("vp9"), part, window)
+                .append_webm_to(kind, codecs(codec), part, window)
                 .unwrap(),
         );
     }
     assert_eq!(ids, [Vec::from_iter(0..16u8)]);
-    source.end().unwrap();
+    let duration = source.end().unwrap();
+    if kind == "audio" {
+        let manifest = source.read(source.entry()).unwrap().0;
+        let doc = roxmltree::Document::parse(std::str::from_utf8(&manifest).unwrap()).unwrap();
+        assert!(doc.descendants().filter(|n| n.has_tag_name("S")).count() >= 2);
+    }
     assert!(source.has_encrypted_media());
-    std::fs::write(dir.path().join("out.mp4"), single_period(&source, "video")).unwrap();
+    std::fs::write(dir.path().join("out.mp4"), single_period(&source, kind)).unwrap();
     let expected = run(
         "ffmpeg",
         &[
@@ -881,7 +874,7 @@ fn encrypted_vp9_preserves_frames_and_timestamps() {
             "-i",
             "clear.webm",
             "-f",
-            "framemd5",
+            format,
             "-",
         ],
     );
@@ -896,9 +889,35 @@ fn encrypted_vp9_preserves_frames_and_timestamps() {
             "-i",
             "out.mp4",
             "-f",
-            "framemd5",
+            format,
             "-",
         ],
+    );
+    (expected, actual, duration)
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libvpx and Shaka Packager"]
+fn encrypted_vp9_preserves_frames_and_timestamps() {
+    let (expected, actual, _) = encrypted_track(
+        "video",
+        "vp9",
+        &[
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=25:duration=1",
+            "-c:v",
+            "libvpx-vp9",
+            "-threads",
+            "2",
+            "-speed",
+            "6",
+            "clear.webm",
+        ],
+        "framemd5",
     );
     let frames = |data: &[u8]| {
         String::from_utf8_lossy(data)
@@ -909,4 +928,43 @@ fn encrypted_vp9_preserves_frames_and_timestamps() {
     };
     assert_eq!(frames(&expected).len(), 26);
     assert_eq!(frames(&actual), frames(&expected));
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libopus and Shaka Packager"]
+fn encrypted_opus_preserves_pcm_and_pre_skip() {
+    // Include encoder lookahead in the 1.2 second packet span. Exercise
+    // both low-delay and normal Opus without a partial final packet.
+    for (ms, skip) in [
+        ("2.5", 120),
+        ("5", 120),
+        ("10", 312),
+        ("20", 312),
+        ("40", 312),
+        ("60", 312),
+    ] {
+        let samples = 57600 - skip;
+        let (expected, actual, duration) = encrypted_track(
+            "audio",
+            "opus",
+            &[
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("sine=sample_rate=48000,atrim=end_sample={samples}"),
+                "-c:a",
+                "libopus",
+                "-frame_duration",
+                ms,
+                "clear.webm",
+            ],
+            "f32le",
+        );
+        assert_eq!(expected.len(), samples * 4, "{ms} ms");
+        assert_eq!((duration * 48000.).round() as usize, samples, "{ms} ms");
+        assert_eq!(actual.len(), expected.len(), "{ms} ms");
+        assert!(actual == expected, "{ms} ms");
+    }
 }
