@@ -81,6 +81,7 @@ class Fixture(SimpleHTTPRequestHandler):
                     + b"\nif ('wptDoc' in globalThis) {globalThis.document = globalThis.wptDoc; delete globalThis.wptDoc;}")
         elif self.path == "/resources/testharnessreport.js":
             body = Path(__file__).with_name("report.js").read_bytes()
+            body += b"\n" + Path(__file__).with_name("memory.js").read_bytes()
             if self.server.readback:
                 body += b"\n" + Path(__file__).with_name("frames.js").read_bytes()
             if self.server.batch:

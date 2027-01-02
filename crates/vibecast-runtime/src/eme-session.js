@@ -30,11 +30,11 @@
   Object.defineProperty(MediaKeyStatusMap.prototype,Symbol.iterator,{value:MediaKeyStatusMap.prototype.entries});
   class MediaKeyMessageEvent extends Event {
     constructor(type,init) {
-      if (!(init?.message instanceof ArrayBuffer) || init.message.resizable || !["license-request","license-renewal",
-          "license-release","individualization-request"].includes(init.messageType))
+      const message = bytes.fixed(init?.message), messageType = init.messageType;
+      if (!["license-request","license-renewal","license-release","individualization-request"].includes(messageType))
         throw TypeError("Invalid CDM message");
       super(type,init);
-      Object.defineProperties(this,{message:{value:init.message},messageType:{value:init.messageType}});
+      Object.defineProperties(this,{message:{value:message},messageType:{value:messageType}});
     }
     get [Symbol.toStringTag]() { return "MediaKeyMessageEvent"; }
   }

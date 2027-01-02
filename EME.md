@@ -143,7 +143,8 @@ and a `reply` containing `requestId` and `result`.
 MSE and EME share [BufferSource validation](crates/vibecast-runtime/src/media_idl.js).
 The [sender regression](tools/sender/eme.js) checks that shared and resizable
 buffers, including typed arrays and DataViews, fail conversion before
-a session changes state. A valid request can then use the same session.
+a session changes state. The bindings read the native buffer and view
+accessors even if a script shadows `buffer` or `resizable`. A valid request can then use the same session.
 
 The [session binding](crates/vibecast-runtime/src/eme-session.js) assigns
 each session a document-local numeric `handle`. Players must check the

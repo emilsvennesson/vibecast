@@ -32,11 +32,33 @@ globalThis.__exposeSourceTypes = (expose,MediaSource,SourceBuffer,SourceBufferLi
 
 // MSE and EME accept Web IDL BufferSource arguments without AllowShared or
 // AllowResizable. Check the backing buffer before accessing a view's bytes.
-globalThis.__mediaBytes = data => {
-  const view = ArrayBuffer.isView(data);
-  const buffer = view ? data.buffer : data;
-  if (!(buffer instanceof ArrayBuffer) || buffer.resizable) throw TypeError("Expected a fixed, non-shared BufferSource");
-  // Reading byteLength on a detached DataView throws. MSE consumes no bytes.
-  if (!buffer.byteLength) return new Uint8Array();
-  return view ? new Uint8Array(buffer,data.byteOffset,data.byteLength) : new Uint8Array(buffer);
-};
+globalThis.__mediaBytes = (() => {
+  // Read internal slots with the built-in accessors. User-defined properties
+  // on a view or its prototype must not redirect an append to another buffer.
+  const getter = (proto,key) => Function.call.bind(Object.getOwnPropertyDescriptor(proto,key).get);
+  const resizable = getter(ArrayBuffer.prototype,"resizable");
+  const size = getter(ArrayBuffer.prototype,"byteLength");
+  const viewSlots = proto => ({
+    buffer:getter(proto,"buffer"),offset:getter(proto,"byteOffset"),size:getter(proto,"byteLength"),
+  });
+  const typed = viewSlots(Object.getPrototypeOf(Uint8Array.prototype));
+  const view = viewSlots(DataView.prototype);
+  const {isView} = ArrayBuffer;
+  function fixed(buffer) {
+    // The ArrayBuffer accessor also rejects SharedArrayBuffer and impostors.
+    if (resizable(buffer)) throw TypeError("Expected a fixed ArrayBuffer");
+    return buffer;
+  }
+  function bytes(data) {
+    let buffer = data, slots;
+    if (isView(data)) {
+      try { buffer = typed.buffer(data); slots = typed; }
+      catch { buffer = view.buffer(data); slots = view; }
+    }
+    // Reading byteLength on a detached DataView throws. MSE consumes no bytes.
+    if (!size(fixed(buffer))) return new Uint8Array();
+    return slots ? new Uint8Array(buffer,slots.offset(data),slots.size(data)) : new Uint8Array(buffer);
+  }
+  bytes.fixed = fixed;
+  return bytes;
+})();

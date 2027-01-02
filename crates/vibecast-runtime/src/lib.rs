@@ -1721,6 +1721,17 @@ mod tests {
                 if (!rejected || buffer.updating) throw Error();
               }
             }
+            // Web IDL checks the internal slots even if application code
+            // shadows the corresponding JavaScript accessors.
+            Object.defineProperty(flexible,"resizable",{value:false});
+            const fake=Object.create(ArrayBuffer.prototype);
+            const typed=new Uint8Array(shared), view=new DataView(shared);
+            for (const data of [typed,view])
+              Object.defineProperty(data,"buffer",{value:new ArrayBuffer(8)});
+            for (const data of [fake,flexible,typed,view]) {
+              try { buffer.appendBuffer(data); throw Error("accepted invalid buffer"); }
+              catch(e) { if (!(e instanceof TypeError) || buffer.updating) throw e; }
+            }
             const detached=new DataView(new ArrayBuffer(8));
             detached.buffer.transfer();
             buffer.appendBuffer(detached);

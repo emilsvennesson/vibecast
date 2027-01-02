@@ -66,11 +66,13 @@ async function exerciseSessions() {
   if (a.sessionId || !Number.isNaN(a.expiration) || map.size) throw Error("initial");
   // Conversion errors must leave the session available for the valid request below.
   for (const backing of [new SharedArrayBuffer(4),new ArrayBuffer(4,{maxByteLength:8})]) {
+    Object.defineProperty(backing,"resizable",{value:false});
     let rejected = false;
     try { new MediaKeyMessageEvent("message",{messageType:"license-request",message:backing}); }
     catch (e) { rejected = e instanceof TypeError; }
     if (!rejected) throw Error("invalid message accepted");
     for (const data of [backing,new Uint8Array(backing),new DataView(backing)]) {
+      if (ArrayBuffer.isView(data)) Object.defineProperty(data,"buffer",{value:new ArrayBuffer(4)});
       await rejects(a.generateRequest("cenc",data),"TypeError");
       await rejects(a.update(data),"TypeError");
       await rejects(keys.setServerCertificate(data),"TypeError");

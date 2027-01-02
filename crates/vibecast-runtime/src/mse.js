@@ -31,8 +31,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       super(type,init);
       this.#type = init?.initDataType === undefined ? "" : String(init.initDataType);
       this.#data = init?.initData ?? null;
-      if (this.#data !== null && (!(this.#data instanceof ArrayBuffer) || this.#data.resizable))
-        throw TypeError();
+      if (this.#data !== null) mediaBytes.fixed(this.#data);
     }
     get initDataType() { return this.#type; }
     get initData() { return this.#data; }

@@ -29,6 +29,12 @@ subtest count and individual failures or a startup error. The command exits
 nonzero if any page fails, cannot start or has incomplete results. The
 Rust test stays ignored in ordinary offline Cargo runs.
 
+The [shell memory binding](memory.js) exposes fixed shared linear memory
+using QuickJS's native SharedArrayBuffer. The upstream shared-buffer page
+passes that buffer and a typed view through the production Web IDL checks.
+The binding runs only in the WPT shell. Growing memory, module compilation
+and WebAssembly execution are outside this test.
+
 When bootstrap returns with a timer pending and no player actions, the
 runner waits for timers within the original startup deadline. This covers
 the four-second check for unexpected `stalled` events in
