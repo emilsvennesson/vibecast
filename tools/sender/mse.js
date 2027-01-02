@@ -268,6 +268,13 @@ context.addCustomMessageListener(namespace,async event=>{
       if (events.join() !== "abort,end,active,removed" || other.activeSourceBuffers.length ||
           other.sourceBuffers[0] !== replacement || replacement.buffered.length)
         throw Error("removeSourceBuffer lifecycle");
+      step = "play before data";
+      const stalled = new Promise(resolve=>audio.onwaiting=resolve);
+      const playBeforeData = audio.play();
+      await stalled;
+      audio.pause();
+      if (await playBeforeData.then(()=>"resolved",error=>error.name) !== "AbortError")
+        throw Error("play resolved without data");
       step = "generated audio timestamps";
       replacement.changeType("audio/aac");
       if (replacement.mode !== "sequence" || MediaSource.isTypeSupported('audio/aac; codecs="aac"'))

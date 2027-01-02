@@ -26,6 +26,14 @@ subtest count and individual failures or a startup error. The command exits
 nonzero if any page fails, cannot start or has incomplete results. The
 Rust test stays ignored in ordinary offline Cargo runs.
 
+The MP4 test checks the short-frame WPT timeline and DASH addressing
+directly. FFprobe can interpret its unsigned 4,096,000,000 Hz timescale
+as negative. The test does not substitute for the WPT playback result.
+
+```sh
+WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
+```
+
 To compare the original WebM samples with the receiver's DASH segments,
 run the following after fetching the checkout. FFprobe compares compressed
 packet hashes, timestamps, frame dimensions and keyframe flags. FFmpeg with libopus

@@ -122,7 +122,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     const el = source.element;
     if (!el.readyState || el.error) return;
     if (!bufferedAtPlayhead(el)) {
-      if (el.seeking) el.readyState = HTMLMediaElement.HAVE_METADATA;
+      if (el.seeking || !source.sent) el.readyState = HTMLMediaElement.HAVE_METADATA;
       return;
     }
     if (!source.loadedData) {
@@ -741,7 +741,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     el.paused = false;
     if (paused) queue(el,"play");
     if (paused && active.refill != null) resume();
-    if (el.seeking && !bufferedAtPlayhead(el)) {
+    if (!bufferedAtPlayhead(el)) {
       if (paused) queue(el,"waiting");
       if (!pendingPlay.has(el)) {
         const pending = {};
