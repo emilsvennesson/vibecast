@@ -9,7 +9,7 @@ pub(super) fn play(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     ctx.drain_jobs().map_err(|_| Error::Script)?;
     let mut total = 0;
     // Allow replay and subsequent loads, bounding work for looping pages.
-    for _ in 0..4 {
+    for _ in 0..8 {
         if !ctx.eval::<bool, _>("!!globalThis.wptReport && !wptReport.complete")? {
             break;
         }
@@ -23,8 +23,10 @@ pub(super) fn play(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
 
 fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     let actions = playback_actions(ctx)?;
-    let [load] = actions.as_slice() else {
-        return Ok(None);
+    let load = match actions.as_slice() {
+        [load] => load,
+        [resume, load] if resume["type"] == "play" && load["refill"].is_number() => load,
+        _ => return Ok(None),
     };
     if load["type"] != "load" || load["data"]["data"]["autoplay"] != true {
         return Ok(None);
@@ -81,9 +83,20 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
         {
             break;
         }
-        let actions = playback_actions(ctx)?;
+        let mut actions = playback_actions(ctx)?;
+        let paused = matches!(actions.as_slice(), [a] if a["type"] == "pause");
+        if paused {
+            let input = serde_json::json!({"type":"state","data":{
+                "playerState":"PAUSED","currentTime":data["currentTime"],"duration":sealed.then_some(duration)
+            }}).to_string();
+            finish(ctx, host, dispatch.call((input,))?)?;
+            ctx.drain_jobs().map_err(|_| Error::Script)?;
+            settle(ctx, host)?;
+            actions = playback_actions(ctx)?;
+        }
         match actions.as_slice() {
-            [] => continue,
+            [] if !paused => continue,
+            [action] if paused && action["type"] == "play" => continue,
             [action] if action["type"] == "seek" && seeks < 8 => {
                 let position = action["data"].as_f64().ok_or(Error::Invalid)?;
                 index = times.partition_point(|&t| t < position);
@@ -92,6 +105,9 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
                     .iter()
                     .any(|r| r.start <= position && position < r.end)
                     && ranges.last().is_none_or(|r| position != r.end);
+                if paused && !refill {
+                    break;
+                }
                 if !refill
                     && (index == times.len() || ranges.last().is_none_or(|r| position < r.start))
                 {

@@ -513,6 +513,20 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
   delete globalThis.__installManaged;
   const proto = HTMLMediaElement.prototype;
   const set = proto.setAttribute, remove = proto.removeAttribute;
+  const pendingPlay = new WeakMap();
+  function finishPlay(el, error) {
+    const pending = pendingPlay.get(el);
+    if (!pending) return;
+    pendingPlay.delete(el);
+    if (error) pending.reject(new DOMException("Playback interrupted",error));
+    else pending.resolve();
+  }
+  function pause(el) {
+    const source = attached.get(el);
+    if (!source) return;
+    if (!source.sent && source.refill == null) source.requested = false;
+    finishPlay(el,"AbortError");
+  }
   function fail(source,error) {
     const el = source.element;
     if (el.error) return;
@@ -523,6 +537,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     el.error = new MediaError(unsupported ? MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED :
       error === "network" ? MediaError.MEDIA_ERR_NETWORK : MediaError.MEDIA_ERR_DECODE);
     el.paused = true;
+    finishPlay(el,unsupported ? "NotSupportedError" : "AbortError");
     managed.monitor(source);
     if (source.sent) stop(el);
     queue(el,"error");
@@ -533,6 +548,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
   function detach(el) {
     const old = attached.get(el);
     if (old) {
+      finishPlay(el,"AbortError");
       attached.delete(el);
       awaitingSeek.delete(el);
       el.seeking = false;
@@ -660,7 +676,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     fire(el,"seeking");
     if (refill != null && !el.paused) fire(el,"waiting");
   }
-  function play(el) {
+  function play(el, resume) {
     const active = attached.get(el);
     if (!active) return false;
     if (el.ended) {
@@ -671,7 +687,18 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     }
     if (active.sent) return false;
     active.requested = true;
+    const paused = el.paused;
     el.paused = false;
+    if (paused && active.refill != null) resume();
+    if (el.seeking && !bufferedAtPlayhead(el)) {
+      if (paused) queue(el,"waiting");
+      if (!pendingPlay.has(el)) {
+        const pending = {};
+        pending.promise = new Promise((resolve,reject) => Object.assign(pending,{resolve,reject}));
+        pendingPlay.set(el,pending);
+      }
+      return pendingPlay.get(el).promise;
+    }
     start(active);
     return true;
   }
@@ -681,5 +708,5 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     attach(el);
   }
   const monitor = el => managed.monitor(attached.get(el));
-  return {play,requestSeek,awaitingSeek,seek,resize,reload,monitor};
+  return {play,pause,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor};
 };

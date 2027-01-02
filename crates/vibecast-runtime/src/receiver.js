@@ -519,7 +519,8 @@
   };
   proto.play = async function() {
     if (this.error) throw new DOMException("Media unavailable","NotSupportedError");
-    if (mediaSource.play(this)) return;
+    const playback = mediaSource.play(this,player.play);
+    if (playback) return playback === true ? undefined : playback;
     const source = this.querySelector("source");
     const url = this.getAttribute("src") ? this.src : source?.src;
     if (!url || !/^(https?|blob):/.test(url)) throw Error("media URL required");
@@ -541,6 +542,7 @@
     this.paused = false;
   };
   proto.pause = function() {
+    mediaSource.pause(this);
     if (activeElement === this && !this.paused) player.pause();
     this.paused = true;
   };
@@ -556,6 +558,7 @@
     mediaSource.monitor(el);
     const status = state.playerState;
     if (status === "IDLE") {
+      mediaSource.finishPlay(el,"AbortError");
       mediaSource.awaitingSeek.delete(el);
       el.seeking = false;
       activeElement = null;
@@ -580,6 +583,7 @@
       fire("seeked");
     }
     if (previous !== status) fire(el.paused ? "pause" : "playing");
+    mediaSource.finishPlay(el,el.paused ? "AbortError" : null);
     if (!sought) fire("timeupdate");
   }
   const context = {

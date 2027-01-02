@@ -303,6 +303,12 @@ context.addCustomMessageListener(namespace,async event=>{
       await Promise.resolve();
       if (!audio.seeking || audio.readyState !== audio.HAVE_METADATA)
         throw Error("seek crossed a gap");
+      const waiting = new Promise(resolve=>audio.onwaiting=resolve);
+      const pendingPlay = audio.play();
+      await waiting;
+      audio.pause();
+      const reason = await pendingPlay.then(()=>"resolved",error=>error.name);
+      if (reason !== "AbortError" || !audio.paused) throw Error("pause during pending play");
       audio.currentTime = next - 0.0000005;
       await Promise.resolve();
       if (audio.seeking || audio.readyState < audio.HAVE_CURRENT_DATA)

@@ -50,7 +50,7 @@ Keep these results separate from the default concurrent run.
 
 The default mode uses FFprobe on PATH to drive pending playback tests.
 Use `--no-decode` to stop after receiver startup. The runner follows up
-to four consecutive loads, including replays. For each autoplay load with
+to eight consecutive loads, including replays. For each autoplay load with
 a start in the last continuous buffered range, the test player reads the
 generated initialization and media segments for each DASH representation.
 FFprobe decodes each track from a temporary file. The runner checks frame
