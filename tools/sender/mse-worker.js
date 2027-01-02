@@ -15,6 +15,11 @@ if (typeof window !== "undefined") {
     const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
     try {
       await attached;
+      if ("language" in event.data) {
+        const list = [...video.audioTracks];
+        if (list.length !== 3 || !video.videoTracks[0].selected) throw Error("missing tracks");
+        for (const [i,track] of list.entries()) track.enabled = i === event.data.language;
+      }
       if (event.data.selection) {
         video.audioTracks[0].enabled = event.data.selection.includes("audio");
         video.videoTracks[0].selected = event.data.selection.includes("video");
@@ -24,9 +29,13 @@ if (typeof window !== "undefined") {
         worker.onmessage = e=>resolve(e.data);
         worker.postMessage(event.data);
       });
-      if (result.type === "ready") {
+      if (result.type === "languages") {
+        result.names = [...video.audioTracks].map(t=>t.language);
+      } else if (result.type === "ready") {
         if (video.buffered.length !== 1 || video.duration !== result.duration)
           throw Error("worker and window timelines differ");
+        if ([...video.audioTracks,...video.videoTracks].some(t=>t.sourceBuffer !== null))
+          return reply({type:"failure",step:"worker buffer visible in window"});
         if (video.paused) await video.play();
         result.start = video.buffered.start(0);
         result.end = video.buffered.end(0);
@@ -61,7 +70,12 @@ if (typeof window !== "undefined") {
     try {
       await opened;
       buffer ??= source.addSourceBuffer(type);
-      if (data.selection) {
+      if (["audioTracks","videoTracks","textTracks"].some(key=>key in buffer))
+        return postMessage({type:"failure",step:"track list exposed to worker"});
+      if ("language" in data) {
+        if (source.activeSourceBuffers[0] !== buffer) throw Error();
+        postMessage({type:"languages"});
+      } else if (data.selection) {
         postMessage({type:"selection",active:source.activeSourceBuffers.length});
       } else if (data.remove) {
         await update(()=>buffer.remove(2.5,3));

@@ -36,7 +36,7 @@ def generate(stack, origin, rolling, muxed, switch):
         "-level", "4.1" if rolling else "3.0", *rate,
         "-g", "48", "-sc_threshold", "0", "-c:a", "aac",
     ]
-    if muxed and not origin.worker:
+    if muxed:
         command[command.index("-t"):command.index("-t")] = [
             "-f", "lavfi", "-i", "sine=frequency=659:sample_rate=48000",
             "-f", "lavfi", "-i", "sine=frequency=784:sample_rate=48000",
@@ -331,13 +331,18 @@ def exercise(cast, origin, player, recover):
             return
     else:
         if not player and not origin.switch:
-            for selection in (["video"], ["audio"], ["audio", "video"]):
+            choices = [["video"], ["audio"], ["audio", "video"]]
+            if origin.worker:
+                choices.insert(0, [])
+            for selection in choices:
                 channel = send(cast, "urn:x-cast:test.fragments", {"selection": selection})
                 try:
                     wait_for("receiver track selection", lambda: bool(channel.received))
                     result = channel.received["selection"]
-                    assert result["active"] == (1 if origin.muxed else len(selection))
+                    assert result["active"] == (int(bool(selection)) if origin.muxed else len(selection))
                     assert result["selected"] == (0 if "video" in selection else -1)
+                    if not selection:
+                        continue
                     with urlopen(origin.mpd_url, timeout=5) as reply:
                         periods = ElementTree.fromstring(reply.read())
                     kinds = [t.attrib["contentType"] for t in periods.findall(".//{*}AdaptationSet")]
@@ -383,7 +388,7 @@ def exercise(cast, origin, player, recover):
             assert inspect_mpd(origin, 6, False) == original
         feed(4, 7, True)
         check_timeline(clip_end or 12)
-        if not player and origin.muxed and not origin.worker:
+        if not player and origin.muxed:
             check_languages(cast, origin)
 
     def check_sizes(expected):

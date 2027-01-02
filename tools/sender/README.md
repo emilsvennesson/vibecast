@@ -87,11 +87,11 @@ decoded samples of mono and stereo AAC before and after remuxing, run
 `cargo test --locked -p vibecast-mse --test adts -- --include-ignored`
 from the repository root with FFmpeg on PATH.
 
-The simulated `mse` and `mse-mux` scenarios also exercise track selection.
+The simulated `mse`, `mse-mux` and `mse-worker` scenarios also exercise track selection.
 The receiver app disables audio, switches to audio only and restores both
 tracks. The sender checks the track lists, active buffers and the DASH
 adaptation sets served over HTTP after each change. After `changeType()`,
-`mse-mux` switches among Swedish, French and English. It checks the language
+both multiplexed tests switch among Swedish, French and English. Each checks the language
 on the selected DASH adaptation set and decodes a second of audio from
 the refreshed segments with FFmpeg. Each language has a distinct generated
 tone, so the test detects a correct label paired with the wrong audio.

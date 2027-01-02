@@ -374,7 +374,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
   function updateActive(buffer) {
     const active = buffer.source.activeSourceBuffers;
     const index = [...active].indexOf(buffer);
-    if ([...buffer.audioTracks].some(t=>t.enabled) || buffer.videoTracks[0]?.selected) {
+    if (!tracks.selected(buffer).next().done) {
       if (index >= 0) return;
       const order = [...buffer.source.sourceBuffers];
       const before = [...active].filter(b=>order.indexOf(b)<order.indexOf(buffer)).length;
@@ -383,7 +383,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       changeList(active,index,1);
     }
   }
-  const tracks = __installMediaTracks(SourceBuffer,buffer => {
+  const tracks = __installMediaTracks(SourceBuffer,scheduleMedia,buffer => {
     updateActive(buffer);
     updateRanges(buffer.source);
     start(buffer.source);

@@ -65,6 +65,7 @@ context.addCustomMessageListener(namespace,async event=>{
       const audio = video.audioTracks[0], picture = video.videoTracks[0];
       if (audio !== buffers.at(-1).audioTracks.getTrackById(audio.id) ||
           picture !== buffers[0].videoTracks.getTrackById(picture.id) ||
+          audio.sourceBuffer !== buffers.at(-1) || picture.sourceBuffer !== buffers[0] ||
           audio.id === picture.id) throw Error("track identity");
       audio.enabled = event.data.selection.includes("audio");
       picture.selected = event.data.selection.includes("video");

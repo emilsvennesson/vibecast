@@ -646,7 +646,10 @@ transfer its handle to the window and append media for a player using
 the same DASH presentation as a window-created source. The window sets
 `video.srcObject` to the handle. Only one attachment can start. Assignment
 permanently prevents further transfers, including after detachment.
-Worker-created object URLs cannot attach to a window.
+Worker-created object URLs cannot attach to a window. The window owns
+the media element's audio and video tracks. For a worker-created source,
+each track's `sourceBuffer` is null. The window queues selection changes
+for the worker in order. Detaching a track cancels pending changes.
 
 Receiver scripts can use [addTextTrack](https://html.spec.whatwg.org/multipage/media.html#dom-media-addtexttrack)
 and VTTCue for timed metadata. A script-created track has a null
