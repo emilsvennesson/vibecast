@@ -40,9 +40,26 @@ async function rejects(promise,name) {
   if (!(keys instanceof MediaKeys)) throw Error("creation");
   context.start();
 })();
+async function exerciseFrames() {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const proxy = frame.contentWindow;
+  const remote = location.origin.replace("127.0.0.1","localhost");
+  frame.allow = "encrypted-media *";
+  for (const origin of [location.origin, remote, location.origin]) {
+    const message = new Promise(resolve=>addEventListener("message",resolve,{once:true}));
+    frame.src = origin + "/eme-frame";
+    const e = await message;
+    if (e.origin !== origin || e.source !== proxy ||
+        e.data !== (origin === remote ? "SecurityError" : "example.fixture"))
+      throw Error("frame policy");
+  }
+  frame.remove();
+}
 context.addCustomMessageListener(namespace,async event=>{
   const reply = type => context.sendCustomMessage(namespace,event.senderId,{type});
   try {
+    await exerciseFrames();
     const cert = new Uint8Array([0,1,2,255,4]);
     const accepted = keys.setServerCertificate(cert.subarray(1,4));
     cert.fill(0);

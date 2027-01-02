@@ -293,8 +293,7 @@
     ...el.style,
     getPropertyValue: key => el.style[key] ?? (key === "font-size" ? "16px" : ""),
   });
-  // Encrypted media defaults to self. The only child documents the host
-  // executes are sandboxed srcdoc frames with opaque origins.
+  // The frame loader supplies the inherited encrypted-media policy on navigation.
   const policyToken = Symbol();
   class PermissionsPolicy {
     #origins;
@@ -319,6 +318,25 @@
   }
   __exposeMedia(PermissionsPolicy);
   globalThis.HTMLIFrameElement = class extends Element {
+    contentWindow = null;
+    contentDocument = null;
+    get srcdoc() { return this.getAttribute("srcdoc") ?? ""; }
+    set srcdoc(value) { this.setAttribute("srcdoc",value); }
+    get sandbox() { return this.getAttribute("sandbox") ?? ""; }
+    set sandbox(value) { this.setAttribute("sandbox",value); }
+    setAttribute(key,value) {
+      super.setAttribute(key,value);
+      this.#changed(key);
+    }
+    removeAttribute(key) {
+      if (!this.hasAttribute(key)) return;
+      super.removeAttribute(key);
+      this.#changed(key);
+    }
+    #changed(key) {
+      if (key === "srcdoc" || (key === "src" && !this.hasAttribute("srcdoc")))
+        frames?.navigate(this);
+    }
     get allow() { return this.getAttribute("allow") ?? ""; }
     set allow(value) { this.setAttribute("allow",value); }
     #policy = new PermissionsPolicy(policyToken);

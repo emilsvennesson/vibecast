@@ -2541,8 +2541,11 @@ mod tests {
           c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
             localStorage.setItem("private","parent");
             const results=[];
+            const f=document.createElement("iframe");
+            document.body.append(f);
+            const proxy=f.contentWindow;
+            if (!proxy) throw Error("missing initial window");
             for(const path of ["/allowed","/denied","/blocked"]) {
-              const f=document.createElement("iframe");
               f.src=path;
               const response=new Promise(resolve=>{
                 f.onerror=()=>resolve("blocked");
@@ -2550,11 +2553,11 @@ mod tests {
                   if(e.origin===location.origin && e.source===f.contentWindow) resolve(e.data);
                 },{once:true});
               });
-              document.body.append(f);
               if(!f.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("container");
               results.push(await response);
-              f.remove();
+              if(f.contentWindow!==proxy) throw Error("lost proxy");
             }
+            f.remove();
             r.media.contentUrl="https://cdn.example/"+results.join("-");
             return r;
           });
@@ -2607,6 +2610,82 @@ mod tests {
         assert_eq!(
             media.streams[0].source.as_url().unwrap(),
             "https://cdn.example/true.NotSupportedError-false.SecurityError-blocked"
+        );
+    }
+
+    #[tokio::test]
+    async fn frame_navigation_replaces_the_document_and_rechecks_inheritance() {
+        let (server, resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const f=document.createElement("iframe");
+            const seen=[];
+            let loads=0;
+            f.onload=()=>loads++;
+            document.body.append(f);
+            const proxy=f.contentWindow;
+            const feature="encrypted-media";
+            const next=()=>new Promise(resolve=>addEventListener("message",e=>{
+              if(e.source!==proxy) throw Error("unexpected source");
+              seen.push(e.data);
+              resolve(e.origin);
+            },{once:true}));
+            const script = label => `<script>
+              window.onmessage=e=>parent.postMessage(e.data,"*");
+              parent.postMessage("${label}:"+document.permissionsPolicy.allowsFeature("encrypted-media"),"*");
+            <\/script>`;
+            f.src="/cancelled";
+            f.srcdoc=script("old");
+            f.srcdoc=script("initial");
+            f.src="/remote";
+            if(await next()!==location.origin || loads!==1) throw Error("initial");
+            proxy.postMessage("stale","*");
+            f.sandbox="allow-scripts";
+            f.setAttribute("srcdoc",script("sandbox"));
+            if(f.permissionsPolicy.allowsFeature(feature) || await next()!=="null") throw Error("sandbox");
+            proxy.postMessage("wrong origin",location.origin);
+            proxy.postMessage("opaque","*");
+            if(await next()!=="null") throw Error("reply");
+            f.removeAttribute("sandbox");
+            f.removeAttribute("srcdoc");
+            if(await next()!==location.origin || loads!==3) throw Error("fallback");
+            f.removeAttribute("src");
+            await new Promise(resolve=>f.onload=resolve);
+            if(f.contentWindow!==proxy || !f.permissionsPolicy.allowsFeature(feature)) throw Error("blank");
+            f.remove();
+            document.body.append(f);
+            if(f.contentWindow===proxy) throw Error("reconnected");
+            f.remove();
+            r.media.contentUrl="https://cdn.example/"+seen.join("-");
+            return r;
+          });
+          c.start();
+        "#).await;
+        Mock::given(path("/cancelled"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(path("/remote"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw("<script>parent.postMessage('remote')</script>", "text/html"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let media = app
+            .session
+            .resolve_media(&context(), &load("id"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/initial:true-sandbox:false-opaque-remote"
         );
     }
 

@@ -154,8 +154,13 @@ and opaque sandboxed frames report an empty list. Modifying the query objects ca
 grant access. Report-only policies and violation reporting are unsupported.
 
 The [frame loader](crates/vibecast-runtime/src/worker/frame.rs) runs
-`srcdoc` and HTTP(S) documents supplied when an iframe enters the document.
-Each frame has a separate QuickJS heap. Its storage, scripts and global
+`srcdoc` and HTTP(S) documents on insertion and on [iframe navigation](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-iframe-element).
+A connected frame retains its window proxy across navigations. Changes to
+`src` take effect only when `srcdoc` is absent. Removing `srcdoc` selects
+the current URL or a blank document. Each navigation retires the previous
+heap, drops its queued messages and checks the new document's sandbox and
+encrypted-media permissions. Blank documents require no child heap.
+Each scripted frame has a separate QuickJS heap. Its storage, scripts and global
 objects are private. A [sandboxed frame](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-sandbox)
 requires `allow-scripts` to execute JavaScript. Without `allow-same-origin`
 its origin is opaque and it cannot access storage or encrypted media.
@@ -183,8 +188,11 @@ external scripts with integrity requirements. It shares the receiver's request
 budget and deadline. Four scripted frames may be active, each with a 4 MiB
 heap. Individual documents, scripts and message batches are limited to
 256 KiB. Frames exchange JSON messages with origin checks. Removal discards
-pending messages and the heap. Navigation after insertion, nested frames,
-shared DOM access and transferable objects across heaps remain unsupported.
+pending messages and the heap. Reconnecting creates a fresh window proxy.
+Nested frames, shared DOM access and transferable objects across heaps
+remain unsupported. The EME sender fixture navigates a single frame between
+two loopback origins to check that an iframe grant cannot override the
+parent's same-origin response policy.
 
 ## Direct MediaKeys transport
 

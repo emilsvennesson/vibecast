@@ -221,6 +221,14 @@ class Origin(BaseHTTPRequestHandler):
             body = b"<script>" + Path(__file__).with_name(script + ".js").read_bytes() + b"</script>"
             if self.path == "/mse-cenc":
                 body = getattr(self.server, "wpt_scripts", b"") + body
+        elif self.path == "/eme-frame":
+            mime = "text/html"
+            body = b"""<script>
+              navigator.requestMediaKeySystemAccess("example.fixture", [{
+                videoCapabilities:[{contentType:'video/mp4; codecs="avc1.4d401e"'}]
+              }]).then(access => parent.postMessage(access.keySystem, "*"),
+                       error => parent.postMessage(error.name, "*"));
+            </script>"""
         elif self.path == "/broken":
             mime = "text/html"
             body = b"<script>throw Error('fixture');</script>"
