@@ -15,7 +15,8 @@ uv run --locked python -m unittest
 Each scenario starts an isolated loopback receiver with temporary TLS material,
 a synthetic service and an ephemeral player. No mDNS advertisement, installed
 certificates, accounts or service credentials are used. The simulated WebSocket
-player reads the audio and reports state. It does not decode media. The fixture
+player reads the audio and reports state. Selected MSE scenarios also
+decode generated DASH with FFprobe. The fixture
 exits on stdin close. Rebuild the example after changing Rust or embedded assets.
 
 | Scenario | What it exercises |
@@ -30,6 +31,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
 | `test live` | Simulate a live edge, explicit zero start, expired pause, DVR bounds, live completion, a non-seekable window and preloaded queue jumps. Add `--dynamic` for receiver clock conversions and live events. With `--chrome "$chrome"` or `--kodi /Applications/Kodi.app`, ffmpeg generates local HLS streams. The sender pauses until its current segment expires and checks that playback resumes in the new window. It also exercises an EVENT playlist directly and through a two-resolution master. The sender pauses through ENDLIST, replays the tail and waits for FINISHED. |
 | `test eme` | Launch a receiver awaiting MediaKeys and verify concurrent sessions, a loopback license exchange, rejected updates, renewal, key rotation, cancellation, persistent load, reset isolation, stale replies, recovery, failed attachment and teardown with a simulated player. No browser or CDM required. |
+| `test mse-clearkey` | Acquire two public WPT test keys before loading media. FFprobe decodes both DASH tracks and the Cast sender seeks backward before session closure. Requires `WPT_ROOT` and the headless fixture. |
 | `test mse-eme-late` | Start encrypted playback without keys, attach on `waitingforkey` and verify the first DASH load waits for acknowledgment. Requires `WPT_ROOT` and the headless fixture. |
 | `test mse-eme` | Verify generated encrypted DASH binds to the acknowledged document, element and MediaKeys. Requires `WPT_ROOT` and the headless fixture. |
 | `test mse-cenc` | Read protected AAC and AVC through the local DASH bridge, compare all delivered bytes and verify a synthetic challenge reaches the receiver license hook. Requires `WPT_ROOT` and the headless fixture. See [encrypted delivery](#encrypted-delivery). |
@@ -380,21 +382,33 @@ headers on cross-origin redirects. License handling stays separate.
 ### Encrypted delivery
 
 Run from the repository root. The first command prepares the [pinned WPT
-fixtures](../wpt/README.md) and runs one MSE test.
+fixtures](../wpt/README.md) and runs one EME test.
 
 ```sh
-python3 tools/wpt/mse.py --no-decode URL-createObjectURL.html
+python3 tools/wpt/mse.py --suite encrypted-media --no-decode media-element-event-handler-attributes.html
 cargo build --locked -p vibecast-platform --example sender_fixture
 export WPT_ROOT="$PWD/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd"
 cd tools/sender
 uv run --locked sender.py test mse-cenc
+uv run --locked sender.py test mse-clearkey
 ```
 
-The simulated player checks both encrypted tracks and posts a synthetic
+In `mse-cenc` the simulated player checks both encrypted tracks and posts a synthetic
 challenge to the bridge. The receiver hook changes the destination to HTTP.
 The proxy must reject the downgrade. After STOP, both the manifest and
 license URLs must return HTTP 404. The fixture never reports playback or
 supplies a key.
+
+In `mse-clearkey` the downloaded receiver uses the upstream WPT message
+handler to answer a temporary Clear Key request. The simulated player
+checks the attachment and compares each track with the original fixture
+before passing it to FFprobe. This requires the `fd:` protocol and the
+`-/decryption_key` file option. The player validates decoded timestamps
+and durations, then reports progress. The sender seeks back to two seconds.
+The player repositions within decoded frames and the receiver checks
+that both keys are still usable before closing the session. The sender
+checks the same Cast media session survived and STOP revoked the manifest.
+This test uses no external license service, hardware CDM or sound output.
 
 ### Generate a reviewable exception
 

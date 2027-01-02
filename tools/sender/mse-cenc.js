@@ -5,7 +5,9 @@ const source = new MediaSource();
 let reply;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
-  if (event.data.direct) {
+  if (event.data.clearKey) {
+    await prepareClearKey();
+  } else if (event.data.direct) {
     const late = event.data.late;
     if (late) delete playbackConfig.licenseUrl;
     let count = 0;
@@ -70,3 +72,37 @@ const playbackConfig = {
   },
 };
 context.start({playbackConfig});
+
+// The public WPT page supplies two test keys through its own message handler.
+// Complete the session exchange before the player sees either media track.
+async function prepareClearKey() {
+  const item = content["mp4-av-multikey"];
+  const system = "org.w3.clearkey";
+  const handler = new MessageHandler(system,item);
+  const access = await navigator.requestMediaKeySystemAccess(system,[{
+    initDataTypes:["keyids"],
+    videoCapabilities:[{contentType:item.video.type,encryptionScheme:"cenc"}],
+    audioCapabilities:[{contentType:item.audio.type,encryptionScheme:"cenc"}],
+  }]);
+  const keys = await access.createMediaKeys();
+  const session = keys.createSession();
+  const message = new Promise(resolve => session.onmessage = resolve);
+  await session.generateRequest("keyids",getInitData(item,"keyids"));
+  const request = await message;
+  const response = await handler.messagehandler(request.messageType,request.message);
+  await session.update(response);
+  if (session.keyStatuses.size !== 2 || [...session.keyStatuses.values()].some(s=>s !== "usable"))
+    throw Error("missing fixture license");
+  await video.setMediaKeys(keys);
+  video.addEventListener("timeupdate",function progress() {
+    if (video.currentTime < 4) return;
+    video.removeEventListener("timeupdate",progress);
+    reply("played");
+  });
+  video.onseeked = async () => {
+    if (video.seeking || video.currentTime < 2 || video.currentTime >= 2.05 ||
+        session.keyStatuses.size !== 2 || video.mediaKeys !== keys) return reply("invalidSeek");
+    await session.close();
+    if (await session.closed === "closed-by-application" && !session.keyStatuses.size) reply("closed");
+  };
+}

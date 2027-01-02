@@ -1,5 +1,11 @@
 """Simulated player for direct CDM operations with a loopback license fixture."""
+import base64
 import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from uuid import UUID
 
 from sender import IDS, launch, send, wait_for
 
@@ -20,11 +26,59 @@ PERSISTENT = {
 }
 
 
+CLEAR_KEY = {
+    "keySystem": "org.w3.clearkey",
+    "configuration": {**PROFILE["configuration"], "initDataTypes": ["keyids"],
+                      "audioCapabilities": [{"contentType": "audio/mp4;codecs=mp4a.40.2", "encryptionScheme": "cenc"}]},
+}
+
+
+def wpt_scripts():
+    root = Path(os.environ["WPT_ROOT"]) / "encrypted-media"
+    paths = ["util/utils.js", "util/utf8.js", "content/content-metadata.js", "util/clearkey-messagehandler.js"]
+    return b"".join(b"<script>" + (root / path).read_bytes() + b"</script>" for path in paths)
+
+
+def decode_tracks(origin, stream, keys):
+    from mse import encrypted_tracks
+    positions = {}
+    used = set()
+    for kind, track, data in encrypted_tracks(origin, stream):
+        kid = UUID(track.find("{*}ContentProtection").attrib["{urn:mpeg:cenc:2013}default_KID"]).bytes
+        used.add(kid)
+        # The test player only accepts the exact pinned WPT clips. Keep the
+        # fixture key off argv and never relay FFprobe diagnostics.
+        with tempfile.NamedTemporaryFile() as option, tempfile.TemporaryFile() as media:
+            option.write(keys[kid].hex().encode())
+            option.flush()
+            media.write(data)
+            media.seek(0)
+            result = subprocess.run([
+                "ffprobe", "-v", "error", "-/decryption_key", option.name,
+                "-protocol_whitelist", "fd", "-f", "mov", "-show_frames", "-show_entries",
+                "frame=pts_time,duration_time:stream=codec_type", "-of", "json", "fd:",
+            ], stdin=media, capture_output=True, timeout=5)
+        if result.returncode or result.stderr:
+            raise AssertionError(f"encrypted {kind} decode failed")
+        output = json.loads(result.stdout)
+        assert output["streams"][0]["codec_type"] == kind
+        times = [float(frame["pts_time"]) for frame in output["frames"]]
+        assert times[0] == 0 and times[-1] > 4
+        for frame, start, end in zip(output["frames"], times, times[1:]):
+            assert end > start and abs(end - start - float(frame["duration_time"])) < 0.00001
+        positions[kind] = times
+    assert set(positions) == {"audio", "video"} and used == keys.keys()
+    return positions
+
+
 def respond(ws, origin):
     document = certificate = keys = None
     persistent = delayed = None
     pending = {}
     sessions = {}
+    clear_key = hasattr(origin, "wpt_scripts")
+    installed = {}
+    decoded = report = None
     for frame in ws:
         cmd = json.loads(frame)
         if cmd["type"] == "emeRelease":
@@ -32,9 +86,23 @@ def respond(ws, origin):
             assert not sessions
             origin.released = True
             return
+        if clear_key and cmd["type"] == "seek":
+            assert report and cmd["sessionId"] == report["sessionId"] and len(installed) == 2
+            # Reposition within the two already decoded tracks. Report only
+            # once both tracks have data at or after the requested time.
+            position = max(next(t for t in times if t >= cmd["position"]) for times in decoded.values())
+            ws.send(json.dumps(dict(report, currentTime=position)))
+            continue
         if cmd["type"] == "load":
             origin.premature = getattr(origin, "premature", False) or not hasattr(origin, "attachment")
             origin.stream = cmd["media"]["streams"][0]
+            if clear_key:
+                assert origin.stream["eme"] == origin.attachment and len(installed) == 2
+                decoded = decode_tracks(origin, origin.stream, installed)
+                report = {"type": "state", "sessionId": cmd["sessionId"],
+                          "loadId": cmd["media"]["loadId"], "playerState": "PLAYING"}
+                ws.send(json.dumps(dict(report, currentTime=min(t[-1] for t in decoded.values()))))
+                continue
             if origin.late:
                 continue
             attached = origin.attachment
@@ -63,7 +131,29 @@ def respond(ws, origin):
         def event(name, target=handle, **data):
             reply("event", {"name": name, "handle": target, **data}, request=0)
 
-        if op["name"] == "generateRequest":
+        if clear_key and op["name"] == "generateRequest":
+            assert op["keysId"] == keys and op["initDataType"] == "keyids"
+            request = json.loads(base64.b64decode(op["initData"]))
+            request["type"] = "temporary"
+            sessions[handle] = "fixture"
+            reply("session", "fixture")
+            event("message", messageType="license-request", message=base64.b64encode(json.dumps(request).encode()).decode())
+        elif clear_key and op["name"] == "update":
+            assert sessions[handle] == "fixture"
+            license_data = json.loads(base64.b64decode(op["response"]))
+            for entry in license_data["keys"]:
+                assert entry["kty"] == "oct"
+                kid, key = (base64.urlsafe_b64decode(entry[field] + "==") for field in ("kid", "k"))
+                assert len(kid) == len(key) == 16
+                installed[kid] = key
+            event("statuses", entries=[[base64.b64encode(k).decode(), "usable"] for k in installed])
+            reply("done")
+        elif clear_key and op["name"] == "close":
+            assert sessions.pop(handle) == "fixture"
+            installed.clear()
+            event("closed", reason="closed-by-application")
+            reply("done")
+        elif op["name"] == "generateRequest":
             assert op["keysId"] == keys and op["sessionType"] == "temporary"
             assert op["initDataType"] == "cenc" and op["initData"] in ("AQ==", "Ag==")
             pending[op["initData"]] = (handle, cmd["requestId"])
@@ -123,7 +213,7 @@ def respond(ws, origin):
                 event("closed", reason="resource-evicted")
             event("statuses", entries=[["AQ==", "usable"]])
         elif op["name"] == "createMediaKeys":
-            assert op["keySystem"] == PROFILE["keySystem"]
+            assert op["keySystem"] == origin.eme_profiles[0]["keySystem"]
             assert len(op["configuration"]["videoCapabilities"]) == 1
             if op["configuration"]["sessionTypes"] == ["persistent-license"]:
                 assert op["configuration"]["persistentState"] == "required"

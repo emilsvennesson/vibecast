@@ -768,34 +768,55 @@ def encrypted_clips():
             "audio": (clips / "audio_aac-lc_128k_enc_dashinit.mp4").read_bytes()}
 
 
+def encrypted_tracks(origin, stream):
+    with urlopen(stream["url"], timeout=5) as response:
+        mpd = ElementTree.fromstring(response.read())
+
+    for track in mpd.findall(".//{*}AdaptationSet"):
+        kind = track.attrib["contentType"]
+        assert track.find("{*}ContentProtection").attrib["value"] == "cenc"
+        data = bytearray()
+        for path in segment_urls(track.find(".//{*}SegmentTemplate")):
+            with urlopen(urljoin(stream["url"], path), timeout=5) as response:
+                data.extend(response.read())
+        if data != origin.fragments[kind]:
+            raise AssertionError(f"encrypted {kind} changed in transit")
+        yield kind, track, data
+
+
 def exercise_cenc(cast, origin):
-    """Check encrypted delivery and a rejected synthetic request, without a CDM."""
+    """Check encrypted delivery through the player bridge."""
     from urllib.request import Request
     launch(cast, IDS["default"])
     direct = bool(getattr(origin, "eme_profiles", None))
-    channel = send(cast, "urn:x-cast:test.fragments", {"type": "start", "direct": direct, "late": getattr(origin, "late", False)})
+    clear_key = hasattr(origin, "wpt_scripts")
+    channel = send(cast, "urn:x-cast:test.fragments", {
+        "type": "start", "direct": direct, "late": getattr(origin, "late", False), "clearKey": clear_key,
+    })
     try:
         wait_for("initialization data", lambda: bool(channel.received))
         assert "encrypted" in channel.received, "missing or incorrect encrypted events"
         wait_for("encrypted load", lambda: hasattr(origin, "stream"))
         stream = origin.stream
-        with urlopen(stream["url"], timeout=5) as response:
-            mpd = ElementTree.fromstring(response.read())
-        seen = set()
-        for track in mpd.findall(".//{*}AdaptationSet"):
-            kind = track.attrib["contentType"]
-            assert track.find("{*}ContentProtection").attrib["value"] == "cenc"
-            data = bytearray()
-            for path in segment_urls(track.find(".//{*}SegmentTemplate")):
-                with urlopen(urljoin(stream["url"], path), timeout=5) as response:
-                    data.extend(response.read())
-            if data != origin.fragments[kind]:
-                raise AssertionError(f"encrypted {kind} changed in transit")
-            seen.add(kind)
-        assert seen == {"video", "audio"}
+        if not clear_key:
+            assert {kind for kind, _, _ in encrypted_tracks(origin, stream)} == {"video", "audio"}
         if direct:
             assert not origin.premature, "load sent before the player accepted MediaKeys"
             assert stream["eme"] == origin.attachment and "drm" not in stream
+            if clear_key:
+                wait_for("decoded playback", lambda: "played" in channel.received)
+                status = media_request(cast, "GET_STATUS")["status"][0]
+                assert status["playerState"] == "PLAYING" and status["currentTime"] >= 4
+                channel_session = status["mediaSessionId"]
+                media_request(cast, "SEEK", currentTime=2)
+                wait_for("encrypted seek and closure", lambda: "closed" in channel.received or "invalidSeek" in channel.received)
+                assert "closed" in channel.received
+                status = media_request(cast, "GET_STATUS")["status"][0]
+                assert status["mediaSessionId"] == channel_session and 2 <= status["currentTime"] < 2.5
+                media_request(cast, "STOP")
+                expect_error(stream["url"], 404)
+                print("PASS Clear Key license, decoded audio and video, backward seek and closure")
+                return
             wait_for("player waiting for key", lambda: "waitingForKey" in channel.received or "invalidWait" in channel.received)
             assert "invalidWait" not in channel.received
             media_request(cast, "STOP")

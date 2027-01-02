@@ -144,7 +144,7 @@ Run `uv run --locked sender.py test eme` from `tools/sender` to check
 startup, concurrent session requests before playback, license rejection
 after HTTP success, renewal, key status rotation, persistent load, cancellation,
 reset isolation, recovery, stale completions, attachment rollback and
-release over the player WebSocket. The simulated player never decrypts media.
+release over the player WebSocket. This control test uses no media.
 
 A generated DASH stream with an acknowledged MediaKeys attachment carries
 `stream.eme` with `documentId`, `elementId` and `keysId`. The runtime supplies
@@ -152,6 +152,13 @@ the document ID from the player connection. A player must match all three
 before playback. Direct control takes precedence over CAF license defaults
 on this element. Run `test mse-eme` alongside `test mse-cenc` to check both
 paths with the same encrypted samples.
+
+The [`mse-clearkey` sender test](tools/sender/README.md#encrypted-delivery)
+also completes application-managed license acquisition before the first
+media load. The test player checks both delivered tracks against WPT,
+decodes them with FFprobe and reports the decoded position. A Cast seek
+moves back within those frames before session closure and STOP. This
+exercises the receiver, bridge and player WebSocket without a device CDM.
 
 ## Decision
 

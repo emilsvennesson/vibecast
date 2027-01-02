@@ -23,7 +23,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect as websocket
 from websockets.sync.server import serve
 
-from sender import IDS, MEDIA, MSE_SCENARIOS, VIAPLAY, connect, launch, send, wait_for
+from sender import CENC_SCENARIOS, IDS, MEDIA, MSE_SCENARIOS, VIAPLAY, connect, launch, send, wait_for
 
 
 def silence(seconds=60):
@@ -140,6 +140,8 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse", "/mse-cenc", "/eme"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
+            if self.path == "/mse-cenc":
+                body = getattr(self.server, "wpt_scripts", b"") + body
         elif self.path == "/broken":
             mime = "text/html"
             body = b"<script>throw Error('fixture');</script>"
@@ -1727,7 +1729,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_load(cast, origin, cast_port)
     if name in MSE_SCENARIOS:
         import mse
-        if name in ("mse-cenc", "mse-eme", "mse-eme-late"):
+        if name in CENC_SCENARIOS:
             return mse.exercise_cenc(cast, origin)
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1975,9 +1977,9 @@ def run(
             import eme
             origin.page = "/eme"
             origin.eme_profiles = [eme.PROFILE, eme.PERSISTENT]
-        elif name in ("mse-cenc", "mse-eme", "mse-eme-late"):
+        elif name in CENC_SCENARIOS:
             if chrome or kodi or android:
-                raise SystemExit("mse-cenc requires the headless test player")
+                raise SystemExit(f"{name} requires the headless test player")
             import mse
             origin.page = "/mse-cenc"
             origin.fragments = mse.encrypted_clips()
@@ -1985,6 +1987,9 @@ def run(
                 origin.late = name == "mse-eme-late"
                 import eme
                 origin.eme_profiles = [eme.PROFILE]
+                if name == "mse-clearkey":
+                    origin.eme_profiles = [eme.CLEAR_KEY]
+                    origin.wpt_scripts = eme.wpt_scripts()
         elif name in MSE_SCENARIOS:
             import mse
             origin.page = "/mse"
