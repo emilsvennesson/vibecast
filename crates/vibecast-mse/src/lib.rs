@@ -1034,22 +1034,24 @@ impl Presentation {
     /// Append WebM with an explicit track set.
     pub fn append_webm(&self, codec: WebmCodecs, data: &[u8], window: TimeRange) -> Option<()> {
         self.append_webm_to(codec.kind(), codec, data, window)
+            .map(drop)
     }
 
     /// A buffer created for an unspecified MP4 track set may have only
-    /// video. Keep its shared timeline when changing containers.
+    /// video. Keep its shared timeline when changing containers. Return
+    /// the WebM ContentEncKeyIDs encountered in this append.
     pub fn append_webm_to(
         &self,
         kind: &str,
         codec: WebmCodecs,
         data: &[u8],
         window: TimeRange,
-    ) -> Option<()> {
+    ) -> Option<Vec<Vec<u8>>> {
         if kind != codec.kind() && !(kind == "mux" && codec.kind() == "video") {
             return None;
         }
         self.append_input(kind, data, window, InputFormat::Webm(codec))
-            .map(drop)
+            .map(|events| events.groups)
     }
 
     /// Append ADTS-framed AAC-LC and generate timestamps in sequence mode.
@@ -1110,10 +1112,7 @@ impl Presentation {
                 *len = track.segments.len();
             }
             let events = match format {
-                InputFormat::Webm(codec) => {
-                    state.append_webm_mux(codec, data, window)?;
-                    Default::default()
-                }
+                InputFormat::Webm(codec) => state.append_webm_mux(codec, data, window)?,
                 InputFormat::Mp4 if state.webm_mux.is_none() => state.append_mux(data, window)?,
                 _ => return None,
             };
@@ -1140,9 +1139,7 @@ impl Presentation {
             InputFormat::Mp4 => {
                 track.append(kind, data, window, timeline, used, mp4_limits.as_ref())
             }
-            InputFormat::Webm(codec) => track
-                .append_webm(codec, data, window, timeline, used)
-                .map(|_| Default::default()),
+            InputFormat::Webm(codec) => track.append_webm(codec, data, window, timeline, used),
             InputFormat::MpegAudio(format) => track
                 .append_mpeg_audio(format, data, window, timeline, used)
                 .map(|_| Default::default()),

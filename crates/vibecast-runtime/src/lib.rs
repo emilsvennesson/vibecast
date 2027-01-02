@@ -1814,6 +1814,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn encrypted_webm_reports_the_track_key_id_once_after_split_initialization() {
+        let (_server, resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const el=document.createElement("video"), source=new MediaSource(), events=[];
+            const opened=new Promise(resolve=>source.onsourceopen=resolve);
+            el.src=URL.createObjectURL(source);
+            await opened;
+            el.onencrypted=e=>events.push(e.initDataType+"-"+new Uint8Array(e.initData).join("."));
+            const buffer=source.addSourceBuffer('video/webm; codecs="vp9"');
+            // EBML, unknown-length Segment, Info and one protected VP9 TrackEntry.
+            const hex="1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810442858102"+
+              "18538067ff1549a9668f2ad7b1830f42404d808178574181781654ae6be5aee3d7810173c581018381018685565f565039"+
+              "63a28c01010002010a0301080401016d80b06240ad50318100503281015033810150359e47e18105"+
+              "47e290000102030405060708090a0b0c0d0e0f47e78447e88101e08eb081a0ba815a54b081a054ba815a";
+            const bytes=Uint8Array.from(hex.match(/../g),b=>parseInt(b,16));
+            for(const part of [bytes.slice(0,-1),bytes.slice(-1)]) {
+              if(events.length) throw Error("premature key id");
+              await new Promise((resolve,reject)=>{
+                buffer.onupdateend=resolve;
+                buffer.onerror=reject;
+                buffer.appendBuffer(part);
+              });
+            }
+            r.media.contentUrl="https://cdn.example/"+events.join("/");
+            return r;
+          });
+          c.start();
+        "#).await;
+        let player = vibecast_sdk::PlayerCapabilities {
+            video_codecs: vec!["vp9".into()],
+            ..Default::default()
+        };
+        let session = resolver.prepare("ABCDEF01", &player).await.unwrap().session;
+        let resolved = session
+            .resolve_media(&context(), &load("id"))
+            .await
+            .unwrap();
+        assert_eq!(
+            resolved.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/webm-0.1.2.3.4.5.6.7.8.9.10.11.12.13.14.15"
+        );
+    }
+
+    #[tokio::test]
     async fn mse_events_allow_microtask_checkpoints_between_tasks() {
         let (_server, resolver) = fixture(
             r#"

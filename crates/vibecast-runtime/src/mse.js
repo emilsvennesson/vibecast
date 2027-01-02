@@ -411,9 +411,9 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
         const [duration,groups] = result;
         const element = source.element;
         // The script supplied these bytes directly through appendBuffer.
-        for (const group of groups) {
+        for (const [initDataType,group] of groups) {
           const event = new MediaEncryptedEvent("encrypted",{
-            initDataType:"cenc",initData:Uint8Array.fromBase64(group).buffer,
+            initDataType,initData:Uint8Array.fromBase64(group).buffer,
           });
           scheduleMedia(()=>{
             if (attached.get(element) === source) dispatch(element,event);

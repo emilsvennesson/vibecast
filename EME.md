@@ -60,6 +60,21 @@ It cannot verify CDM behavior or successful license installation.
 
 Other encryption schemes and CDM playback of rotating streams remain unverified.
 
+## Encrypted WebM input
+
+The [WebM adapter](crates/vibecast-mse/src/webm/encryption.rs) accepts a
+single VP9 track with [partitioned AES-CTR blocks](https://www.webmproject.org/docs/webm-encryption/)
+and a 16-byte key ID. The MSE append dispatches the original
+[WebM initialization data](https://www.w3.org/TR/eme-initdata-webm/) as
+one `webm` event per initialization. The DASH output carries the same
+ciphertext, IVs and clear/encrypted byte ranges in CENC MP4. Only the
+test player receives the synthetic key.
+
+The current path requires a visible VP9 frame header, encrypted blocks
+throughout and a key ID that fits MP4. It rejects encrypted multiplexed
+input, encrypted audio and unpartitioned video. This does not establish
+encrypted WebM file playback or add WebM to a player's EME profiles.
+
 ## Encrypted WebCodecs chunks
 
 Window and dedicated worker scripts can select `encryptionScheme: "cenc"`

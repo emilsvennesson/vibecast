@@ -182,7 +182,11 @@ impl Presentation {
                 let dimensions = codec.visual().map(|v| (v.width, v.height));
                 let init = remux::initialization(id, scale, None, codec, dimensions)?;
                 if let Some(sample) = sample {
-                    bytes.extend(sample.initialization(&init)?);
+                    bytes.extend(CencSample::initialization(
+                        &init,
+                        &sample.key_id,
+                        sample.iv.len(),
+                    )?);
                 } else {
                     bytes.extend_from_slice(&init);
                 }

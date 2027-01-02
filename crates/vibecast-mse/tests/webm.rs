@@ -809,3 +809,104 @@ fn switch_reordered_avc_and_webm() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires ffmpeg with libvpx and Shaka Packager"]
+fn encrypted_vp9_preserves_frames_and_timestamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |program: &str, args: &[&str]| {
+        let output = Command::new(program)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{program} failed");
+        output.stdout
+    };
+    run(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=25:duration=1",
+            "-c:v",
+            "libvpx-vp9",
+            "-threads",
+            "2",
+            "-speed",
+            "6",
+            "clear.webm",
+        ],
+    );
+    // Public, synthetic test vector. Only the test player receives the key.
+    let key = "00112233445566778899aabbccddeeff";
+    run(
+        "packager",
+        &[
+            "in=clear.webm,stream=video,output=enc.webm",
+            "--enable_raw_key_encryption",
+            "--keys",
+            &format!("label=:key_id=000102030405060708090a0b0c0d0e0f:key={key}"),
+            "--clear_lead",
+            "0",
+        ],
+    );
+    let input = std::fs::read(dir.path().join("enc.webm")).unwrap();
+    let source = Presentation::default();
+    let window = TimeRange {
+        start: 0.,
+        end: f64::INFINITY,
+    };
+    let mut ids = Vec::new();
+    for part in input.chunks(37) {
+        ids.extend(
+            source
+                .append_webm_to("video", codecs("vp9"), part, window)
+                .unwrap(),
+        );
+    }
+    assert_eq!(ids, [Vec::from_iter(0..16u8)]);
+    source.end().unwrap();
+    assert!(source.has_encrypted_media());
+    std::fs::write(dir.path().join("out.mp4"), single_period(&source, "video")).unwrap();
+    let expected = run(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-xerror",
+            "-i",
+            "clear.webm",
+            "-f",
+            "framemd5",
+            "-",
+        ],
+    );
+    let actual = run(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-xerror",
+            "-decryption_key",
+            key,
+            "-i",
+            "out.mp4",
+            "-f",
+            "framemd5",
+            "-",
+        ],
+    );
+    let frames = |data: &[u8]| {
+        String::from_utf8_lossy(data)
+            .lines()
+            .filter(|l| !l.starts_with('#') || l.starts_with("#tb"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(frames(&expected).len(), 26);
+    assert_eq!(frames(&actual), frames(&expected));
+}

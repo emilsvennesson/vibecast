@@ -1,6 +1,7 @@
 //! Frame complete WebM elements across arbitrary appends. Symphonia demuxes
 //! the track and packets. Repackage the compressed samples using the same MP4
 //! path as native fMP4 input, including windows, offsets and DASH periods.
+mod encryption;
 mod opus;
 pub(super) mod vorbis;
 use super::{remux, Bytes, BytesMut, Init, State, TimeRange, Timeline, Track, LIMIT};
@@ -65,7 +66,7 @@ impl WebmCodecs {
 
 #[derive(Clone)]
 enum Detected {
-    Video(VideoCodecId),
+    Video(VideoCodecId, Option<[u8; 16]>),
     Opus(opus::Clock),
     Vorbis(u64),
 }
@@ -103,9 +104,17 @@ impl Input {
         !self.pending.is_empty()
     }
 
-    fn initialize(&mut self, header: Bytes, codec: WebmCodecs) -> Option<Output> {
+    fn initialize(
+        &mut self,
+        header: Bytes,
+        codec: WebmCodecs,
+        kid: Option<[u8; 16]>,
+    ) -> Option<Output> {
         let mkv = reader(&header, &[0x1f, 0x43, 0xb6, 0x75, 0x80])?;
         let mux = codec.kind() == "mux";
+        if kid.is_some() && (mux || !codec.vp9) {
+            return None;
+        }
         if mkv.tracks().len() != 1 + usize::from(mux) {
             return None;
         }
@@ -131,11 +140,11 @@ impl Input {
                 let (bytes, format) = if audio && codec.opus {
                     opus::initialization(&mkv, track)?
                 } else {
-                    initialization(&mkv, track, codec)?
+                    initialization(&mkv, track, codec, kid)?
                 };
                 let mut cursor = bytes.as_ref();
                 Ftyp::decode(&mut cursor).ok()?;
-                let mut init = Init::parse(kind, Moov::decode(&mut cursor).ok()?)?;
+                let mut init = Init::parse_mp4(kind, Moov::decode(&mut cursor).ok()?, &bytes)?;
                 init.bytes = bytes;
                 (init, format)
             };
@@ -170,8 +179,8 @@ impl Input {
                 return None;
             }
             tracks.push(match format {
-                Detected::Video(v) if codec.accepts(*v) => {
-                    ("video", fragment(*id, packets, *v, self.sequence)?)
+                Detected::Video(v, kid) if codec.accepts(*v) => {
+                    ("video", fragment(*id, packets, *v, self.sequence, *kid)?)
                 }
                 Detected::Opus(clock) if codec.opus => (
                     "audio",
@@ -198,7 +207,7 @@ impl Input {
     }
 
     fn next(&mut self, codec: WebmCodecs) -> Option<Option<Output>> {
-        while let Some((id, len, _)) = element(&self.pending[self.scanned..])? {
+        while let Some((id, len, prefix)) = element(&self.pending[self.scanned..])? {
             self.scanned += len;
             if self.scanned > 1024 * 1024 && (id == EBML || self.scanned > len) {
                 return None;
@@ -210,7 +219,8 @@ impl Input {
                     // Do not retain the backing allocation of an entire movie.
                     let header = Bytes::copy_from_slice(&self.pending.split_to(self.scanned));
                     self.scanned = 0;
-                    return self.initialize(header, codec).map(Some);
+                    let kid = encryption::key_id(&header[header.len() - len + prefix..])?;
+                    return self.initialize(header, codec, kid).map(Some);
                 }
                 CLUSTER if self.scanned == len => {
                     let cluster = self.pending.split_to(len);
@@ -307,6 +317,7 @@ fn initialization(
     mkv: &MkvReader<'_>,
     track: &MkvTrack,
     expected: WebmCodecs,
+    kid: Option<[u8; 16]>,
 ) -> Option<(Bytes, Detected)> {
     let params = track.codec_params.as_ref()?.video()?;
     let clock = track.time_base?;
@@ -342,7 +353,15 @@ fn initialization(
         codec,
         Some((params.width?, params.height?)),
     )?;
-    Some((bytes, Detected::Video(params.codec)))
+    let bytes = if let Some(key_id) = kid {
+        if params.codec != CODEC_ID_VP9 {
+            return None;
+        }
+        crate::CencSample::initialization(&bytes, &key_id, 8)?.into()
+    } else {
+        bytes
+    };
+    Some((bytes, Detected::Video(params.codec, kid)))
 }
 
 fn fragment(
@@ -350,7 +369,9 @@ fn fragment(
     packets: Vec<Packet>,
     codec: VideoCodecId,
     sequence_number: u32,
+    kid: Option<[u8; 16]>,
 ) -> Option<Bytes> {
+    let mut records = Vec::new();
     let mut data = Vec::new();
     let mut samples: Vec<TrunEntry> = Vec::new();
     let mut first = None;
@@ -367,21 +388,45 @@ fn fragment(
         }
         previous = pts;
         // VP8 frame tag and VP9 profile-0 uncompressed frame header.
-        let tag = *packet.data.first()?;
+        let payload = if let Some(key) = kid {
+            let (sample, payload) = encryption::packet(key, &packet.data)?;
+            records.push((sample, payload.len()));
+            payload
+        } else {
+            &packet.data
+        };
+        let tag = *payload.first()?;
         let sync = match codec {
             CODEC_ID_VP8 => tag & 1 == 0,
             CODEC_ID_VP9 if tag & 0xf0 == 0x80 => tag & 0x0c == 0,
             _ => return None,
         };
         samples.push(TrunEntry {
-            size: Some(packet.data.len().try_into().ok()?),
+            size: Some(payload.len().try_into().ok()?),
             duration: Some(packet.dur.get().try_into().ok()?),
             flags: Some(if sync { 0x02000000 } else { 0x01010000 }),
             cts: None,
         });
-        data.extend_from_slice(&packet.data);
+        data.extend_from_slice(payload);
     }
-    remux::fragment(track_id, sequence_number, first?, samples, &data)
+    let mut moof = remux::movie_fragment(track_id, sequence_number, first?, samples);
+    if kid.is_some() {
+        crate::CencSample::attach_records(
+            &mut moof.traf[0],
+            records.iter().map(|(record, size)| (record, *size)),
+        )?;
+    }
+    super::trim::encode_fragment(moof, &data)
+}
+
+fn encounter(events: &mut super::cenc::InitData, init: &Init) -> Option<()> {
+    if let Some(protection) = &init.protection {
+        if events.groups.len() >= 128 {
+            return None;
+        }
+        events.groups.push(protection.identity().0.to_vec());
+    }
+    Some(())
 }
 
 impl Track {
@@ -392,7 +437,8 @@ impl Track {
         window: TimeRange,
         timeline: &mut Timeline,
         used: &mut usize,
-    ) -> Option<()> {
+    ) -> Option<super::cenc::InitData> {
+        let mut events = super::cenc::InitData::default();
         let input = self.webm.get_or_insert_with(Input::default);
         input.pending.extend_from_slice(data);
         loop {
@@ -400,7 +446,9 @@ impl Track {
             let before = input.len();
             let next = input.next(codec);
             *used -= before - input.len();
-            let Some(output) = next? else { return Some(()) };
+            let Some(output) = next? else {
+                return Some(events);
+            };
             match output {
                 Output::Init(mut tracks) => {
                     let init = tracks.remove(codec.kind())?;
@@ -411,6 +459,7 @@ impl Track {
                         *input = Input::default();
                         return None;
                     }
+                    encounter(&mut events, &init)?;
                     *used += init.bytes.len();
                     self.initialize(init, used);
                     timeline.pending_init = false;
@@ -434,7 +483,7 @@ impl State {
         codec: WebmCodecs,
         data: &[u8],
         window: TimeRange,
-    ) -> Option<()> {
+    ) -> Option<super::cenc::InitData> {
         if self.mux.is_none() && !self.tracks.is_empty() {
             return None;
         }
@@ -459,10 +508,14 @@ impl State {
         input: &mut Input,
         codec: WebmCodecs,
         window: TimeRange,
-    ) -> Option<()> {
+    ) -> Option<super::cenc::InitData> {
+        let mut events = super::cenc::InitData::default();
         while let Some(output) = input.next(codec)? {
             match output {
                 Output::Init(tracks) => {
+                    for init in tracks.values() {
+                        encounter(&mut events, init)?;
+                    }
                     if self.install_mux(tracks, input.len()).is_none() {
                         // A rejected initialization cannot authorize subsequent clusters.
                         *input = Input::default();
@@ -480,7 +533,7 @@ impl State {
                 }
             }
         }
-        Some(())
+        Some(events)
     }
 }
 

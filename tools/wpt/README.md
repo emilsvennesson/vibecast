@@ -330,6 +330,12 @@ Vorbis tests compare compressed packets and decoded samples from WPT
 clips and FFmpeg's native encoder. A resize test checks period boundaries
 when audio leads video by three milliseconds.
 
+The encrypted VP9 test also requires Shaka Packager (`packager` on PATH).
+It appends a synthetic WebM clip in 37-byte pieces, checks the key ID
+and compares all 25 decoded frame hashes, timestamps and time bases with
+the original using FFmpeg. Add `--skip encrypted_vp9` after `--ignored`
+to run the clear tests without Packager.
+
 ```sh
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test webm -- --ignored
 ```

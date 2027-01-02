@@ -62,11 +62,15 @@ fn protect(input: &[u8], path: &[[u8; 4]], info: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl CencSample {
-    pub(crate) fn initialization(&self, init: &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn initialization(
+        init: &[u8],
+        key_id: &[u8; 16],
+        iv_size: usize,
+    ) -> Option<Vec<u8>> {
         let mut info = Vec::new();
         atom(b"schm", b"\0\0\0\0cenc\0\x01\0\0".to_vec(), &mut info)?;
-        let mut tenc = vec![0, 0, 0, 0, 0, 0, 1, u8::try_from(self.iv.len()).ok()?];
-        tenc.extend_from_slice(&self.key_id);
+        let mut tenc = vec![0, 0, 0, 0, 0, 0, 1, u8::try_from(iv_size).ok()?];
+        tenc.extend_from_slice(key_id);
         let mut schi = Vec::new();
         atom(b"tenc", tenc, &mut schi)?;
         atom(b"schi", schi, &mut info)?;
@@ -111,16 +115,59 @@ impl CencSample {
         size: usize,
         defaults: ([u8; 16], usize),
     ) -> Option<()> {
-        if !matches!(self.iv.len(), 8 | 16) || self.subsamples.len() > 40 {
-            return None;
-        }
         if (self.key_id, self.iv.len()) != defaults {
             self.override_defaults(traf);
         }
-        let mut data = 1u32.to_be_bytes().to_vec();
+        Self::attach_records(traf, std::iter::once((self, size)))
+    }
+
+    pub(crate) fn attach_records<'a>(
+        traf: &mut Traf,
+        records: impl ExactSizeIterator<Item = (&'a Self, usize)>,
+    ) -> Option<()> {
+        let sample_count = u32::try_from(records.len()).ok()?;
+        let mut data = sample_count.to_be_bytes().to_vec();
+        let mut sizes = Vec::with_capacity(records.len());
+        let mut layout = None;
+        for (sample, size) in records {
+            let start = data.len();
+            let current = !sample.subsamples.is_empty();
+            if layout
+                .replace(current)
+                .is_some_and(|previous| previous != current)
+            {
+                return None;
+            }
+            sample.write_record(&mut data, size)?;
+            sizes.push(u8::try_from(data.len() - start).ok()?);
+        }
+        let use_subsamples = layout?;
+        let uniform = sizes.iter().all(|&n| n == sizes[0]);
+        traf.saiz.push(Saiz {
+            default_sample_info_size: if uniform { sizes[0] } else { 0 },
+            sample_count,
+            sample_info_size: if uniform { Vec::new() } else { sizes },
+            ..Default::default()
+        });
+        // encode_fragment fills in both offsets after sizing the movie fragment.
+        traf.saio.push(Saio {
+            offsets: vec![0],
+            ..Default::default()
+        });
+        traf.senc = Some(Senc {
+            use_subsamples,
+            data,
+            ..Default::default()
+        });
+        Some(())
+    }
+
+    fn write_record(&self, data: &mut Vec<u8>, size: usize) -> Option<()> {
+        if !matches!(self.iv.len(), 8 | 16) || self.subsamples.len() > 40 {
+            return None;
+        }
         data.extend_from_slice(&self.iv);
-        let use_subsamples = !self.subsamples.is_empty();
-        if use_subsamples {
+        if !self.subsamples.is_empty() {
             data.extend_from_slice(&(self.subsamples.len() as u16).to_be_bytes());
             let mut remaining = size;
             for &(clear, encrypted) in &self.subsamples {
@@ -134,21 +181,6 @@ impl CencSample {
                 return None;
             }
         }
-        traf.saiz.push(Saiz {
-            default_sample_info_size: (data.len() - 4).try_into().ok()?,
-            sample_count: 1,
-            ..Default::default()
-        });
-        // encode_fragment fills in both offsets after sizing the movie fragment.
-        traf.saio.push(Saio {
-            offsets: vec![0],
-            ..Default::default()
-        });
-        traf.senc = Some(Senc {
-            use_subsamples,
-            data,
-            ..Default::default()
-        });
         Some(())
     }
 }
