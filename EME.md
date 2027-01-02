@@ -369,7 +369,10 @@ separately in `emeProfiles`.
 The [adapter](crates/vibecast-bridge/assets/eme.js) probes key systems
 reported by Shaka using the browser's own EME API in a secure context.
 The CENC probe offers a bounded set of AVC, HEVC, VP9, AV1, AAC and Opus
-MP4 codec strings. It filters these through `MediaSource.isTypeSupported`
+MP4 codec strings. For HD and UHD it includes eight- and ten-bit VP9
+and AV1 candidates. The [sender test](tools/sender/eme.js) checks that a
+player with both clear HDR decoders can restrict encrypted HDR to VP9.
+The browser filters candidates through `MediaSource.isTypeSupported`
 before requesting access. It tries combined audio and video first, then
 audio-only and video-only configurations. If no candidate survives, direct
 session support stays empty. Headless adapter tests exercise the registration

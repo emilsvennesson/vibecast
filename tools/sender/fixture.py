@@ -2918,6 +2918,9 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                                 "hdrFormats": ["hdr10", "hlg"],
                                 "hdrVideoCodecs": {"hdr10": ["hvc1"], "hlg": ["vp09"]}}
                                if origin and origin.page == "/live" else {}),
+                            **({"videoCodecs": ["h264", "vp9", "av1"], "hdrFormats": ["hdr10"],
+                                "hdrVideoCodecs": {"hdr10": ["vp09", "av01"]}}
+                               if origin and origin.page == "/eme" else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],
                         },

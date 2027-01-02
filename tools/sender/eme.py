@@ -24,8 +24,11 @@ SECURE = {
     **PROFILE,
     "configuration": {
         **PROFILE["configuration"],
-        "videoCapabilities": [{**PROFILE["configuration"]["videoCapabilities"][0],
-                               "robustness": "HW_SECURE_DECODE"}],
+        "videoCapabilities": [
+            {**PROFILE["configuration"]["videoCapabilities"][0], "robustness": "HW_SECURE_DECODE"},
+            {"contentType": "video/mp4;codecs=vp09.02.40.10", "encryptionScheme": "cenc",
+             "robustness": "HW_SECURE_DECODE"},
+        ],
         "audioCapabilities": [{**PROFILE["configuration"]["audioCapabilities"][0],
                                "robustness": "SW_SECURE_CRYPTO"}],
     },

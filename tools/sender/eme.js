@@ -48,6 +48,14 @@ async function rejects(promise,name) {
   if (!info.supported || !(info.keySystemAccess instanceof MediaKeySystemAccess) ||
       JSON.stringify(info.keySystemAccess.getConfiguration()) !== JSON.stringify(access.getConfiguration()))
     throw Error("decoding profile");
+  // Both ten-bit codecs can play clear media. Only VP9 has a joint CDM profile.
+  for (const [codec,encrypted] of [["av01.0.08M.10",false],["vp09.02.40.10",true]]) {
+    const video = {...query.video,contentType:`video/mp4; codecs="${codec}"`,transferFunction:"pq"};
+    const clear = await navigator.mediaCapabilities.decodingInfo({type:query.type,video});
+    const protectedInfo = await navigator.mediaCapabilities.decodingInfo({...query,video});
+    if (!clear.supported || protectedInfo.supported !== encrypted ||
+        !!protectedInfo.keySystemAccess !== encrypted) throw Error("encrypted HDR");
+  }
   query.keySystemConfiguration.video = {};
   const fallback = await navigator.mediaCapabilities.decodingInfo(query);
   if (fallback.supported || fallback.keySystemAccess !== null) throw Error("mixed profile");

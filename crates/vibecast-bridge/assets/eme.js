@@ -16,6 +16,8 @@ class BrowserEme {
     const videoCapabilities = capabilities("video", [
       "avc1.4d401e","avc1.640028","avc1.640029","avc1.64002a",
       "vp09.00.10.08","vp09.00.20.08","av01.0.05M.08",
+      ...["40","41","50","51"].flatMap(level => [`vp09.00.${level}.08`,`vp09.02.${level}.10`]),
+      ...["08","09","12","13"].flatMap(level => [`av01.0.${level}M.08`,`av01.0.${level}M.10`]),
       ...["hvc1","hev1"].flatMap(entry => ["1.6","2.4"].flatMap(profile =>
         [93,120,150,153].map(level => `${entry}.${profile}.L${level}.B0`))),
     ]);
