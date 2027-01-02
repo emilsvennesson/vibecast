@@ -1852,6 +1852,9 @@ def exercise_load(cast, origin, cast_port, player):
     check_error(media_request(cast, "LOAD", "LOAD_FAILED", media={
         "contentId": "rejected", "contentType": origin.mime,
     }))
+    def stats(sender):
+        return media_request(sender, "GET_STATUS")["status"][0]["customData"]["stats"]
+
     for item in ("first", "second"):
         media = {
             "contentId": item,
@@ -1964,6 +1967,11 @@ def exercise_load(cast, origin, cast_port, player):
                 media_request(peer, "PAUSE")
                 wait_for("default status text", lambda: cast.status.status_text == peer.status.status_text == app_name)
                 wait_for("updated sender commands", lambda: mc.status.supported_media_commands == 3)
+                if not player:
+                    wait_for("receiver pause", lambda: stats(peer)["stateHistory"][-1]["state"] == "paused")
+                    paused = stats(peer)
+                    assert [entry["state"] for entry in paused["stateHistory"]] == ["buffering", "playing", "paused"]
+                    assert abs(paused["stateHistory"][-1]["timestamp"] - time.time()) < 5
                 changed = media_request(peer, "SEEK", currentTime=30)["status"][0]
                 assert changed["currentTime"] == 12 and changed["customData"]["seeks"] == 1
                 assert changed["breakStatus"]["breakClipId"] == "promo"
@@ -1980,6 +1988,12 @@ def exercise_load(cast, origin, cast_port, player):
                 peer.unregister_handler(suppressed)
                 check_error(media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=44))
                 media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=45)
+                if not player:
+                    sought = stats(cast)
+                    assert sought["absolutePlayTime"] == paused["absolutePlayTime"]
+                    assert sought["pauseTime"] > paused["pauseTime"]
+                    assert len(sought["stateHistory"]) == 3
+                    assert abs(sought["playTime"] - sought["absolutePlayTime"] - sought["pauseTime"]) < 1e-6
                 media_request(peer, "PLAY")
                 wait_for("legacy status text", lambda: cast.status.status_text == peer.status.status_text == "Resumed")
                 cleared = media_request(cast, "GET_STATUS")["status"][0]
@@ -1992,6 +2006,11 @@ def exercise_load(cast, origin, cast_port, player):
                 ]
             assert current["media"]["metadata"]["studio"] == "Updated"
             if item == "second":
+                if not player:
+                    resumed = stats(peer)
+                    assert resumed["playTime"] >= sought["playTime"]
+                    assert resumed["bufferingTime"] >= sought["bufferingTime"]
+                    assert [entry["state"] for entry in resumed["stateHistory"]][-3:] == ["playing","buffering","playing"]
                 assert current["items"][0]["media"]["metadata"] == current["media"]["metadata"]
                 queued = media_request(
                     peer, "QUEUE_GET_ITEMS", "QUEUE_ITEMS", itemIds=[current["currentItemId"]]

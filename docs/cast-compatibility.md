@@ -1542,8 +1542,13 @@ Frame counters accumulate across the receiver session. Width and height
 describe the current video. As in [Shaka](https://github.com/shaka-project/shaka-player/blob/v4.16.3/lib/player.js),
 `decodedFrames` uses the browser's total video frames. A player without
 counters leaves the corresponding CAF fields undefined. The element
-returns zero until it observes data. Time, bandwidth and history statistics
-are still unavailable.
+returns zero until it observes data. The [CAF playback statistics](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.stats.Stats)
+use elapsed seconds for playing, paused and buffering states. `playTime`
+includes pauses and `absolutePlayTime` counts only playing. Seeking changes
+the maximum percentage reached for the current item without adding watch
+time. Completion stays unknown until a finite positive duration is supplied.
+Session totals survive item changes and the 256-entry state history limit.
+Bandwidth estimates and track switch history are still unavailable.
 
 - [Platform configuration](../crates/vibecast-platform/src/config.rs) and
   [receiver.js](../crates/vibecast-runtime/src/receiver.js) already influence

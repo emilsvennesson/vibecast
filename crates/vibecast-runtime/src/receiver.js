@@ -308,6 +308,7 @@
     } else {
       ads.reset(); tracks.reset(); liveRange = null;
       media = data.media;
+      stats.begin();
       loading = true;
       await emit(new events.LoadEvent("PLAYER_LOADING",media));
     }
@@ -492,40 +493,10 @@
   const tracks = globalThis.__tracks(() => media, enqueue, emit, events);
   delete globalThis.__tracks;
   const ads = globalThis.__breaks(() => media, (...args) => player.setMediaInformation(...args), emit, events, enqueue);
-  const videoCounts = __videoCounts;
-  delete globalThis.__videoCounts;
-  const sessionFrames = {};
-  let lastQuality;
-  // Players send cumulative counters. Repeated state notifications must not
-  // inflate them, and a physical reload can continue the same MSE attachment.
-  function observeQuality(q) {
-    if (!q) return;
-    if (q.loadId !== lastQuality?.loadId) {
-      const owner = activeElement instanceof HTMLVideoElement ? new WeakRef(activeElement) : null;
-      lastQuality = {loadId:q.loadId,owner};
-    }
-    const element = lastQuality.owner?.deref();
-    const counts = element && {...videoCounts.get(element)};
-    for (const [input,key] of [["totalVideoFrames","decodedFrames"],
-      ["droppedVideoFrames","droppedFrames"],["corruptedVideoFrames","corruptedFrames"]]) {
-      if (q[input] == null) continue;
-      const delta = q[input] - (lastQuality[input] ?? 0);
-      if (delta < 0) continue;
-      lastQuality[input] = q[input];
-      sessionFrames[key] = (sessionFrames[key] ?? 0) + delta;
-      if (counts) counts[key] = (counts[key] ?? 0) + delta;
-    }
-    if (element) videoCounts.set(element,counts);
-  }
+  const stats = __playbackStats;
+  delete globalThis.__playbackStats;
   const player = {
-    getStats() {
-      const stats = {...sessionFrames};
-      if (state.videoInfo) {
-        stats.width = state.videoInfo.width;
-        stats.height = state.videoInfo.height;
-      }
-      return stats;
-    },
+    getStats: stats.snapshot,
     broadcastStatus(includeMedia = false, requestId = 0, customData = null, includeQueueItems = false) {
       enqueue({type:"status",data:{requestId,includeMedia,customData,includeQueueItems}});
     },
@@ -765,6 +736,7 @@
       duration:Number.isFinite(duration) ? duration : undefined,
       contentType:"application/dash+xml",streamType:"BUFFERED",
       metadata:{title:el.title || el.getAttribute("title")}};
+    stats.begin();
     loading = true;
     const {licenseUrl,protectionSystem,licenseRequestHandler,licenseHandler} = defaults;
     const license = licenseUrl ? {licenseUrl,protectionSystem,
@@ -777,7 +749,7 @@
     }
   }, el => {
     presentations.delete(el);
-    videoCounts.delete(el);
+    stats.detach(el);
     if (activeElement === el) {
       activeElement = null;
       player.stop();
@@ -1171,6 +1143,7 @@
           publicId = next.publicId;
           config = next.config;
           activeNetwork = next.network;
+          stats.begin();
           loading = true;
           await emit(new events.LoadEvent("PLAYER_LOADING",media));
         } else {
@@ -1266,7 +1239,7 @@
       if (event.type === "seek") return mediaSource.seek(activeElement,event.position,event.refill);
       const previous = state;
       state = event.data;
-      observeQuality(state.videoQuality);
+      stats.observe(state,activeElement);
       if ((previous.playerState ?? "IDLE") !== state.playerState) resetIdleTimeout(state.playerState);
       const previousMedia = media;
       reportMedia(previous.playerState);

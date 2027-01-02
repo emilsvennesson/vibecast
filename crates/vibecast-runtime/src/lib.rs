@@ -3528,6 +3528,53 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn receiver_stats_separate_elapsed_time_from_media_position() {
+        let rt = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&rt).unwrap();
+        context.with(|ctx| {
+            let data: String = ctx.eval(concat!(
+                r#"(() => {
+                  let clock=0;
+                  const performance={now:()=>clock};
+                  globalThis.__videoCounts=new WeakMap();
+                "#,
+                include_str!("stats.js"),
+                r#"
+                  const {begin,observe,snapshot}=__playbackStats;
+                  begin();
+                  const progress=[];
+                  for (const [playerState,currentTime] of [
+                    ["BUFFERING",0],["PLAYING",8],["PAUSED",5],
+                    ["PAUSED",2],["PLAYING",9],["IDLE",10]
+                  ]) {
+                    observe({playerState,currentTime,duration:10,idleReason:"FINISHED"});
+                    const sample=snapshot();
+                    progress.push(sample.completionPercent);
+                    sample.stateHistory[0].duration=-1;
+                    sample.stateHistory.length=0;
+                    clock+=1000;
+                  }
+                  const s=snapshot();
+                  begin();
+                  const next=snapshot();
+                  for (let i=0;i<300;i++) {
+                    observe({playerState:i%2?"PAUSED":"PLAYING"});
+                    clock+=1000;
+                  }
+                  const last=snapshot();
+                  return JSON.stringify([s.bufferingTime,s.absolutePlayTime,s.pauseTime,s.playTime,
+                    s.stateHistory.map(e=>e.state),s.stateHistory.map(e=>e.duration),progress,
+                    Number.isNaN(next.completionPercent),next.playTime,last.stateHistory.length,last.playTime]);
+                })()"#
+            )).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&data).unwrap(), json!([
+                1,2,2,4,["buffering","playing","paused","playing","ended"],
+                [1,1,2,1,1],[0,80,80,80,90,100],true,4,256,304
+            ]));
+        });
+    }
+
     #[tokio::test]
     async fn receiver_idle_timeout_tracks_playback_transitions() {
         use vibecast_sdk::{PlaybackController, PlayerState};

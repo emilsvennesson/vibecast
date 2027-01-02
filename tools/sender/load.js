@@ -210,7 +210,7 @@ player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
 });
 player.setMessageInterceptor("GET_STATUS", r => r.customData?.delivery ? null : r);
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
-  ...status, customData:{...status.customData,seeks,beforeStart, transitions,
+  ...status, customData:{...status.customData,seeks,beforeStart, transitions,stats:player.getStats(),
     senderCount:connected.size, disconnected, initialVolume, volumes, initialDisplay, displayEvents, visibility,
     clipTime:player.getBreakClipCurrentTimeSec(), clipDuration:player.getBreakClipDurationSec(),
     promo:!!breaks.getBreakClipById("promo"),

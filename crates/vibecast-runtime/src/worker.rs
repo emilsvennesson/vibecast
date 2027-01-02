@@ -1157,6 +1157,7 @@ fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("service.js"))?;
         ctx.eval::<(), _>(include_str!("dedicated.js"))?;
         ctx.eval::<(), _>(include_str!("events.js"))?;
+        ctx.eval::<(), _>(include_str!("stats.js"))?;
         ctx.eval::<(), _>(include_str!("tracks.js"))?;
         ctx.eval::<(), _>(include_str!("breaks.js"))?;
         ctx.eval::<(), _>(include_str!("queue.js"))?;
