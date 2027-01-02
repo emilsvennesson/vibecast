@@ -333,7 +333,10 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
         throw new QuotaExceededError("Insufficient space for media");
       }
       if (evicted) updateRanges(source);
-      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) :
+      // Detached BufferSources contribute zero bytes. Constructing a view
+      // over a detached buffer would throw before the update can run.
+      const bytes = !data.byteLength ? new Uint8Array() :
+        data instanceof ArrayBuffer ? new Uint8Array(data) :
         new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
       const encoded = bytes.toBase64();
       this.#pending = bytes.byteLength;

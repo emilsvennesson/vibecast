@@ -832,6 +832,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         let elements = elements(&document)?;
         ctx.globals().set("__elements", elements)?;
         ctx.eval::<(), _>(include_str!("browser.js"))?;
+        ctx.eval::<(), _>(include_str!("messaging.js"))?;
         ctx.eval::<(), _>(include_str!("events.js"))?;
         ctx.eval::<(), _>(include_str!("tracks.js"))?;
         ctx.eval::<(), _>(include_str!("breaks.js"))?;

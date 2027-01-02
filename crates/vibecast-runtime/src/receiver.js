@@ -2,6 +2,8 @@
 (() => {
   const timers = new Map();
   const mediaTasks = [];
+  __installMessaging(fn => mediaTasks.push(fn),__fireEvent);
+  delete globalThis.__installMessaging;
   let nextTimer = 1;
   function schedule(fn, delay, repeat, args) {
     if (typeof fn !== "function" || timers.size >= 192) throw Error("invalid timer");

@@ -1085,6 +1085,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn window_messages_snapshot_data_and_transfer_buffers_before_delivery() {
+        let (_server, resolver) = fixture(
+            r#"
+            const c=cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+              const view = new Uint8Array([0,7,9]).subarray(1);
+              for (const [data,transfer] of [[{},[view.buffer,view.buffer]],[()=>{},[view.buffer]]]) {
+                try { postMessage(data,"*",transfer); throw Error("accepted invalid message"); }
+                catch (e) { if (e.name !== "DataCloneError" || view.length !== 2) throw e; }
+              }
+              const message = {view,bytes:view.buffer,name:"before"};
+              message.self = message;
+              const received = new Promise(resolve=>addEventListener("message",resolve,{once:true}));
+              postMessage("wrong origin","https://other.invalid");
+              postMessage(message,{transfer:[view.buffer]});
+              message.name = "after";
+              if (view.length !== 0) throw Error("still attached");
+              const e = await received;
+              const data = e.data;
+              if (!(e instanceof MessageEvent) || e.source !== window || e.origin !== location.origin ||
+                  data.self !== data || data.view.buffer !== data.bytes || data.view.byteOffset !== 1 ||
+                  data.name !== "before") throw Error("incorrect delivery");
+              r.media.contentUrl="https://cdn.example/"+data.view[0];
+              return r;
+            });
+            c.start();
+            "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/7"
+        );
+    }
+
+    #[tokio::test]
     async fn cross_origin_reads_need_permission_and_bound_response_sizes() {
         let catalog = MockServer::start().await;
         let script = format!(

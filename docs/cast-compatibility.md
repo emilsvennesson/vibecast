@@ -582,7 +582,12 @@ data on attachment, stops with ten continuous seconds ahead and resumes
 below five seconds. A sealed presentation with a continuous tail to its
 end also stops requesting data. Detachment clears streaming before
 `sourceclose`. These thresholds are receiver policy. They do not measure
-the downstream player's decoder buffer. Dedicated workers and transferable
+the downstream player's decoder buffer. Same-window `postMessage` supports
+origin checks, asynchronous delivery and ArrayBuffer transfer. It snapshots
+plain records, arrays, maps, sets, dates, regular expressions and binary
+views. Message ports and full structured cloning of platform objects
+remain unsupported. Appending a detached buffer or typed array runs a
+zero-byte MSE update. Dedicated workers and transferable
 `MediaSourceHandle` objects remain unsupported. The runtime exposes empty
 `textTracks` lists for MSE. It does not parse in-band text tracks.
 

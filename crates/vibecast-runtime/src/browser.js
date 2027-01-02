@@ -3,7 +3,7 @@
 (() => {
   const codes = new Map([
     ["IndexSizeError",1], ["NotFoundError",8], ["NotSupportedError",9],
-    ["InvalidStateError",11], ["QuotaExceededError",22],
+    ["InvalidStateError",11], ["SyntaxError",12], ["QuotaExceededError",22], ["DataCloneError",25],
   ]);
   class DOMException extends Error {
     constructor(message="", name="Error") {
