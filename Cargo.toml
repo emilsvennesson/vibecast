@@ -58,6 +58,7 @@ symphonia-common = "0.6.1"
 symphonia-codec-vorbis = "0.6.1"
 symphonia-core = "0.6.1"
 symphonia-format-mkv = "0.6.1"
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 mp4-atom = { version = "0.18", features = ["bytes"] }
 num-integer = "0.1"
 

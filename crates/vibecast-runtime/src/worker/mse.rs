@@ -2,7 +2,13 @@
 use super::{snapshot, Host};
 
 use rquickjs::{convert::List, function::OnceFn, Ctx, Function, TypedArray};
-use std::{rc::Rc, sync::Arc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use sysinfo::{MemoryRefreshKind, System};
 use vibecast_sdk::{MediaBuffer, MediaResources};
 
 type ChunkParameters = List<(u8, Option<List<(u16, u16)>>, Option<Vec<u8>>)>;
@@ -197,6 +203,9 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<
         )?,
     )?;
     let owner = host.clone();
+    // Bound OS queries independently of append frequency. Sample RAM only,
+    // never processes or swap. An unsupported reading leaves bitrate sizing active.
+    let memory = Cell::<Option<(Instant, Option<u64>)>>::new(None);
     ctx.globals().set(
         "__makeMediaRoom",
         Function::new(
@@ -212,7 +221,17 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<
                     .try_fold(incoming, |total, (_, other)| {
                         total.checked_add(other.retained_bytes())
                     })?;
-                source.make_room(reserved, position)
+                let available = match memory.get() {
+                    Some((at, bytes)) if at.elapsed() < Duration::from_secs(5) => bytes,
+                    _ => {
+                        let mut system = System::new();
+                        system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+                        let bytes = (system.total_memory() > 0).then(|| system.available_memory());
+                        memory.set(Some((Instant::now(), bytes)));
+                        bytes
+                    }
+                };
+                source.make_room_with_memory(reserved, position, available)
             },
         )?,
     )?;

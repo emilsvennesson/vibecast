@@ -76,6 +76,7 @@ pub struct TimeRange {
 }
 
 const LIMIT: usize = 64 * 1024 * 1024;
+const MIN_TARGET: usize = 16 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 4096;
 
 #[derive(Default)]
@@ -845,6 +846,26 @@ impl Track {
 }
 
 impl State {
+    // Estimate a 30-second payload from the latest four fragments per track.
+    // Sum coded durations so gaps and earlier bitrate switches don't skew it.
+    fn retention_target(&self, available: Option<u64>) -> usize {
+        let mut bytes_per_second = 0.;
+        for track in self.tracks.values().filter(|t| !t.disabled) {
+            let mut duration = 0.;
+            let mut bytes = 0;
+            for (fragment, data) in track.segments.iter().rev().take(4) {
+                duration += fragment.end_seconds() - fragment.start_seconds();
+                bytes += data.len();
+            }
+            if duration > 0. {
+                bytes_per_second += bytes as f64 / duration;
+            }
+        }
+        let memory = available.map_or(LIMIT as u64, |free| free / 12);
+        let stream = (30. * bytes_per_second).ceil() as u64;
+        stream.min(memory).clamp(MIN_TARGET as u64, LIMIT as u64) as usize
+    }
+
     fn duration_bounds(&self) -> [f64; 2] {
         let mut latest_start = 0.0_f64;
         let mut latest_end = 0.0_f64;
@@ -1012,17 +1033,31 @@ impl Presentation {
     /// Check all queued appends before copying data from the JS heap. All
     /// tracks advance together and a failed reservation keeps the old window.
     pub fn make_room(&self, incoming: usize, position: f64) -> Option<bool> {
+        self.make_room_with_memory(incoming, position, None)
+    }
+
+    /// Use available device RAM (bytes) to trim past media sooner. This is
+    /// a soft target: only the hard quota can reject an otherwise valid append.
+    pub fn make_room_with_memory(
+        &self,
+        incoming: usize,
+        position: f64,
+        available: Option<u64>,
+    ) -> Option<bool> {
         let mut state = self.0.lock().ok()?;
         if incoming > LIMIT || !position.is_finite() {
             return None;
         }
-        if incoming <= LIMIT - state.used && state.tracks.values().all(|t| t.has_room_after(0)) {
+        if (state.used + incoming <= MIN_TARGET
+            || state.used + incoming <= state.retention_target(available))
+            && state.tracks.values().all(|t| t.has_room_after(0))
+        {
             state.ended = false;
             return Some(false);
         }
         // AAC frame rounding can make its target one second longer than
         // video's. Use the same playback margin for both renditions.
-        let target = state.tracks.values().map(|t| t.target).max()? as f64;
+        let target = state.tracks.values().map(|t| t.target).max().unwrap_or(0) as f64;
         let (pressure, reclaimed) = [false, true].into_iter().find_map(|pressure| {
             let mut reclaimed = 0;
             for track in state.tracks.values() {
@@ -1037,6 +1072,10 @@ impl Presentation {
             }
             (incoming <= LIMIT - state.used + reclaimed).then_some((pressure, reclaimed))
         })?;
+        if reclaimed == 0 {
+            state.ended = false;
+            return Some(false);
+        }
         // A refresh must not assign the continuing representation to
         // period zero when its predecessor leaves the playback window.
         let periods = dash::periods(&state);
@@ -2489,6 +2528,52 @@ mod tests {
         assert!(!manifest().contains(r#"<Period id="0""#));
         source.append("video", &fragment(0)).unwrap();
         assert!(manifest().contains(r#"<Period id="0""#));
+    }
+
+    #[test]
+    fn adaptive_retention_accounts_for_bitrate_memory_and_playhead() {
+        const MIB: usize = 1024 * 1024;
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 1536;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("video".into(), video);
+        for n in 0..10 {
+            source.append("video", &fragment(n * 3072)).unwrap();
+        }
+        {
+            let mut state = source.0.lock().unwrap();
+            assert_eq!(state.retention_target(None), MIN_TARGET);
+            // Model a switch to 2 MiB per two seconds. Older fragments
+            // should not dilute the current estimate.
+            let payload = Bytes::from(vec![0; 2 * MIB]);
+            for (_, bytes) in &mut state.tracks.get_mut("video").unwrap().segments[6..] {
+                *bytes = payload.clone();
+            }
+            state.used = state.tracks["video"]
+                .segments
+                .iter()
+                .map(|(_, b)| b.len())
+                .sum();
+            assert_eq!(state.retention_target(None), 30 * MIB);
+            assert_eq!(state.retention_target(Some(240 * MIB as u64)), 20 * MIB);
+        }
+        // Other pending appends count against the same budget. Low RAM
+        // alone cannot evict future media or reject an append.
+        let pending = 14 * MIB;
+        let low = Some(240 * MIB as u64);
+        assert_eq!(source.make_room_with_memory(pending, 0., low), Some(false));
+        assert_eq!(source.make_room(pending, 16.), Some(false));
+        assert_eq!(source.make_room_with_memory(pending, 16., low), Some(true));
+        assert_eq!(source.ranges("video"), [14., 20.]);
+        assert_eq!(source.make_room_with_memory(LIMIT, 16., low), None);
+        assert_eq!(source.ranges("video"), [14., 20.]);
     }
 
     #[test]

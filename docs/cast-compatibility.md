@@ -20,7 +20,7 @@ The results below include the receiver changes through `750d26f`.
 | --- | --- | --- |
 | Cast media | A second sender joined the running YouTube session. Pause, seek, resume and stop passed on the 2160p run. | Investigate intermittent startup, second-sender and resume timeouts during live receiver tests. [Status, size and error checks](#remaining-audit-checks) remain open. |
 | CAF | The downloaded YouTube receiver paired without sign-in. A local CAF receiver exercised LOAD and both license hooks. | Test more downloaded receivers, including application-managed EME. Recheck the historical API counts and remaining ad tracking macros. |
-| MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. The [3840×2026 test](https://www.youtube.com/watch?v=k2tt-oMTAJI) sustained that size for 60 seconds through eviction with no dropped frames. | Shaka still occasionally asks for evicted segments and receives HTTP 404. Verify longer runs, HDR and 60 fps separately. |
+| MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. The [3840×2026 test](https://www.youtube.com/watch?v=k2tt-oMTAJI) sustained that size for 60 seconds through eviction with no dropped frames. | Shaka still occasionally asks for evicted segments and receives HTTP 404. One configuration switch triggered Shaka 1001 and a reload before 60 seconds of uninterrupted UHD playback. Verify longer runs, HDR and 60 fps separately. |
 | EME and Widevine | [Direct and generated DASH](../EME.md) decoded encrypted AVC after a seek on Chrome. Kodi reported active 1024×436 video and an advancing player clock beyond 18s on both paths. Both reported a rejected license to the sender. Chrome also passed receiver-managed EME with a temporary session. | Check protected audio, renewal, rotation and Shield L1. The UHD video above was clear. No protected UHD claim follows from these runs. |
 
 The virtual display size sets the test environment. Video dimensions,
@@ -1454,6 +1454,22 @@ Compatible fragmented MP4 can share the same allocation through DASH
 reads. Clipping, timestamp changes and demultiplexing can require new output.
 The WebM remuxer writes video and Opus packet slices into the final MP4
 payload without first concatenating the compressed samples.
+
+The runtime samples available physical RAM through `sysinfo` at most once
+per five seconds per receiver document during appends. The MSE engine
+estimates 30 seconds of media from the last four fragments of each enabled
+track, using payload bytes and coded durations. It takes the smaller of
+that estimate and one twelfth of available RAM, clamped to 16–64 MiB.
+If the platform cannot report RAM, the bitrate estimate still applies.
+These are initial tuning values. The lower bound accommodates a single
+maximum-size append. The target includes queued bytes and other presentations
+in the document, but only the appending presentation can evict data using
+its clock. A soft target can be exceeded when only protected media remains.
+The 64 MiB quota still applies independently to each receiver document.
+
+A standalone ARM64 probe using the same RAM query on Shield TV reported
+757 MiB available of 2,945 MiB total. This checks the OS query via ADB.
+The Android service's peak resident memory during playback remains unmeasured.
 
 When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target
