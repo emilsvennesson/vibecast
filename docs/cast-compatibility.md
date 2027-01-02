@@ -529,9 +529,23 @@ The two-sender fixture checks local HTTP requests for a paused, resumed
 and skipped pre-roll and a naturally completed mid-roll. It also checks
 that tracking URLs stay out of status.
 
+[VAST error URLs](https://iabtechlab.com/wp-content/uploads/2022/09/VAST_4.3.pdf#page=30)
+use the same receiver tracking interceptor and HTTP delivery. The host
+expands `[ERRORCODE]` for XML and required field failures (100, 101),
+wrapper failures, timeouts and depth limits (300–302), empty responses
+(303), unsupported media (403) and terminal player failures (405).
+The player bridge cannot reliably distinguish a missing file from a
+decoder failure. No player diagnostic is forwarded. The host keeps up to
+32 error URLs per chain and queues up to 32 resolution errors per break
+resolution. A root error URL applies to an empty response. An inline
+error reaches its own URLs and the wrappers that led to it. A successful
+rendition retry suppresses a terminal playback error. The simulated
+sender tests exercise both empty and failed ads and check programme
+resumption, URL privacy and duplicate player reports.
+
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
-- Implement detailed error events, VAST error reporting and tracking macros.
+- Implement detailed receiver error events and additional tracking macros.
 - Handle mixed wrapper pods, fallback creatives, duration-based overlap
   between distinct break positions and codec level constraints.
 

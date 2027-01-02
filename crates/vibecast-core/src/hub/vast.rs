@@ -42,26 +42,81 @@ pub(super) fn valid_url(url: &str) -> bool {
         })
 }
 
-async fn response(request: &Value) -> Option<String> {
-    if let Some(xml) = request["adsResponse"].as_str() {
-        return (xml.len() <= MAX_XML).then(|| xml.to_owned());
+// IAB VAST 4.3 section 2.3.6.3. Never include a native player message,
+// media URL or network diagnostic in an error beacon.
+#[derive(Clone, Copy)]
+enum Failure {
+    Xml = 100,
+    Schema = 101,
+    Wrapper = 300,
+    Timeout = 301,
+    Limit = 302,
+    NoAd = 303,
+    Unsupported = 403,
+    Playback = 405,
+}
+
+impl From<reqwest::Error> for Failure {
+    fn from(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else {
+            Self::Wrapper
+        }
     }
-    let url = request["adTagUrl"].as_str().filter(|s| valid_url(s))?;
+}
+
+#[derive(Clone, Default)]
+struct Errors(Vec<String>);
+
+impl Errors {
+    fn collect(&mut self, node: Node<'_, '_>) {
+        let remaining = 32 - self.0.len();
+        self.0.extend(
+            node.children()
+                .filter(|n| n.tag_name().name() == "Error")
+                .filter_map(|n| n.text().map(str::trim))
+                .filter(|url| valid_url(url))
+                .take(remaining)
+                .map(str::to_owned),
+        );
+    }
+
+    fn report(self, failure: Failure, out: &mut Vec<String>) {
+        let code = (failure as u16).to_string();
+        out.extend(
+            self.0
+                .into_iter()
+                .take(32usize.saturating_sub(out.len()))
+                .map(|url| url.replace("[ERRORCODE]", &code)),
+        );
+    }
+}
+
+async fn response(request: &Value) -> Result<String, Failure> {
+    if let Some(xml) = request["adsResponse"].as_str() {
+        return (xml.len() <= MAX_XML)
+            .then(|| xml.to_owned())
+            .ok_or(Failure::Xml);
+    }
+    let url = request["adTagUrl"]
+        .as_str()
+        .filter(|s| valid_url(s))
+        .ok_or(Failure::Wrapper)?;
     // Do not share provider cookies with third-party ad servers.
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(3))
         .timeout(Duration::from_secs(4))
-        .build()
-        .ok()?;
-    let mut res = client.get(url).send().await.ok()?.error_for_status().ok()?;
+        .build()?;
+    let mut res = client.get(url).send().await?.error_for_status()?;
     let mut bytes = vec![];
-    while let Some(chunk) = res.chunk().await.ok()? {
+    while let Some(chunk) = res.chunk().await? {
         if chunk.len() > MAX_XML - bytes.len() {
-            return None;
+            return Err(Failure::Xml);
         }
         bytes.extend_from_slice(&chunk);
     }
-    String::from_utf8(bytes).ok()
+    String::from_utf8(bytes).map_err(|_| Failure::Xml)
 }
 
 fn offset(value: &str, duration: Option<f64>) -> Option<f64> {
@@ -185,7 +240,7 @@ pub(super) async fn schedule(media: &mut PlaybackMedia) -> Deferred {
     if !ads.breaks.is_empty() || !ads.break_clips.is_empty() {
         return Deferred::default();
     }
-    let Some(xml) = response(&request).await else {
+    let Ok(xml) = response(&request).await else {
         return Deferred::default();
     };
     vmap(&xml, media.duration, ads)
@@ -321,6 +376,7 @@ impl Cue {
 
 #[derive(Clone, Default)]
 pub(super) struct Tracking {
+    errors: Errors,
     events: Vec<(Cue, String)>,
     duration: f64,
     last_state: Option<PlayerState>,
@@ -358,6 +414,12 @@ impl Tracking {
             urls.push(std::mem::take(url));
             false
         });
+        urls
+    }
+
+    pub(super) fn playback_failed(self) -> Vec<String> {
+        let mut urls = vec![];
+        self.errors.report(Failure::Playback, &mut urls);
         urls
     }
 
@@ -463,15 +525,19 @@ fn supported_codecs(file: Node<'_, '_>, caps: &PlayerCapabilities) -> bool {
     })
 }
 
-fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> Option<Ad> {
-    let creatives = child(ad, "Creatives")?;
+fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> Result<Ad, Failure> {
+    let creatives = child(ad, "Creatives").ok_or(Failure::Schema)?;
     let linear = creatives
         .children()
         .filter_map(|n| child(n, "Linear"))
-        .next()?;
-    let duration = offset(text(linear, "Duration")?, None).filter(|v| *v > 0.)?;
+        .next()
+        .ok_or(Failure::Schema)?;
+    let duration = offset(text(linear, "Duration").ok_or(Failure::Schema)?, None)
+        .filter(|v| *v > 0.)
+        .ok_or(Failure::Schema)?;
     let max = &caps.max_resolution;
-    let mut files: Vec<_> = child(linear, "MediaFiles")?
+    let mut files: Vec<_> = child(linear, "MediaFiles")
+        .ok_or(Failure::Schema)?
         .children()
         .filter(|n| {
             n.tag_name().name() == "MediaFile"
@@ -499,13 +565,17 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> O
             number(*n, "bitrate"),
         ))
     });
-    let (file, rest) = files.split_first()?;
+    let (file, rest) = files.split_first().ok_or(Failure::Unsupported)?;
     let alternatives = rest
         .iter()
         .take(7)
         .filter_map(|n| Some(PlaybackStream::url(n.text()?.trim(), n.attribute("type")?)))
         .collect();
-    let mut clip = json!({"contentId":file.text()?.trim(),"contentType":file.attribute("type")?,"duration":duration});
+    let mut clip = json!({
+        "contentId": file.text().ok_or(Failure::Schema)?.trim(),
+        "contentType": file.attribute("type").ok_or(Failure::Schema)?,
+        "duration": duration,
+    });
     if let Some(title) = text(ad, "AdTitle") {
         clip["title"] = title.into();
     }
@@ -521,7 +591,7 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> O
     {
         clip["clickThroughUrl"] = link.into();
     }
-    let creative = linear.parent()?;
+    let creative = linear.parent().ok_or(Failure::Schema)?;
     let mut info = json!({});
     if let Some(id) = creative.attribute("id") {
         info["creativeId"] = id.into();
@@ -543,9 +613,10 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> O
         info["universalAdIds"] = ids.into();
     }
     let mut tracking = wrappers.clone();
+    tracking.errors.collect(ad);
     tracking.duration = duration;
     tracking.collect(ad, Some(linear));
-    Some(Ad {
+    Ok(Ad {
         alternatives,
         clip,
         creative: info,
@@ -553,45 +624,78 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> O
     })
 }
 
-// Limit the entire chain, including nested wrappers and redirects.
-pub(super) async fn resolve(mut request: Value, caps: &PlayerCapabilities) -> Vec<Ad> {
+// Keep one deadline across the entire break, including wrapper requests.
+pub(super) async fn resolve(
+    mut request: Value,
+    caps: &PlayerCapabilities,
+    deadline: tokio::time::Instant,
+    failures: &mut Vec<String>,
+) -> Vec<Ad> {
     let mut wrappers = Tracking::default();
-    for _ in 0..=5 {
-        let Some(xml) = response(&request).await else {
-            break;
+    let mut depth = 0;
+    let failure = loop {
+        let xml = match tokio::time::timeout_at(deadline, response(&request)).await {
+            Ok(Ok(xml)) if xml.trim().is_empty() => break Failure::NoAd,
+            Ok(Ok(xml)) => xml,
+            Ok(Err(err)) => break err,
+            Err(_) => break Failure::Timeout,
         };
-        let Some(doc) = parse(&xml) else { break };
+        let Some(doc) = parse(&xml) else {
+            break Failure::Xml;
+        };
         let root = doc.root_element();
         if root.tag_name().name() != "VAST" {
-            break;
+            break Failure::Schema;
         }
         let mut ads: Vec<_> = root
             .children()
             .filter(|n| n.tag_name().name() == "Ad")
             .take(MAX_ADS)
             .collect();
+        if ads.is_empty() {
+            wrappers.errors.collect(root);
+            break Failure::NoAd;
+        }
         ads.sort_by_key(|n| number(*n, "sequence"));
         let mut clips = vec![];
         let mut wrapper = None;
         for ad in ads {
-            if let Some(clip) = child(ad, "InLine").and_then(|n| linear(n, caps, &wrappers)) {
-                clips.push(clip);
-                if ad.attribute("sequence").is_none() {
-                    break;
+            if let Some(inline) = child(ad, "InLine") {
+                match linear(inline, caps, &wrappers) {
+                    Ok(clip) => {
+                        clips.push(clip);
+                        if ad.attribute("sequence").is_none() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let mut errors = wrappers.errors.clone();
+                        errors.collect(inline);
+                        errors.report(err, failures);
+                    }
                 }
             } else if wrapper.is_none() {
-                wrapper = child(ad, "Wrapper").and_then(|w| Some((w, text(w, "VASTAdTagURI")?)));
+                wrapper = child(ad, "Wrapper");
             }
         }
         if !clips.is_empty() {
             return clips;
         }
-        let Some((w, url)) = wrapper else { break };
+        let Some(w) = wrapper else { return clips };
+        wrappers.errors.collect(w);
+        if depth == 5 {
+            break Failure::Limit;
+        }
+        let Some(url) = text(w, "VASTAdTagURI") else {
+            break Failure::Wrapper;
+        };
         let linear =
             child(w, "Creatives").and_then(|c| c.children().find_map(|n| child(n, "Linear")));
         wrappers.collect(w, linear);
         request = json!({"adTagUrl":url});
-    }
+        depth += 1;
+    };
+    wrappers.errors.report(failure, failures);
     vec![]
 }
 
@@ -599,6 +703,18 @@ pub(super) async fn resolve(mut request: Value, caps: &PlayerCapabilities) -> Ve
 mod tests {
     use super::*;
     use cast_messages::StreamType;
+
+    async fn resolve_fixture(request: Value, caps: &PlayerCapabilities) -> (Vec<Ad>, Vec<String>) {
+        let mut errors = vec![];
+        let clips = resolve(
+            request,
+            caps,
+            tokio::time::Instant::now() + Duration::from_secs(8),
+            &mut errors,
+        )
+        .await;
+        (clips, errors)
+    }
 
     const VAST: &str = r#"<VAST><Ad><InLine><AdTitle>Spot</AdTitle>
         <Creatives><Creative><Linear skipoffset="25%">
@@ -625,7 +741,8 @@ mod tests {
         assert_eq!(ads.breaks[1]["position"], -1.);
         let request = &ads.break_clips[0]["vastAdsRequest"];
         let mut caps = PlayerCapabilities::default();
-        let clips = resolve(request.clone(), &caps).await;
+        let (clips, errors) = resolve_fixture(request.clone(), &caps).await;
+        assert!(errors.is_empty());
         assert_eq!(clips.len(), 1);
         assert_eq!(
             clips[0].alternatives,
@@ -639,12 +756,12 @@ mod tests {
         assert_eq!(clips[0].clip["whenSkippable"], 2.625);
         caps.max_resolution = vibecast_sdk::Resolution::new(3840, 2160);
         assert_eq!(
-            resolve(request.clone(), &caps).await[0].clip["contentId"],
+            resolve_fixture(request.clone(), &caps).await.0[0].clip["contentId"],
             "https://example.org/hd"
         );
         caps.video_codecs.push("av1".into());
         assert_eq!(
-            resolve(request.clone(), &caps).await[0].clip["contentId"],
+            resolve_fixture(request.clone(), &caps).await.0[0].clip["contentId"],
             "https://example.org/uhd"
         );
     }
@@ -802,6 +919,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn error_beacons_use_the_relevant_ad_scope_and_valid_urls() {
+        let tag = r#"<Error>https://example.org/error/[ERRORCODE]</Error>
+            <Error>file:///invalid</Error><Error>https://user@example.org/invalid</Error>"#;
+        for (ad, code) in [
+            (format!("<InLine>{tag}</InLine>"), 101),
+            (format!("<Wrapper>{tag}</Wrapper>"), 300),
+            (
+                format!(
+                    r#"<InLine>{tag}<Creatives><Creative><Linear>
+                <Duration>00:00:02</Duration><MediaFiles>
+                <MediaFile type="video/mp4" codec="unknown">https://example.org/media</MediaFile>
+                </MediaFiles></Linear></Creative></Creatives></InLine>"#
+                ),
+                403,
+            ),
+        ] {
+            let xml =
+                format!("<VAST><Error>https://example.org/no-fill</Error><Ad>{ad}</Ad></VAST>");
+            let (clips, errors) =
+                resolve_fixture(json!({"adsResponse":xml}), &PlayerCapabilities::default()).await;
+            assert!(clips.is_empty());
+            assert_eq!(errors, [format!("https://example.org/error/{code}")]);
+        }
+        let xml = format!("<VAST>{}</VAST>", tag.repeat(40));
+        let (_, errors) =
+            resolve_fixture(json!({"adsResponse":xml}), &PlayerCapabilities::default()).await;
+        assert_eq!(errors, vec!["https://example.org/error/303"; 32]);
+    }
+
+    #[tokio::test]
     async fn malformed_and_oversized_templates_yield_no_clips() {
         for xml in [
             "<VAST>".to_owned(),
@@ -809,8 +956,9 @@ mod tests {
             format!("{}{VAST}", " ".repeat(MAX_XML)),
         ] {
             assert!(
-                resolve(json!({"adsResponse":xml}), &PlayerCapabilities::default())
+                resolve_fixture(json!({"adsResponse":xml}), &PlayerCapabilities::default())
                     .await
+                    .0
                     .is_empty()
             );
         }

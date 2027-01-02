@@ -91,7 +91,7 @@ class Origin(BaseHTTPRequestHandler):
                 <v:AdSource><v:AdTagURI><![CDATA[{root}/wrapper.xml]]></v:AdTagURI></v:AdSource>
               </v:AdBreak>
               <v:AdBreak timeOffset="20%" repeatAfter="00:00:24" breakId="middle" breakType="linear">
-                <v:AdSource><v:VASTAdData><VAST><Ad><InLine><Creatives><Creative><Linear>
+                <v:AdSource><v:VASTAdData><VAST><Ad><InLine><Error>{root}/track/unexpected-[ERRORCODE]</Error><Creatives><Creative><Linear>
                   <Duration>00:00:02</Duration><MediaFiles>
                     <MediaFile type="audio/wav" bitrate="320">{root}/ad-error.wav</MediaFile>
                     <MediaFile type="audio/wav" bitrate="160">{root}/short-ad.wav</MediaFile>
@@ -107,7 +107,28 @@ class Origin(BaseHTTPRequestHandler):
                     <Tracking event="skip">{root}/track/unexpected</Tracking>
                   </TrackingEvents>
                 </Linear></Creative></Creatives></InLine></Ad></VAST></v:VASTAdData></v:AdSource>
+              </v:AdBreak>
+              <v:AdBreak timeOffset="00:00:45" breakId="empty" breakType="linear">
+                <v:AdSource><v:VASTAdData><VAST><Ad><Wrapper>
+                  <Error>{root}/track/wrapper-empty-[ERRORCODE]</Error>
+                  <VASTAdTagURI>{root}/empty.xml</VASTAdTagURI>
+                </Wrapper></Ad></VAST></v:VASTAdData></v:AdSource>
+              </v:AdBreak>
+              <v:AdBreak timeOffset="00:00:50" breakId="failed" breakType="linear">
+                <v:AdSource><v:VASTAdData><VAST><Ad><Wrapper>
+                  <Error>{root}/track/wrapper-failed-[ERRORCODE]</Error>
+                  <VASTAdTagURI>{root}/failed.xml</VASTAdTagURI>
+                </Wrapper></Ad></VAST></v:VASTAdData></v:AdSource>
               </v:AdBreak></v:VMAP>""".encode()
+        elif self.path == "/empty.xml":
+            mime = "application/xml"
+            body = f"<VAST><Error>{root}/track/empty-[ERRORCODE]</Error></VAST>".encode()
+        elif self.path == "/failed.xml":
+            mime = "application/xml"
+            body = f"""<VAST><Ad><InLine><Error>{root}/track/failed-[ERRORCODE]</Error>
+              <Creatives><Creative><Linear><Duration>00:00:02</Duration><MediaFiles>
+                <MediaFile type="audio/wav">{root}/terminal-error.wav</MediaFile>
+              </MediaFiles></Linear></Creative></Creatives></InLine></Ad></VAST>""".encode()
         elif self.path == "/wrapper.xml":
             mime = "application/xml"
             body = f"""<VAST><Ad><Wrapper><Impression>{root}/track/wrapper</Impression><VASTAdTagURI>{root}/spot.xml</VASTAdTagURI>
@@ -385,6 +406,12 @@ def respond(ws, origin):
             continue
         if action == "load":
             url = cmd["media"]["streams"][0]["url"]
+            if url == root + "/terminal-error.wav":
+                report = {"type": "error", "sessionId": cmd["sessionId"],
+                          "loadId": cmd["media"]["loadId"], "code": "DECODE", "message": "Fixture failure"}
+                for _ in range(2):
+                    ws.send(json.dumps(report))
+                continue
             if url == root + "/ad-error.wav":
                 # A failed open can produce a zero-time start and premature EOF.
                 report = {"type": "state", "sessionId": cmd["sessionId"],
@@ -817,9 +844,9 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
         assert status(peer)["mediaSessionId"] == entry["mediaSessionId"]
         expected = ["inline", "start", "wrapper-start", "pause", "resume", "skip"] + ([] if dynamic else ["wrapper"])
         schedule = status(peer)["media"]["breaks"]
-        assert [br["position"] for br in schedule] == [0, 12, 36], schedule
+        assert [br["position"] for br in schedule] == [0, 12, 36, 45, 50], schedule
         assert schedule[0]["isWatched"] and schedule[1]["id"] == "middle"
-        assert len({br["id"] for br in schedule}) == 3
+        assert len({br["id"] for br in schedule}) == 5
         for index, target in enumerate((15, 40), 1):
             origin.short_ad.clear()
             origin.failed_ad.clear()
@@ -837,6 +864,12 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
             if index == 1:
                 assert not breaks[2]["isWatched"]
             expected.extend(["25", "50", "75", "half-second", "90", "end"])
+        for target, event in [(47, "empty-303"), (52, "failed-405")]:
+            media_request(peer, "SEEK", currentTime=target)
+            wait_for("programme after failed ad", lambda: playing(None) and
+                     target <= status(cast)["currentTime"] < target + 4)
+            assert "/track/" not in json.dumps(status(peer))
+            expected.extend([event, "wrapper-" + event])
         urls = sorted("/track/" + key + ("?ok" if dynamic else "") for key in expected)
         wait_for("VAST tracking", lambda: len(origin.beacons) >= len(urls))
         assert sorted(origin.beacons) == urls, origin.beacons

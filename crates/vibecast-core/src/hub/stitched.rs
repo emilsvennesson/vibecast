@@ -25,6 +25,7 @@ pub(super) struct Resolution {
     request: i64,
     groups: Vec<(Value, Vec<Value>)>,
     generated: Vec<(String, String, Vec<vast::Ad>)>,
+    failures: Vec<String>,
     ids: HashSet<String>,
 }
 
@@ -52,14 +53,13 @@ impl Resolution {
                 if remaining == 0 || tokio::time::Instant::now() >= deadline {
                     continue;
                 }
-                let Ok(mut generated) = tokio::time::timeout_at(
+                let mut generated = vast::resolve(
+                    request,
+                    &ctx.receiver.capabilities,
                     deadline,
-                    vast::resolve(request, &ctx.receiver.capabilities),
+                    &mut self.failures,
                 )
-                .await
-                else {
-                    continue;
-                };
+                .await;
                 generated.truncate(remaining);
                 remaining -= generated.len();
                 for item in &mut generated {
@@ -223,6 +223,9 @@ impl Session {
             return None;
         }
         let stitched = self.stitched.as_mut()?;
+        if !resolution.failures.is_empty() {
+            let _ = self.jobs.try_send(AppJob::Tracking(resolution.failures));
+        }
         if !resolution.generated.is_empty() {
             let ads = &mut self.coordinator.current_media.as_mut()?.ads;
             let mut creatives = serde_json::Map::new();
@@ -355,6 +358,7 @@ impl DeviceHub {
             request,
             groups,
             generated: vec![],
+            failures: vec![],
             ids: ads
                 .break_clips
                 .iter()
@@ -490,6 +494,11 @@ impl DeviceHub {
                 status.current_break_time = stitched.elapsed;
                 status.current_break_clip_time = 0.;
                 stitched.clips.push_front(Clip { media, status });
+            }
+        } else if let Some(tracking) = stitched.active_tracking.take() {
+            let urls = tracking.playback_failed();
+            if !urls.is_empty() {
+                let _ = session.jobs.try_send(AppJob::Tracking(urls));
             }
         }
         self.next_clip(id, 0).await;
