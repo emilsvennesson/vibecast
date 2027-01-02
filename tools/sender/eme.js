@@ -1,7 +1,7 @@
 const context = cast.framework.CastReceiverContext.getInstance();
 const namespace = "urn:x-cast:test.eme";
 const video = document.createElement("video");
-const type = 'video/mp4; codecs="avc1.4d401e"';
+const type = 'video/mp4; codecs="avc1.4D401E"';
 let access, keys;
 async function rejects(promise,name) {
   try { await promise; } catch (e) { if (e.name === name) return; throw e; }
@@ -38,7 +38,8 @@ async function rejects(promise,name) {
   if (!document.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("policy");
   access = await request;
   const copy = access.getConfiguration();
-  if (copy.videoCapabilities[0].robustness !== "HW_SECURE_DECODE" ||
+  if (copy.videoCapabilities[0].contentType !== type ||
+      copy.videoCapabilities[0].robustness !== "HW_SECURE_DECODE" ||
       copy.audioCapabilities[0].robustness !== "SW_SECURE_CRYPTO") throw Error("profile");
   // Default video and secure audio were offered separately.
   await rejects(navigator.requestMediaKeySystemAccess("example.fixture",[

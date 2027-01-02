@@ -117,6 +117,9 @@ the preferred level to a player that lists its default profile first.
 The selector uses
 the [WHATWG MIME parser](https://github.com/servo/rust-url/tree/main/data-url)
 and preserves the caller's original content type in `getConfiguration()`.
+For `avc1` and `avc3`, the selector compares the
+[six hexadecimal digits](https://www.rfc-editor.org/rfc/rfc6381#section-3.3)
+independently of letter case. Sample entry names remain case-sensitive.
 Only single-codec capability entries are currently supported.
 
 The receiver window also exposes [decodingInfo()](https://www.w3.org/TR/media-capabilities/#dom-mediacapabilities-decodinginfo)

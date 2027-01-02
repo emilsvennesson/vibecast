@@ -210,3 +210,19 @@ fn keep_all_supported_initialization_types_on_the_selected_profile() {
     let result = select(SYSTEM, &[request], &[profile(), both]).unwrap();
     assert_eq!(result.init_data_types, ["cenc", "keyids"]);
 }
+
+#[test]
+fn avc_hex_digits_match_without_folding_sample_entry_names_or_changing_requests() {
+    for entry in ["avc1", "avc3"] {
+        let mut offered = profile();
+        offered.configuration.video_capabilities[0].content_type =
+            format!("video/mp4; codecs={entry}.4d401e");
+        let request = config(json!({"videoCapabilities":[
+            {"contentType":format!("video/mp4; codecs={}.4D401E",entry.to_uppercase())},
+            {"contentType":format!("video/mp4; codecs={entry}.4D401F")},
+            {"contentType":format!("video/mp4; codecs={entry}.4D401E")}
+        ]}));
+        let result = select(SYSTEM, std::slice::from_ref(&request), &[offered]).unwrap();
+        assert_eq!(result.video_capabilities, request.video_capabilities[2..]);
+    }
+}

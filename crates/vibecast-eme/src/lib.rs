@@ -169,7 +169,15 @@ fn media_type(input: &str, kind: &str) -> Option<(String, String)> {
     if codec.is_empty() || codec.contains(',') {
         return None;
     }
-    Some((media.subtype.clone(), codec.to_owned()))
+    // RFC 6381 §3.3 keeps sample entry names case-sensitive. The AVC
+    // suffix encodes three bytes as hex. Normalize only the comparison key.
+    let mut codec = codec.to_owned();
+    if let Some(("avc1" | "avc3", hex)) = codec.split_once('.') {
+        if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            codec.make_ascii_lowercase();
+        }
+    }
+    Some((media.subtype, codec))
 }
 
 fn filter(
