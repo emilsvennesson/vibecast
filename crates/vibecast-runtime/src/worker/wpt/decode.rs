@@ -1,4 +1,4 @@
-//! Test-only player for a single, sealed presentation. Feed decoded timestamps
+//! Test-only player for DASH snapshots. Feed decoded timestamps
 //! through the same player-state events as a connected player.
 use super::*;
 use std::io::{Seek, Write};
@@ -42,18 +42,27 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     let start = load["data"]["data"]["currentTime"]
         .as_f64()
         .unwrap_or_default();
-    let Some((mut times, duration)) = decode(&source, start) else {
+    let Some((mut times, duration, sealed)) = decode(&source) else {
         return Ok(None);
     };
     host.deadline.set(Instant::now() + TIME);
     times.sort_by(f64::total_cmp);
+    let mut index = times.partition_point(|&t| t < start);
+    if index == times.len() {
+        return Ok(None);
+    }
     let count = times.len();
     let dispatch: Function = ctx.globals().get("__dispatch")?;
-    for time in times.into_iter().chain([duration]) {
-        let data = if time == duration {
-            serde_json::json!({"playerState":"IDLE","idleReason":"FINISHED","currentTime":time,"duration":duration})
+    let mut seeks = 0;
+    loop {
+        let data = if let Some(&time) = times.get(index) {
+            index += 1;
+            serde_json::json!({"playerState":"PLAYING","currentTime":time,"duration":sealed.then_some(duration)})
+        } else if sealed {
+            serde_json::json!({"playerState":"IDLE","idleReason":"FINISHED","currentTime":duration,"duration":duration})
         } else {
-            serde_json::json!({"playerState":"PLAYING","currentTime":time,"duration":duration})
+            // A dynamic MPD can publish more segments later.
+            break;
         };
         let input = serde_json::json!({"type":"state","data":data}).to_string();
         finish(ctx, host, dispatch.call((input,))?)?;
@@ -67,27 +76,59 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
         {
             tick(ctx, host)?;
         }
-        if ctx.eval::<bool, _>("wptReport.complete || JSON.parse(__take()).actions.length > 0")?
+        if ctx.eval::<bool, _>("wptReport.complete")?
             || source.duration_bounds().map(|b| b[1]) != Some(duration)
+            || data["playerState"] == "IDLE"
         {
             break;
+        }
+        let actions: String = ctx.eval("__take()")?;
+        let response: Value = serde_json::from_str(&actions).map_err(|_| Error::Invalid)?;
+        match response["actions"].as_array().map(Vec::as_slice) {
+            Some([]) => continue,
+            Some([action]) if action["type"] == "seek" && seeks < 8 => {
+                let position = action["data"].as_f64().ok_or(Error::Invalid)?;
+                index = times.partition_point(|&t| t < position);
+                if index == times.len()
+                    || !source.buffered().is_some_and(|ranges| {
+                        ranges
+                            .iter()
+                            .any(|r| r.start <= position && position < r.end)
+                    })
+                {
+                    break;
+                }
+                seeks += 1;
+                // Match hub ordering: the coordinator reports the new
+                // position before it notifies the app about the seek.
+                let input = serde_json::json!({"type":"state","data":{
+                    "playerState":"PLAYING","currentTime":position,"duration":sealed.then_some(duration)
+                }}).to_string();
+                finish(ctx, host, dispatch.call((input,))?)?;
+                ctx.drain_jobs().map_err(|_| Error::Script)?;
+                if ctx.eval::<bool, _>("JSON.parse(__take()).actions.length > 0")? {
+                    break;
+                }
+                let input = serde_json::json!({"type":"seek","position":position}).to_string();
+                finish(ctx, host, dispatch.call((input,))?)?;
+                ctx.drain_jobs().map_err(|_| Error::Script)?;
+            }
+            _ => break,
         }
     }
     Ok(Some(count))
 }
 
-fn decode(source: &Presentation, start: f64) -> Option<(Vec<f64>, f64)> {
+fn decode(source: &Presentation) -> Option<(Vec<f64>, f64, bool)> {
     let ranges = source.buffered()?;
     let [range] = ranges.as_slice() else {
         return None;
     };
     let [last_pts, duration] = source.duration_bounds()?;
-    if range.start > start + 1.0 || range.end < duration {
-        return None;
-    }
     let mpd = source.read(source.entry())?.0;
     let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).ok()?).ok()?;
-    if doc.root_element().attribute("type")? != "static" {
+    let sealed = doc.root_element().attribute("type")? == "static";
+    if range.start > 1.0 || (sealed && range.end < duration) {
         return None;
     }
     let mut times = Vec::new();
@@ -162,10 +203,10 @@ fn decode(source: &Presentation, start: f64) -> Option<(Vec<f64>, f64)> {
                 }
             }
             let time = frame["pts"].as_f64()? / scale;
-            if time >= start && time < duration {
+            if time >= 0. && time < duration {
                 times.push(time)
             }
         }
     }
-    (times.iter().copied().max_by(f64::total_cmp)? == last_pts).then_some((times, duration))
+    (times.iter().copied().max_by(f64::total_cmp)? == last_pts).then_some((times, duration, sealed))
 }

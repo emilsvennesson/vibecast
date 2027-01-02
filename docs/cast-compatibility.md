@@ -507,7 +507,7 @@ the entire file in memory and does not provide MediaSource.
 
 The [WPT runner](../tools/wpt/README.md) runs upstream Media Source tests
 against the receiver runtime. Run `python3 tools/wpt/mse.py` from the
-repository root to see failures and incomplete pages. Static DASH playback
+repository root to see failures and incomplete pages. DASH playback
 tests use decoded frame timestamps from FFprobe by default. Pass
 `--no-decode` for startup checks without FFprobe.
 

@@ -501,7 +501,7 @@
       if (!Number.isFinite(value) || value < 0) return;
       this._time = value;
       mediaSource.resize(this);
-      if (activeElement === this) player.seek(value);
+      if (activeElement === this && !mediaSource.requestSeek(this, player.seek)) player.seek(value);
     },
   });
   proto.load = function() {
@@ -543,11 +543,14 @@
     const el = activeElement;
     if (!el) return;
     const fire = type => el.dispatchEvent({type,target:el});
+    // A coordinator position update can precede the seek notification.
+    if (mediaSource.awaitingSeek.has(el) && state.playerState !== "IDLE") return;
     el._time = state.currentTime;
     mediaSource.resize(el);
     if (state.duration != null) el.duration = state.duration;
     const status = state.playerState;
     if (status === "IDLE") {
+      mediaSource.awaitingSeek.delete(el);
       el.seeking = false;
       activeElement = null;
       el.paused = true;

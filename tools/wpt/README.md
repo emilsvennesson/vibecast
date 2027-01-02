@@ -31,11 +31,13 @@ It excludes visual reftests, worker variants and the HTTPS WPT server.
 The default mode uses FFprobe on PATH to drive pending playback tests.
 Use `--no-decode` to stop after receiver startup. The runner follows up
 to four consecutive loads, including replays. For each autoplay load with
-continuous buffered media and a static MPD, the test player reads the
+continuous buffered media, the test player reads the
 generated initialization and media segments for each DASH representation.
 FFprobe decodes each track from a temporary file. The runner checks frame
 dimensions and timestamps, then feeds the sorted timestamps through the
-receiver's player state interface. The report includes `decodedFrames`
+receiver's player state interface. Buffered seeks reposition the clock.
+A dynamic MPD runs up to the available data in one snapshot. Only a
+static MPD can signal playback completion. The report includes `decodedFrames`
 when this path runs. Unsupported loads, timeline gaps and decoder failures
 can leave pages incomplete.
 

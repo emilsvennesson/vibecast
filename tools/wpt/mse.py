@@ -66,7 +66,7 @@ def main():
     parser.add_argument("--checkout", type=Path, default=ROOT / "target/wpt" / REVISION)
     parser.add_argument("pages", nargs="*", help="HTML filenames under media-source (default all)")
     parser.add_argument("--decode", action=argparse.BooleanOptionalAction, default=True,
-                        help="decode static DASH tracks with ffprobe (default on)")
+                        help="decode DASH tracks with ffprobe (default on)")
     args = parser.parse_args()
     if args.decode and not shutil.which("ffprobe"):
         parser.error("install ffprobe or use --no-decode for startup checks")

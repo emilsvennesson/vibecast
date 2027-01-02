@@ -397,6 +397,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     const old = attached.get(el);
     if (old) {
       attached.delete(el);
+      awaitingSeek.delete(el);
+      el.seeking = false;
       sizes.delete(el);
       old.readyState = "closed";
       for (const buffer of old.sourceBuffers) {
@@ -457,9 +459,31 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     if (key === "src") attach(this);
   };
   Object.assign(globalThis,{MediaSource,SourceBuffer,SourceBufferList});
+  // currentTime changes synchronously. Coalesce writes from the same
+  // task before asking the player to seek.
+  const queuedSeeks = new WeakSet();
+  const awaitingSeek = new WeakSet();
+  function requestSeek(el, send) {
+    const source = attached.get(el);
+    if (!source) return false;
+    el.seeking = true;
+    if (!queuedSeeks.has(el)) {
+      queuedSeeks.add(el);
+      Promise.resolve().then(() => {
+        queuedSeeks.delete(el);
+        if (attached.get(el) !== source) return;
+        // A short initial track skew must not trigger an out-of-buffer refill.
+        const first = el.buffered.length ? el.buffered.start(0) : 0;
+        awaitingSeek.add(el);
+        send(first <= 1 ? Math.max(first,el.currentTime) : el.currentTime);
+      });
+    }
+    return true;
+  }
   function seek(el, time, refill) {
     const active = attached.get(el);
     if (!active) return;
+    awaitingSeek.delete(el);
     el._time = time;
     if (refill == null) resize(el);
     el.seeking = true;
@@ -502,5 +526,5 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     stop(el);
     attach(el);
   }
-  return {play,seek,resize,reload};
+  return {play,requestSeek,awaitingSeek,seek,resize,reload};
 };
