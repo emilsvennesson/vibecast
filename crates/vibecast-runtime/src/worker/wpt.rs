@@ -28,14 +28,31 @@ fn media_source() {
                 }
             })).unwrap()];
         let player = Arc::new(eme::Player::new(profiles.clone()));
+        let decoder = PlayerCapabilities {
+            audio_codecs: [
+                "aac",
+                "opus",
+                "vorbis",
+                "mp3",
+                "flac",
+                "iamf.000.000.opus",
+                "heaac",
+                "aac-mpeg2",
+            ]
+            .map(String::from)
+            .into(),
+            video_codecs: ["h264", "vp8", "vp9"].map(String::from).into(),
+            ..Default::default()
+        };
         let host = Rc::new(Host {
             page: base.join(name).unwrap(),
             capabilities: serde_json::json!({
                 "userAgent":crate::DeviceProfile::default().user_agent,
-                "device": {}, "hdr": [], "audio":["aac","opus","vorbis","mp3","flac","iamf.000.000.opus","heaac","aac-mpeg2"], "video":["h264","vp8","vp9"],
+                "device": {}, "hdr": [], "audio":decoder.audio_codecs, "video":decoder.video_codecs,
                 "width":1920, "height":1080, "frameRates":[60], "language":"en"
             })
             .to_string(),
+            decoder: Rc::new(decoder),
             backend: Some(player.clone()),
             eme: Default::default(),
             eme_profiles: profiles,
@@ -43,7 +60,10 @@ fn media_source() {
             xhr: Default::default(),
             scripts: Default::default(),
             presentations: Default::default(),
-            client: Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap(),
+            client: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
             handle: rt.handle().clone(),
             cancelled: Default::default(),
             deadline: Cell::new(Instant::now() + TIME),

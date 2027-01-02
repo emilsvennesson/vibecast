@@ -347,6 +347,10 @@ pub struct PlayerCapabilitiesPayload {
     pub platform: Option<String>,
     pub drm: Vec<DrmCapabilityPayload>,
     pub eme_profiles: Vec<crate::eme::Profile>,
+    /// Highest AVC level_idc, for example 41 for level 4.1.
+    pub max_avc_level_idc: Option<u8>,
+    /// Highest HEVC general_level_idc, for example 153 for level 5.1.
+    pub max_hevc_level_idc: Option<u8>,
     pub video_codecs: Vec<String>,
     pub audio_codecs: Vec<String>,
     pub max_resolution: Option<ResolutionPayload>,

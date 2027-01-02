@@ -78,6 +78,8 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                     sample_entries,
                     iamf_codecs,
                     hevc_profiles,
+                    max_avc_level_idc: owner.decoder.max_avc_level_idc,
+                    max_hevc_level_idc: owner.decoder.max_hevc_level_idc,
                     max_width,
                     max_height,
                 };

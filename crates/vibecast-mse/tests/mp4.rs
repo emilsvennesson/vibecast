@@ -150,9 +150,10 @@ fn avc_and_hevc_sample_entries_survive_dash_packaging() {
     for (tag, pixel_format, codec) in [
         ("hvc1", "yuv420p", "hvc1.1.6.L30.90"),
         ("hev1", "yuv420p10le", "hev1.2.4.L30.90"),
+        ("avc1", "yuv420p", "avc1.64000a"),
         ("avc3", "yuv420p", "avc3.64000a"),
     ] {
-        let encoder = if tag == "avc3" {
+        let encoder = if tag.starts_with("avc") {
             &["-c:v", "libx264"][..]
         } else {
             &["-c:v", "libx265", "-x265-params", "log-level=error:pools=1"]
@@ -229,16 +230,18 @@ fn video(tag: &str, pixel_format: &str, codec: &str, encoder: &[&str]) {
         24
     );
     for kind in ["video", "mux"] {
-        let player = |entry: &str, max_width, hevc_profiles| {
+        let player = |entry: &str, max_width, hevc_profiles, level| {
             Presentation::with_mp4_limits(vibecast_mse::Mp4Limits {
                 sample_entries: vec![entry.into()],
                 iamf_codecs: vec![],
                 hevc_profiles,
+                max_avc_level_idc: level,
+                max_hevc_level_idc: level,
                 max_width,
                 max_height: 96,
             })
         };
-        for unsupported in [player("vp09", 128, 0), player(tag, 127, 0)] {
+        for unsupported in [player("vp09", 128, 0, None), player(tag, 127, 0, None)] {
             assert!(unsupported.append(kind, &output.stdout).is_none());
             assert!(unsupported.track_info("video").is_none());
             unsupported.remove_track(kind);
@@ -248,11 +251,21 @@ fn video(tag: &str, pixel_format: &str, codec: &str, encoder: &[&str]) {
             );
         }
         if tag == "hev1" {
-            let main_only = player(tag, 128, 1 << 1);
+            let main_only = player(tag, 128, 1 << 1, None);
             assert!(main_only.append(kind, &output.stdout).is_none());
             assert!(main_only.track_info("video").is_none());
         }
-        let source = player(tag, 128, if tag == "hev1" { 1 << 2 } else { 1 << 1 });
+        let level = match tag {
+            "hev1" | "hvc1" => Some(30),
+            "avc1" | "avc3" => Some(10),
+            _ => None,
+        };
+        if let Some(max) = level {
+            let below = player(tag, 128, 0, Some(max - 1));
+            assert!(below.append(kind, &output.stdout).is_none());
+            assert!(below.track_info("video").is_none());
+        }
+        let source = player(tag, 128, if tag == "hev1" { 1 << 2 } else { 1 << 1 }, level);
         for chunk in output.stdout.chunks(997) {
             source
                 .append(kind, chunk)
@@ -606,6 +619,8 @@ fn iamf_preserves_descriptors_and_decoded_samples() {
             sample_entries: vec![],
             iamf_codecs: vec![codec.into()],
             hevc_profiles: 0,
+            max_avc_level_idc: None,
+            max_hevc_level_idc: None,
             max_width: 0,
             max_height: 0,
         });

@@ -4085,6 +4085,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn decoder_levels_are_independent_of_screen_size() {
+        let (_server, resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const video=document.createElement("video");
+          c.getPlayerManager().setMessageInterceptor("LOAD",r=>{
+            const probes=["avc1.640029","avc3.64002A","hvc1.1.6.L120","hev1.1.6.L123","hvc1.1.6.L153"];
+            const result=probes.map(codec=>{
+              const type='video/mp4; codecs="'+codec+'"';
+              const allowed=c.canDisplayType("video/mp4",codec);
+              if(MediaSource.isTypeSupported(type)!==allowed || !!video.canPlayType(type)!==allowed)
+                throw Error("inconsistent decoder limits");
+              return Number(allowed);
+            });
+            r.media.contentUrl="https://media.example/"+result.join("");
+            return r;
+          });
+          c.start();
+        "#).await;
+        for (size, avc, hevc, expected) in [
+            ([3840, 2160], 41, 120, "10100"),
+            ([1920, 1080], 42, 153, "11111"),
+        ] {
+            let player = vibecast_sdk::PlayerCapabilities {
+                max_resolution: vibecast_sdk::Resolution::new(size[0], size[1]),
+                max_avc_level_idc: Some(avc),
+                max_hevc_level_idc: Some(hevc),
+                ..Default::default()
+            };
+            let session = resolver.prepare("ABCDEF01", &player).await.unwrap().session;
+            let resolved = session
+                .resolve_media(&context(), &load("id"))
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved.streams[0].source.as_url().unwrap(),
+                format!("https://media.example/{expected}")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn one_page_observes_the_configured_profile_and_decoder_limits() {
         let (server,mut resolver) = fixture(r#"
           const c=cast.framework.CastReceiverContext.getInstance();

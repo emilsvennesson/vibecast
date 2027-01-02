@@ -505,7 +505,7 @@
   const capabilities = keys("audio_assistant bluetooth_supported display_supported hi_res_audio_supported is_dv_supported is_hdr_supported cast_lite_only dpad_input_supported touch_input_supported is_group is_device_registered is_cbcs_supported is_dolby_atmos_supported");
   const information = keys("model_name brand_name os_name os_version environment device_id metadata_from_firmware");
   const namespaces = () => [...new Set([...Object.keys(declared), ...messages.keys()])];
-  const supportsCodec = __codecSupport(caps.video,caps.audio,caps.width,caps.height);
+  const supportsCodec = __codecSupport;
   delete globalThis.__codecSupport;
   // HEVC compatibility flags in codec strings use bit N for profile N.
   // A legacy player that only reports "hevc" has unspecified profiles.

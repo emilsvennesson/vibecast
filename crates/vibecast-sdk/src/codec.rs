@@ -15,12 +15,17 @@ impl PlayerCapabilities {
         let uhd = self.max_resolution.width >= 3840 && self.max_resolution.height >= 2160;
         let name = match token {
             "avc1" | "avc3" => {
-                if codec.contains('.')
-                    && (params.len() != 6
-                        || !params.bytes().all(|b| b.is_ascii_hexdigit())
-                        || (!uhd && u8::from_str_radix(&params[4..], 16).unwrap() >= 51))
-                {
-                    return false;
+                if codec.contains('.') {
+                    if params.len() != 6 || !params.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return false;
+                    }
+                    let level = u8::from_str_radix(&params[4..], 16).unwrap();
+                    if self
+                        .max_avc_level_idc
+                        .map_or(!uhd && level >= 51, |max| level > max)
+                    {
+                        return false;
+                    }
                 }
                 "h264"
             }
@@ -75,7 +80,13 @@ impl PlayerCapabilities {
         let Some(p) = HEVC.captures(params) else {
             return false;
         };
-        if !uhd && p[4].parse::<u16>().unwrap() >= 150 {
+        let Ok(level) = p[4].parse::<u8>() else {
+            return false;
+        };
+        if self
+            .max_hevc_level_idc
+            .map_or(!uhd && level >= 150, |max| level > max)
+        {
             return false;
         }
         let profiles = (u32::from(self.supports_video_codec("hevc-main")) << 1)

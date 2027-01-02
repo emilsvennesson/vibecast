@@ -75,8 +75,20 @@ pub struct Mp4Limits {
     pub iamf_codecs: Vec<String>,
     /// Bit N allows HEVC profile N (Main = 1, Main 10 = 2). Zero means unspecified.
     pub hevc_profiles: u32,
+    /// Highest AVC level_idc, for example 41 for level 4.1.
+    pub max_avc_level_idc: Option<u8>,
+    /// Highest HEVC general_level_idc, for example 153 for level 5.1.
+    pub max_hevc_level_idc: Option<u8>,
     pub max_width: u32,
     pub max_height: u32,
+}
+
+impl Mp4Limits {
+    fn supports_hevc(&self, config: &mp4_atom::Hvcc) -> bool {
+        self.max_hevc_level_idc
+            .is_none_or(|max| config.general_level_idc <= max)
+            && video::supports_hevc(config, self.hevc_profiles)
+    }
 }
 
 #[derive(Default)]
@@ -334,12 +346,18 @@ impl Init {
             return None;
         }
         if let Some((width, height)) = self.dimensions {
-            let hvcc = match &self.description.codecs[0] {
-                Codec::Hvc1(v) => Some(&v.hvcc),
-                Codec::Hev1(v) => Some(&v.hvcc),
-                _ => None,
+            let supported = match &self.description.codecs[0] {
+                Codec::Avc1(v) => limits
+                    .max_avc_level_idc
+                    .is_none_or(|max| v.avcc.avc_level_indication <= max),
+                Codec::Avc3(v) => limits
+                    .max_avc_level_idc
+                    .is_none_or(|max| v.avcc.avc_level_indication <= max),
+                Codec::Hvc1(v) => limits.supports_hevc(&v.hvcc),
+                Codec::Hev1(v) => limits.supports_hevc(&v.hvcc),
+                _ => true,
             };
-            if hvcc.is_some_and(|c| !video::supports_hevc(c, limits.hevc_profiles)) {
+            if !supported {
                 return None;
             }
             let (tag, _) = self.codec.split_once('.')?;

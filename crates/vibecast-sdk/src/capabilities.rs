@@ -117,6 +117,10 @@ pub struct PlayerCapabilities {
     pub platform: Platform,
     /// DRM systems the player supports, with security levels.
     pub drm: Vec<DrmCapability>,
+    /// Highest AVC level_idc, for example 41 for level 4.1.
+    pub max_avc_level_idc: Option<u8>,
+    /// Highest HEVC general_level_idc, for example 153 for level 5.1.
+    pub max_hevc_level_idc: Option<u8>,
     /// Video codecs the player can decode (neutral tokens). Players reporting
     /// `hevc` may specify supported profiles with `hevc-main` and `hevc-main10`.
     pub video_codecs: Vec<String>,
@@ -173,6 +177,8 @@ impl Default for PlayerCapabilities {
             track_control: false,
             platform: Platform::Other("unknown".to_string()),
             drm: Vec::new(),
+            max_avc_level_idc: None,
+            max_hevc_level_idc: None,
             video_codecs: vec!["h264".to_string(), "hevc".to_string()],
             audio_codecs: vec!["aac".to_string()],
             max_resolution: Resolution::hd_1080(),

@@ -366,6 +366,11 @@ async fn prepare(
         .unwrap_or([player.max_resolution.width, player.max_resolution.height]);
     let device: Value =
         serde_json::from_str(&profile.device_capabilities).map_err(|_| Error::Invalid)?;
+    let mut decoder = player.clone();
+    decoder.max_resolution = vibecast_sdk::Resolution::new(width, height);
+    if let Some(video) = &profile.video_codecs {
+        decoder.video_codecs.clone_from(video);
+    }
     let capabilities = serde_json::json!({
         "application":{"id":id,"name":name,"sessionId":identity.session_id,
             "launchingSenderId":identity.sender_id,"launchedFrom":"CAST",
@@ -374,7 +379,7 @@ async fn prepare(
         "display":{"visible":identity.display.visible(),"standby":identity.display.standby},
         "volume":{"level":identity.volume.as_ref().map_or(profile.volume_level, |v| v.level),
             "muted":identity.volume.as_ref().map_or(profile.muted, |v| v.muted)},
-        "audio":player.audio_codecs, "video":profile.video_codecs.as_ref().unwrap_or(&player.video_codecs),
+        "audio":player.audio_codecs, "video":decoder.video_codecs,
         "width":width, "height":height, "frameRates":player.frame_rates, "hdr":player.hdr_formats,
         "userAgent":profile.user_agent, "language":profile.locale, "device":device, "model":profile.model,
     }).to_string();
@@ -385,6 +390,7 @@ async fn prepare(
             let host = Rc::new(Host {
                 page,
                 capabilities,
+                decoder: Rc::new(decoder),
                 eme_profiles: backend
                     .as_ref()
                     .map(|b| b.profiles().to_vec())
@@ -562,6 +568,7 @@ async fn prepare(
 struct Host {
     page: Url,
     capabilities: String,
+    decoder: Rc<PlayerCapabilities>,
     eme_profiles: Vec<vibecast_eme::Profile>,
     backend: Option<Arc<dyn vibecast_eme::backend::Backend>>,
     eme: eme::Port,
@@ -704,6 +711,7 @@ fn navigate(
         host = Rc::new(Host {
             page: page.location,
             capabilities: host.capabilities.clone(),
+            decoder: host.decoder.clone(),
             eme_profiles: host.eme_profiles.clone(),
             backend: host.backend.clone(),
             eme: Default::default(),
@@ -1097,22 +1105,12 @@ fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("chunks.js"))?;
         ctx.eval::<(), _>(include_str!("mse.js"))?;
         let fire: Function = ctx.globals().get("__fireEvent")?;
+        let decoder = host.decoder.clone();
         ctx.globals().set(
             "__codecSupport",
-            Function::new(
-                ctx.clone(),
-                |video_codecs: Vec<String>, audio_codecs: Vec<String>, width: u32, height: u32| {
-                    let caps = PlayerCapabilities {
-                        video_codecs,
-                        audio_codecs,
-                        max_resolution: vibecast_sdk::Resolution::new(width, height),
-                        ..Default::default()
-                    };
-                    rquickjs::function::Func::from(move |codec: String, video: bool| {
-                        caps.supports_media_codec(&codec, video)
-                    })
-                },
-            )?,
+            Function::new(ctx.clone(), move |codec: String, video: bool| {
+                decoder.supports_media_codec(&codec, video)
+            })?,
         )?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;
         if secure {

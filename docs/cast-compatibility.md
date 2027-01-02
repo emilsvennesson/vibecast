@@ -538,12 +538,23 @@ The resolver filters declared codecs and dimensions before ranking candidates
 by resolution and bitrate. It uses the same [codec matcher](../crates/vibecast-sdk/src/codec.rs)
 as `canDisplayType` and media element probes. Receiver probes include configured
 device overrides. Playback selection uses the registered player's capabilities.
-For a player below 3840×2160, the existing conservative probe policy excludes
+Without explicit limits, the policy for outputs below 3840×2160 excludes
 AVC level 5.1 and HEVC level 5 or higher even when dimensions are absent.
 HEVC Main and Main 10 refinements constrain profile compatibility. Audio
 identifiers distinguish AAC-LC, HE-AAC, MPEG-2 AAC, MP3, AC-3 and E-AC-3.
-Output size is a heuristic. Players do not report independent decoder-level
-ceilings, and an omitted codec cannot be checked in advance.
+Players may register independent decoder ceilings using the optional
+`maxAvcLevelIdc` and `maxHevcLevelIdc` integers in `capabilities`. Use the
+values encoded in the bitstream. For example, 41 means AVC level 4.1 and
+153 means HEVC level 5.1. See Google's [codec examples](https://developers.google.com/cast/docs/media).
+Each reported ceiling supersedes the size heuristic for its codec. Explicit
+resolution checks still apply. The browser and Kodi clients leave these
+fields unset. A missing codec cannot be checked before opening the media.
+
+For MP4 MSE, the parser also checks explicit ceilings in the actual `avcC`
+and `hvcC` records, including when a receiver creates a SourceBuffer without
+a codec string. The FFmpeg integration test checks the exact boundary,
+rejection above it, and decoded frame equality after DASH packaging for
+`avc1`, `avc3`, `hvc1` and `hev1`.
 
 If a rendition fails to open, the host tries up to seven alternatives
 with fresh load IDs before advancing to the next ad.
@@ -604,7 +615,7 @@ resumption, URL privacy and duplicate player reports.
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed receiver error events and additional tracking macros.
-- Support explicit decoder level limits independent of output resolution.
+- Check VP9 and AV1 level constraints when players can report them.
 
 ### Tracks and live media
 
