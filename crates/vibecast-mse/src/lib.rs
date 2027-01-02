@@ -127,14 +127,16 @@ impl Init {
             .map(|e| e.entries.as_slice())
         {
             None | Some([]) => (0, 0),
-            Some([edit]) => (edit.media_time?, 0),
-            Some([empty, edit]) if empty.media_time.is_none() => {
+            Some([empty, rest @ ..]) if empty.media_time.is_none() => {
+                let trim = match rest {
+                    [] => 0,
+                    [edit] => edit.media_time?,
+                    _ => return None,
+                };
                 let ticks = empty.segment_duration.checked_mul(u64::from(scale))?;
-                (
-                    edit.media_time?,
-                    ticks.checked_div(u64::from(moov.mvhd.timescale))?,
-                )
+                (trim, ticks.checked_div(u64::from(moov.mvhd.timescale))?)
             }
+            Some([edit]) => (edit.media_time?, 0),
             _ => return None,
         };
         // Bitrate metadata can vary across compatible renditions without
