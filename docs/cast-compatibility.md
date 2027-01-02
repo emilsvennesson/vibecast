@@ -5,10 +5,47 @@ receiver still has no JavaScript API for those operations. For wider app
 support, the first priorities are to preserve the sender's request, run the
 receiver's callbacks and carry its network decisions through to the player.
 
-This audit covers vibecast at `75fb9e3`. It distinguishes the Cast Application
+The original inventory below covers vibecast at `75fb9e3`. It distinguishes the Cast Application
 Framework (CAF) visible to downloaded code, the native Cast media protocol
 and the selected player's actual playback. It provides a baseline for implementation.
-Compatibility still needs to be verified on devices.
+The counts in that inventory are historical.
+
+## Playback verification and open work
+
+The [sender checks](../tools/sender/README.md#decoded-resolution-and-widevine)
+use CastV2 and isolated, muted instances of installed Chrome on macOS.
+The results below include the receiver changes through `750d26f`.
+
+| Area | Observed | Still to verify or implement |
+| --- | --- | --- |
+| Cast media | A second sender joined the running YouTube session. Pause, seek, resume and stop passed on the 2160p run. | Reproduce intermittent second-sender timeouts during adaptation. [Status, size and error checks](#remaining-audit-checks) remain open. |
+| CAF | The downloaded YouTube receiver paired without sign-in. A local CAF receiver exercised LOAD and both license hooks. | Test more downloaded receivers, including application-managed EME. Recheck the historical API counts and remaining ad tracking macros. |
+| MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. | Some [3840×2026 switches](https://www.youtube.com/watch?v=k2tt-oMTAJI) reported Shaka 1001 and reloaded. Check stale segment requests and continuity across periods. Verify long playback, HDR and 60 fps separately. |
+| EME and Widevine | [Direct and generated DASH](../EME.md) decoded encrypted AVC after a seek on Chrome. A rejected request reached the sender as an error. | Check protected audio, renewal, application-managed sessions, Kodi and Shield L1. The UHD video above was clear. No protected UHD claim follows from these runs. |
+
+The virtual display size sets the test environment. Video dimensions,
+advancing media time and frame counters come from the player element.
+They do not measure physical HDMI output. For VP9 without a signaled WebM
+level the remuxer estimates the minimum from [picture size limits](https://www.webmproject.org/vp9/levels/).
+Bitrate and frame rate can require a higher level.
+
+### Pinned Web Platform Tests
+
+The last full [headless runs](../tools/wpt/README.md) are a separate baseline
+from the Chrome checks. These are page counts. The full suites were not rerun
+for the device pass.
+
+| Suite | Passed | Failed | Incomplete or unable to start |
+| --- | ---: | ---: | ---: |
+| MSE | 95 | 3 | 0 |
+| EME | 58 | 31 | 11 |
+
+MSE gaps are the append event listener wrapper, conflicting core and tentative
+expectations for `addSourceBuffer(null)`, and encrypted WebCodecs VP9 with
+an eight-byte key ID and no coded dimensions. Clear Key passed 44 of 45 EME
+pages with in-fragment key rotation incomplete. The proprietary subset
+passed 9 of 50 in the headless runner. The Chrome cases exercise separate
+paths and do not change those totals.
 
 ## In scope
 
