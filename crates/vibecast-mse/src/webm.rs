@@ -8,7 +8,10 @@ use mp4_atom::{
 };
 use std::io::Cursor;
 use symphonia_core::{
-    codecs::video::well_known::{CODEC_ID_VP8, CODEC_ID_VP9},
+    codecs::video::{
+        well_known::{CODEC_ID_VP8, CODEC_ID_VP9},
+        VideoCodecId,
+    },
     formats::FormatReader,
     io::MediaSourceStream,
 };
@@ -23,12 +26,24 @@ const CLUSTER: u32 = 0x1f43b675;
 pub enum WebmVideo {
     Vp8,
     Vp9,
+    /// An unspecified codec on a player supporting both formats.
+    Vp8OrVp9,
+}
+
+impl WebmVideo {
+    fn accepts(self, codec: VideoCodecId) -> bool {
+        match codec {
+            CODEC_ID_VP8 => self != Self::Vp9,
+            CODEC_ID_VP9 => self != Self::Vp8,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Input {
     header: Bytes,
-    codec: Option<WebmVideo>,
+    codec: Option<VideoCodecId>,
     pending: BytesMut,
     scanned: usize,
     sequence: u32,
@@ -61,19 +76,20 @@ impl Input {
                     // Do not retain the backing allocation of an entire movie.
                     let header = Bytes::copy_from_slice(&self.pending.split_to(self.scanned));
                     self.scanned = 0;
-                    let init = initialization(&header, codec)?;
+                    let (init, detected) = initialization(&header, codec)?;
                     self.header = header;
-                    self.codec = Some(codec);
+                    self.codec = Some(detected);
                     return Some(Some(init));
                 }
-                CLUSTER if self.scanned == len && self.codec == Some(codec) => {
+                CLUSTER if self.scanned == len => {
+                    let detected = self.codec.filter(|id| codec.accepts(*id))?;
                     let cluster = self.pending.split_to(len);
                     self.scanned = 0;
                     self.sequence = self.sequence.wrapping_add(1);
                     return Some(Some(fragment(
                         &self.header,
                         &cluster,
-                        codec,
+                        detected,
                         self.sequence,
                     )?));
                 }
@@ -162,12 +178,12 @@ fn reader(header: &[u8], cluster: &[u8]) -> Option<MkvReader<'static>> {
     MkvReader::try_new(input, Default::default()).ok()
 }
 
-fn initialization(header: &[u8], expected: WebmVideo) -> Option<Bytes> {
+fn initialization(header: &[u8], expected: WebmVideo) -> Option<(Bytes, VideoCodecId)> {
     let mkv = reader(header, &[0x1f, 0x43, 0xb6, 0x75, 0x80])?;
     let [track] = mkv.tracks() else { return None };
     let params = track.codec_params.as_ref()?.video()?;
     let clock = track.time_base?;
-    if clock.numer.get() != 1 || track.id == 0 {
+    if !expected.accepts(params.codec) || clock.numer.get() != 1 || track.id == 0 {
         return None;
     }
     let visual = Visual {
@@ -179,13 +195,13 @@ fn initialization(header: &[u8], expected: WebmVideo) -> Option<Bytes> {
         chroma_subsampling: 1,
         ..Default::default()
     };
-    let codec = match (expected, params.codec) {
-        (WebmVideo::Vp8, CODEC_ID_VP8) => Codec::Vp08(Vp08 {
+    let codec = match params.codec {
+        CODEC_ID_VP8 => Codec::Vp08(Vp08 {
             visual,
             vpcc,
             ..Default::default()
         }),
-        (WebmVideo::Vp9, CODEC_ID_VP9) => Codec::Vp09(Vp09 {
+        CODEC_ID_VP9 => Codec::Vp09(Vp09 {
             visual,
             vpcc,
             ..Default::default()
@@ -231,13 +247,13 @@ fn initialization(header: &[u8], expected: WebmVideo) -> Option<Bytes> {
     .encode(&mut bytes)
     .ok()?;
     moov.encode(&mut bytes).ok()?;
-    Some(bytes.into())
+    Some((bytes.into(), params.codec))
 }
 
 fn fragment(
     header: &[u8],
     cluster: &[u8],
-    codec: WebmVideo,
+    codec: VideoCodecId,
     sequence_number: u32,
 ) -> Option<Bytes> {
     let mut mkv = reader(header, cluster)?;
@@ -263,9 +279,9 @@ fn fragment(
         // VP8 frame tag and VP9 profile-0 uncompressed frame header.
         let tag = *packet.data.first()?;
         let sync = match codec {
-            WebmVideo::Vp8 => tag & 1 == 0,
-            WebmVideo::Vp9 if tag & 0xf0 == 0x80 => tag & 0x0c == 0,
-            WebmVideo::Vp9 => return None,
+            CODEC_ID_VP8 => tag & 1 == 0,
+            CODEC_ID_VP9 if tag & 0xf0 == 0x80 => tag & 0x0c == 0,
+            _ => return None,
         };
         samples.push(TrunEntry {
             size: Some(packet.data.len().try_into().ok()?),

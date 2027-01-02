@@ -204,6 +204,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                     let codec = match codec.as_str() {
                         "vp8" => vibecast_mse::WebmVideo::Vp8,
                         "vp9" => vibecast_mse::WebmVideo::Vp9,
+                        "vp8,vp9" => vibecast_mse::WebmVideo::Vp8OrVp9,
                         _ => return None,
                     };
                     source.append_webm_video(codec, &bytes, window)?;

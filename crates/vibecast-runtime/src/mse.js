@@ -356,14 +356,21 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     start(buffer.source);
   });
   delete globalThis.__installMediaTracks;
-  function webmCodec(type) {
-    const match = /^video\/webm\s*;\s*codecs\s*=\s*(?:"(vp[89])"|(vp[89]))$/i.exec(type.trim());
-    return match ? (match[1] || match[2]).toLowerCase() : null;
+  function webmCodec(type, allowUnspecified = true) {
+    const mime = type.trim().toLowerCase();
+    if (mime !== "video/webm" || !allowUnspecified) {
+      if (!/^video\/webm\s*;\s*codecs\s*=\s*(?:"vp[89]"|vp[89])$/.test(mime) ||
+          !canDisplayType(mime)) return null;
+    }
+    // A subsequent WebM initialization can switch codecs within this player's capabilities.
+    const vp8 = canDisplayType("video/webm","vp8");
+    const vp9 = canDisplayType("video/webm","vp9");
+    return vp8 && vp9 ? "vp8,vp9" : vp8 ? "vp8" : vp9 ? "vp9" : null;
   }
-  function bufferKind(type) {
+  function bufferKind(type, allowUnspecified = true) {
     if (typeof type !== "string") return;
     const mime = type.trim().toLowerCase();
-    if (webmCodec(type) && canDisplayType(mime)) return "video";
+    if (webmCodec(type, allowUnspecified)) return "video";
     if (mime === "audio/mp4") return canDisplayType(mime,"mp4a.40.2") ? "audio" : undefined;
     if (mime === "video/mp4") {
       if (!canDisplayType(mime,"avc1")) return;
@@ -382,7 +389,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   class MediaSource extends EventTarget {
     static isTypeSupported(type) {
       if (!arguments.length) throw TypeError();
-      return !!bufferKind(type);
+      return !!bufferKind(type, false);
     }
     static get canConstructInDedicatedWorker() { return false; }
     [state] = "closed";

@@ -108,3 +108,35 @@ fn webm_aborts_and_invalid_lengths_release_partial_input() {
         assert_eq!(source.retained_bytes(), 0);
     }
 }
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn webm_sniffs_each_initialization_within_player_capabilities() {
+    let dir = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/webm");
+    let source = Presentation::default();
+    let window = TimeRange {
+        start: 0.,
+        end: f64::INFINITY,
+    };
+    assert!(source.set_sequence("video", true));
+    for (name, unsupported) in [
+        ("test-v-128k-320x240-24fps-8kfr.webm", WebmVideo::Vp9),
+        ("test-vp9.webm", WebmVideo::Vp8),
+    ] {
+        let data = std::fs::read(dir.join(name)).unwrap();
+        let restricted = Presentation::default();
+        assert!(restricted
+            .append_webm_video(unsupported, &data, window)
+            .is_none());
+        assert_eq!(restricted.retained_bytes(), 0);
+        source
+            .append_webm_video(WebmVideo::Vp8OrVp9, &data, window)
+            .unwrap();
+    }
+    let duration = source.end().unwrap();
+    assert!((duration - 4.).abs() < 0.01, "{duration}");
+    let mpd = source.read(source.entry()).unwrap().0;
+    let xml = std::str::from_utf8(&mpd).unwrap();
+    assert_eq!(xml.matches("<Period ").count(), 2, "{xml}");
+    assert!(xml.contains("vp08.") && xml.contains("vp09."), "{xml}");
+}

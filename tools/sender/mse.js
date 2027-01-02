@@ -162,7 +162,10 @@ context.addCustomMessageListener(namespace,async event=>{
       URL.revokeObjectURL(url);
       step = "types";
       if (event.data.expectVp9 != null &&
-          MediaSource.isTypeSupported('video/mp4; codecs="vp09.00.30.08"') !== event.data.expectVp9)
+          (MediaSource.isTypeSupported('video/mp4; codecs="vp09.00.30.08"') !== event.data.expectVp9 ||
+           MediaSource.isTypeSupported("video/webm") ||
+           MediaSource.isTypeSupported('video/webm; codecs="vp9"') !== event.data.expectVp9 ||
+           MediaSource.isTypeSupported('video/webm; codecs="vp8"')))
         throw Error("VP9 capability mismatch");
       const types = event.data.tracks.length === 1 ? ['video/mp4; codecs="mp4a.40.2, avc1.42c01e"']
         : ['video/mp4; codecs="avc1.42c01e"','audio/mp4; codecs="mp4a.40.2"'];
@@ -194,7 +197,7 @@ context.addCustomMessageListener(namespace,async event=>{
         const before = buffer.buffered.end(0), mode = buffer.mode;
         // A type change resets the parser, including an incomplete box.
         await append(buffer,new Uint8Array([0,0,0]));
-        const vp9 = event.data.webm ? 'video/webm; codecs="vp9"' : 'video/mp4; codecs="vp09.00.30.08"';
+        const vp9 = event.data.webm ? "video/webm" : 'video/mp4; codecs="vp09.00.30.08"';
         buffer.changeType(event.data.vp9 && i === 0 ? vp9 : type);
         if (buffer.mode !== mode || buffer.buffered.end(0) !== before) throw Error("lost buffered data");
       }

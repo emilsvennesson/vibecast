@@ -517,7 +517,10 @@ video buffer. Without a codecs parameter, `audio/mp4` uses AAC-LC and
 `video/mp4` accepts AVC with optional AAC according to player capabilities.
 On an AVC/AAC player the latter reserves both track slots. Use explicit
 codecs when adding separate video and audio buffers.
-Single-track `video/webm` with an explicit `vp8` or `vp9` codec uses
+Single-track `video/webm` supports VP8 and VP9. Use explicit codecs for
+`isTypeSupported()`. When adding a buffer or calling `changeType()`, the
+codec can be omitted. The receiver checks each initialization against the
+player's supported codecs, including during implicit switches. It uses
 [Symphonia](../crates/vibecast-mse/src/webm.rs) to demux clear video.
 The receiver repackages compressed frames as fMP4 for the same DASH output.
 This path requires sized clusters, initialization metadata up to 1 MiB,
