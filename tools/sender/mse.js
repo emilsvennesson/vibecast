@@ -164,6 +164,8 @@ context.addCustomMessageListener(namespace,async event=>{
       if (MediaSource.isTypeSupported('video/webm; codecs="vp9"')) throw Error();
       const types = event.data.tracks.length === 1 ? ['video/mp4; codecs="mp4a.40.2, avc1.42c01e"']
         : ['video/mp4; codecs="avc1.42c01e"','audio/mp4; codecs="mp4a.40.2"'];
+      // A receiver can omit the codecs parameter and rely on the MP4 init.
+      if (types.length === 1) types[0] = "video/mp4";
       buffers = types.map(t=>source.addSourceBuffer(t));
       if (event.data.managed) {
         for (const buffer of buffers) buffer.onbufferedchange = e => {
@@ -210,7 +212,7 @@ context.addCustomMessageListener(namespace,async event=>{
       await opened;
       let metadata = 0;
       audio.onloadedmetadata = ()=>metadata++;
-      const secondary = other.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+      const secondary = other.addSourceBuffer("audio/mp4");
       const [header,first,second] = event.data.tracks[1];
       await append(secondary,await (await fetch("/"+header)).arrayBuffer());
       if (metadata !== 1 || audio.readyState !== audio.HAVE_METADATA || Number.isNaN(other.duration))
@@ -259,14 +261,22 @@ context.addCustomMessageListener(namespace,async event=>{
       if (events.join() !== "abort,end,active,removed" || other.activeSourceBuffers.length ||
           other.sourceBuffers[0] !== replacement || replacement.buffered.length)
         throw Error("removeSourceBuffer lifecycle");
+      other.removeSourceBuffer(replacement);
+      const picture = other.addSourceBuffer("video/mp4");
+      for (const name of event.data.tracks[0].slice(0,2))
+        await append(picture,await (await fetch("/"+name)).arrayBuffer());
+      if (picture.videoTracks.length !== 1 || picture.audioTracks.length || picture.buffered.length !== 1)
+        throw Error("inferred video tracks");
+      other.removeSourceBuffer(picture);
+      const finalBuffer = other.addSourceBuffer("audio/mp4");
       step = "secondary network failure";
-      await append(replacement,init);
+      await append(finalBuffer,init);
       const failed = new Promise(resolve=>audio.onerror=resolve);
       other.endOfStream("network");
       await failed;
       if (audio.error.code !== MediaError.MEDIA_ERR_NETWORK || other.readyState !== "ended" ||
           video.error || source.readyState !== "open") throw Error("shared error state");
-      expectError("InvalidStateError",()=>replacement.appendBuffer(init));
+      expectError("InvalidStateError",()=>finalBuffer.appendBuffer(init));
       URL.revokeObjectURL(audio.src);
       audio.removeAttribute("src");
       if (audio.error || other.readyState !== "closed" || source.readyState !== "open")

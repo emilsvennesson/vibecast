@@ -60,7 +60,9 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
     for (const kind of ["audio","video"]) {
       if (buffer.kind !== kind && buffer.kind !== "mux") continue;
       const Type = kind === "audio" ? AudioTrack : VideoTrack;
-      const track = new Type(buffer,...info(buffer.source.id,kind));
+      const details = info(buffer.source.id,kind);
+      if (!details) continue;
+      const track = new Type(buffer,...details);
       const key = kind+"Tracks";
       for (const list of [buffer[key],buffer.source.element[key]]) {
         list[0] = track;

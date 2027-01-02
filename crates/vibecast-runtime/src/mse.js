@@ -317,14 +317,20 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   delete globalThis.__installMediaTracks;
   function bufferKind(type) {
     if (typeof type !== "string") return;
-    const match = /^(video|audio)\/mp4\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))$/.exec(type.trim().toLowerCase());
+    const mime = type.trim().toLowerCase();
+    if (mime === "audio/mp4") return canDisplayType(mime,"mp4a.40.2") ? "audio" : undefined;
+    if (mime === "video/mp4") {
+      if (!canDisplayType(mime,"avc1")) return;
+      return canDisplayType(mime,"mp4a.40.2") ? "mux" : "video";
+    }
+    const match = /^(video|audio)\/mp4\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))$/.exec(mime);
     if (!match || !canDisplayType(type.trim())) return;
     const codecs = (match[2] ?? match[3]).split(",").map(c=>c.trim());
     const audio = codecs.includes("mp4a.40.2");
     const video = codecs.some(c=>/^avc1(\.[\da-f]{6})?$/.test(c));
     if (codecs.length !== Number(audio) + Number(video)) return;
     if (match[1] === "video" && video) return audio ? "mux" : "video";
-    if (match[1] === "audio" && audio && !video) return "audio";
+    if (audio && !video) return "audio";
   }
   class MediaSource extends EventTarget {
     static isTypeSupported(type) { return !!bufferKind(type); }

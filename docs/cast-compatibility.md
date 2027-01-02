@@ -513,7 +513,11 @@ tests use decoded frame timestamps from FFprobe by default. Pass
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
 accepts clear AVC and AAC-LC fMP4 in separate buffers or one multiplexed
-video buffer. The [demultiplexer](../crates/vibecast-mse/src/mux.rs)
+video buffer. Without a codecs parameter, `audio/mp4` uses AAC-LC and
+`video/mp4` accepts AVC with optional AAC according to player capabilities.
+On an AVC/AAC player the latter reserves both track slots. Use explicit
+codecs when adding separate video and audio buffers.
+The [demultiplexer](../crates/vibecast-mse/src/mux.rs)
 uses track IDs and run offsets to split a shared media payload into
 independent DASH tracks. It requires a single mdat per moof, with explicit
 moof-relative offsets for the first run in each track. Each attached media

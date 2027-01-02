@@ -43,7 +43,10 @@ impl State {
                 b"ftyp" if pos == 0 => (),
                 b"moov" if pending.get(4..8) == Some(b"ftyp") => {
                     let moov = Moov::decode(&mut &pending[pos..end]).ok()?;
-                    if moov.trak.len() != 2 {
+                    // A video/mp4 buffer without a codecs parameter may
+                    // carry AVC alone or AVC plus AAC. Keep its track set
+                    // stable across subsequent initialization segments.
+                    if !(1..=2).contains(&moov.trak.len()) {
                         return None;
                     }
                     let mut tracks = std::collections::BTreeMap::new();
@@ -76,7 +79,11 @@ impl State {
                         }
                         tracks.insert(kind.to_string(), init);
                     }
-                    if tracks.len() != 2 || total + pending.len() - end > LIMIT {
+                    if tracks.len() != moov.trak.len()
+                        || !tracks.contains_key("video")
+                        || (!self.tracks.is_empty() && !self.tracks.keys().eq(tracks.keys()))
+                        || total + pending.len() - end > LIMIT
+                    {
                         return None;
                     }
                     for (kind, init) in tracks {
