@@ -544,6 +544,10 @@ seekable interval to cover both the requested range and any buffered data.
 end, or an empty range if nothing is buffered. This affects the receiver
 page's `seekable` property. It does not declare the Cast stream live.
 
+A duration assignment before the last coded frame's start throws
+`InvalidStateError`. A duration inside that frame rounds up to its end.
+The calculation includes every buffered track, even disabled tracks.
+
 `endOfStream()` updates duration to the highest buffered end. A continuous
 tail from the playhead can trigger `canplaythrough`. The readiness check
 allows up to one second of initial track skew while preserving the actual

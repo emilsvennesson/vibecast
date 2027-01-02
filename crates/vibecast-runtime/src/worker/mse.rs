@@ -88,6 +88,20 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     )?;
     let owner = host.clone();
     ctx.globals().set(
+        "__durationBounds",
+        Function::new(ctx.clone(), move |id: String| {
+            Some(
+                owner
+                    .presentations
+                    .borrow()
+                    .get(&id)?
+                    .duration_bounds()?
+                    .to_vec(),
+            )
+        })?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
         "__mediaRanges",
         Function::new(ctx.clone(), move |id: String, kind: String| {
             let sources = owner.presentations.borrow();

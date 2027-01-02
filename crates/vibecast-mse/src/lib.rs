@@ -464,6 +464,19 @@ impl Track {
 }
 
 impl State {
+    fn duration_bounds(&self) -> [f64; 2] {
+        let mut latest_start = 0.0_f64;
+        let mut latest_end = 0.0_f64;
+        for track in self.tracks.values() {
+            if let (Some(init), Some((tail, _))) = (&track.init, track.segments.last()) {
+                let scale = f64::from(init.scale);
+                latest_start = latest_start.max(tail.last_pts as f64 / scale);
+                latest_end = latest_end.max(tail.end as f64 / scale);
+            }
+        }
+        [latest_start, latest_end]
+    }
+
     fn buffered(&self, include_disabled: bool) -> Vec<TimeRange> {
         let mut tracks = self
             .tracks
@@ -776,6 +789,12 @@ impl Presentation {
         true
     }
 
+    /// Greatest coded frame start and end, including disabled tracks.
+    /// MSE rejects durations before the former and rounds up to the latter.
+    pub fn duration_bounds(&self) -> Option<[f64; 2]> {
+        Some(self.0.lock().ok()?.duration_bounds())
+    }
+
     /// Seal the presentation and return its longest track end, including
     /// the zero duration of an empty media source.
     pub fn end(&self) -> Option<f64> {
@@ -783,14 +802,7 @@ impl Presentation {
         // Partial parser input is not an outstanding update. Leave it
         // unpublished so a later append can reopen and finish the box.
         state.ended = true;
-        Some(
-            state
-                .tracks
-                .values()
-                .filter_map(Track::range)
-                .map(|r| r[1])
-                .fold(0., f64::max),
-        )
+        Some(state.duration_bounds()[1])
     }
 }
 
@@ -1057,6 +1069,7 @@ mod tests {
         assert!(!manifest().contains("audio/mp4"));
         assert!(manifest().contains("video/mp4"));
         source.select_track("video", false);
+        assert_eq!(source.duration_bounds(), Some([5., 6.]));
         assert!(source.buffered().unwrap().is_empty());
         assert!(source.read(source.entry()).is_none());
         source.select_track("audio", true);

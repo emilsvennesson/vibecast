@@ -5,6 +5,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
   const dimensions = __videoDimensions;
   delete globalThis.__videoDimensions;
+  const durationBounds = __durationBounds;
+  delete globalThis.__durationBounds;
   const removeTrack = __removeTrack, removeMedia = __removeMedia, mediaRanges = __mediaRanges;
   for (const key of ["__changeMediaType","__mediaTiming","__removeTrack","__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
   const fire = (target,type) => target.dispatchEvent({type,target});
@@ -97,7 +99,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       setDuration(source,finalDuration);
     } else if (source.element.buffered.length || !Number.isNaN(source.duration)) {
       const duration = Number.isNaN(source.duration) ? Infinity : source.duration;
-      setDuration(source,Math.max(duration,...tracks.map(t => t.buffered.length ? last(t.buffered) : 0)));
+      setDuration(source,duration === Infinity ? duration : Math.max(duration,durationBounds(source.id)[1]));
     }
   }
   const cancel = Symbol(), snapshot = Symbol();
@@ -317,10 +319,13 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       return this.readyState === "closed" ? NaN : this.element.duration;
     }
     set duration(value) {
-      if (typeof value !== "number" || !(value >= 0)) throw TypeError();
-      if (this.readyState !== "open" || [...this.sourceBuffers].some(b => b.updating ||
-          (b.buffered.length && last(b.buffered) > value))) throw invalidState();
-      setDuration(this,value);
+      value = +value;
+      if (!(value >= 0)) throw TypeError();
+      if (this.readyState !== "open" || [...this.sourceBuffers].some(b => b.updating)) throw invalidState();
+      if (value === this.duration) return;
+      const [start,end] = durationBounds(this.id);
+      if (value < start) throw invalidState();
+      setDuration(this,Math.max(value,end));
     }
     addSourceBuffer(type) {
       if (!arguments.length || type === "") throw TypeError();

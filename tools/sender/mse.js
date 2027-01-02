@@ -201,6 +201,10 @@ context.addCustomMessageListener(namespace,async event=>{
         throw Error("shared source state");
       if (other.activeSourceBuffers[0] !== secondary) throw Error("missing active buffer");
       const oldEnd = secondary.buffered.end(0);
+      expectError("InvalidStateError",()=>{other.duration = oldEnd - 0.1;});
+      other.duration = oldEnd - 1/48000;
+      if (other.duration !== oldEnd || audio.duration !== oldEnd)
+        throw Error("duration truncated the last audio frame");
       const init = await (await fetch("/"+event.data.tracks[1][0])).arrayBuffer();
       await append(secondary,init);
       if (secondary.buffered.end(0) !== oldEnd || metadata !== 1)
