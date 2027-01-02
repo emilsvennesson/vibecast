@@ -30,6 +30,8 @@ def checkout(path, suite):
     if head != REVISION:
         raise SystemExit(f"Expected WPT {REVISION}, found {head}")
     dependencies = ["interfaces", "service-workers/service-worker/resources", "encrypted-media/util"]
+    if suite == "media-capabilities":
+        dependencies.append(suite)
     if suite == "encrypted-media":
         dependencies += ["encrypted-media/scripts", "encrypted-media/resources", "encrypted-media/polyfill"]
     if any(not (path / dep).exists() for dep in dependencies):
@@ -134,7 +136,7 @@ def main():
     parser.add_argument("--serial", action="store_true", help="Run callback-style async tests one at a time")
     parser.add_argument("--batch-size", type=int, help="Isolate groups of named callback tests on one serial page")
     parser.add_argument("--checkout", type=Path, default=ROOT / "target/wpt" / REVISION)
-    parser.add_argument("--suite", choices=["media-source", "encrypted-media"], default="media-source")
+    parser.add_argument("--suite", choices=["media-source", "encrypted-media", "media-capabilities"], default="media-source")
     parser.add_argument("pages", nargs="*", help="HTML filenames under the selected suite (default all)")
     parser.add_argument("--decode", action=argparse.BooleanOptionalAction, default=True,
                         help="decode DASH tracks with ffprobe (default on)")

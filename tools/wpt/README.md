@@ -1,4 +1,4 @@
-# Media Source and Encrypted Media Web Platform Tests
+# Media Source, Encrypted Media and Media Capabilities Web Platform Tests
 
 Run from the repository root with Python 3.9+, FFprobe and the workspace Rust toolchain.
 
@@ -9,6 +9,23 @@ python3 tools/wpt/mse.py --no-decode URL-createObjectURL.html
 python3 tools/wpt/mse.py --decode mediasource-play.html mediasource-config-change-mp4-av-framesize.html
 python3 tools/wpt/mse.py mediasource-closed.html mediasource-remove.html
 ```
+
+Run [Media Capabilities](https://www.w3.org/TR/media-capabilities/) decoding
+queries without starting playback.
+
+```sh
+python3 tools/wpt/mse.py --suite media-capabilities --no-decode decodingInfo.any.html decodingInfoEncryptedMedia.http.html
+python3 tools/wpt/mse.py --suite media-capabilities --no-decode
+```
+
+The first command covers 37 decoding checks and one insecure-context check.
+For `.http.html` pages the test client resolves `insecure.test` to the same
+loopback server. This tests an actual untrusted HTTP origin without disabling
+the browser's loopback exception. The second command includes the encrypted
+page, where 17 of 21 checks pass. Four expect encrypted WebM with VP9 and
+Opus. The WPT player advertises encrypted MP4. Encoding and WebRTC remain
+outside the receiver playback implementation. Their pages and the full Web
+IDL page do not pass.
 
 The first invocation fetches a pinned sparse checkout of the upstream
 [Web Platform Tests](https://github.com/web-platform-tests/wpt/tree/2aa891eb3024f058cba64dd21b947b49320ecafd/media-source)

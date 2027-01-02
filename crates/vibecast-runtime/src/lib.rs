@@ -4795,6 +4795,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn decoding_info_selects_only_playable_renditions() {
+        let (_server, resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const mc=navigator.mediaCapabilities;
+            if (!(mc instanceof MediaCapabilities) || navigator.mediaCapabilities!==mc) throw Error();
+            const video={contentType:'video/mp4; codecs="hvc1.2.4.L120"',width:1920,height:1080,
+              framerate:30,bitrate:2500000};
+            const audio={contentType:'audio/mp4; codecs="mp4a.40.2"'};
+            const base={type:"media-source",audio,video};
+            for (const invalid of [{},{type:"file"},{...base,video:{...video,framerate:0}},
+              {...base,video:{...video,width:undefined}},{...base,audio:{contentType:"video/mp4"}},
+              {...base,video:{...video,contentType:'video/mp4; codecs="avc1,mp4a.40.2"'}},
+              {...base,video:{...video,transferFunction:"invalid"}},
+              {type:"file",audio,keySystemConfiguration:{keySystem:"example",video:{}}}]) {
+              try {await mc.decodingInfo(invalid);throw Error("accepted invalid");}
+              catch(e) {if(!(e instanceof TypeError)) throw e;}
+            }
+            const query=mc.decodingInfo(base);
+            video.width=4096;
+            const result=await query;
+            video.width=1920;
+            if(!result.supported || result.keySystemAccess!==null || result.configuration.video.width!==1920 ||
+               result.configuration.audio===audio || typeof result.smooth!=="boolean" ||
+               typeof result.powerEfficient!=="boolean") throw Error("snapshot");
+            for (const config of [{...base,video:{...video,framerate:120}},
+              {...base,video:{...video,transferFunction:"hlg"}},
+              {...base,audio:{contentType:'audio/mp4; codecs="ec-3"'}},
+              {...base,keySystemConfiguration:{keySystem:"example"}}]) {
+              const x=await mc.decodingInfo(config);
+              if(x.supported || x.smooth || x.powerEfficient || x.keySystemAccess!==null) throw Error("unsupported");
+            }
+            for(const [name,params] of [
+              ["uhd-hdr",{width:3840,height:2160,transferFunction:"pq",hdrMetadataType:"smpteSt2086"}],
+              ["uhd",{width:3840,height:2160}],["hd",{}]]) {
+              if((await mc.decodingInfo({...base,type:"file",video:{...video,...params}})).supported) {
+                r.media.contentUrl="https://media.example/"+name;
+                return r;
+              }
+            }
+            throw Error("no rendition");
+          });
+          c.start();
+        "#).await;
+        for (size, hdr, expected) in [
+            ([1920, 1080], false, "hd"),
+            ([3840, 2160], false, "uhd"),
+            ([3840, 2160], true, "uhd-hdr"),
+        ] {
+            let player = vibecast_sdk::PlayerCapabilities {
+                max_resolution: vibecast_sdk::Resolution::new(size[0], size[1]),
+                hdr_formats: if hdr { vec!["hdr10".into()] } else { vec![] },
+                ..Default::default()
+            };
+            let session = resolver.prepare("ABCDEF01", &player).await.unwrap().session;
+            let resolved = session
+                .resolve_media(&context(), &load("id"))
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved.streams[0].source.as_url().unwrap(),
+                format!("https://media.example/{expected}")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn one_page_observes_the_configured_profile_and_decoder_limits() {
         let (server,mut resolver) = fixture(r#"
           const c=cast.framework.CastReceiverContext.getInstance();

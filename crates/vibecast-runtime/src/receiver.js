@@ -945,6 +945,9 @@
       },
     },
   });
+  __installDecodingInfo(__trackMime,canDisplayType,caps);
+  delete globalThis.__trackMime;
+  delete globalThis.__installDecodingInfo;
   const provisionWorker = __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
   delete globalThis.__installWorkers;
   // Browser lifecycle events used to defer initialization until scripts load.

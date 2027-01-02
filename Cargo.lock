@@ -4386,6 +4386,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "cast-receiver",
+ "data-url",
  "futures-util",
  "getrandom 0.4.3",
  "http",

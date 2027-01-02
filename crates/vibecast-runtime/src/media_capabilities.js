@@ -1,0 +1,139 @@
+// Receiver-window decoding queries. A query never opens a decoder or CDM.
+globalThis.__installDecodingInfo = (trackMime, canDisplay, caps) => {
+  const mse = MediaSource.isTypeSupported.bind(MediaSource);
+  const hdr = new Set(caps.hdr);
+  function choice(value, options) {
+    value = String(value);
+    if (!options.includes(value)) throw TypeError("Invalid media configuration");
+    return value;
+  }
+  function track(input, kind, type) {
+    const contentType = String(input.contentType);
+    const mime = trackMime(contentType,kind);
+    if (!mime) throw TypeError("Expected a single track content type");
+    const config = {contentType};
+    if (kind === "video") {
+      for (const key of ["width","height","bitrate","framerate"]) {
+        if (input[key] === undefined) throw TypeError("Missing video parameter");
+        config[key] = Number(input[key]);
+      }
+      if (!Number.isFinite(config.framerate) || config.framerate <= 0) throw TypeError("Invalid frame rate");
+      if (input.hasAlphaChannel !== undefined) config.hasAlphaChannel = !!input.hasAlphaChannel;
+      for (const [key,options] of [
+        ["colorGamut",["srgb","p3","rec2020"]],
+        ["transferFunction",["srgb","hlg","pq"]],
+        ["hdrMetadataType",["smpteSt2086","smpteSt2094-10","smpteSt2094-40"]],
+      ]) {
+        if (input[key] !== undefined) {
+          if (type === "webrtc") throw TypeError("Invalid WebRTC parameter");
+          config[key] = choice(input[key],options);
+        }
+      }
+    } else {
+      if (input.channels !== undefined) config.channels = String(input.channels);
+      if (input.samplerate !== undefined) config.samplerate = Number(input.samplerate);
+      if (input.bitrate !== undefined) config.bitrate = Number(input.bitrate);
+      if (input.spatialRendering !== undefined) {
+        if (type === "webrtc") throw TypeError("Invalid WebRTC parameter");
+        config.spatialRendering = !!input.spatialRendering;
+      }
+    }
+    const supported = type !== "webrtc" &&
+      canDisplay(mime,undefined,config.width,config.height,config.framerate) &&
+      (type !== "media-source" || mse(mime));
+    return {config,supported};
+  }
+
+  function displaySupports(video) {
+    if (!video) return true;
+    if (!(video.width > 0 && video.height > 0) || video.hasAlphaChannel) return false;
+    if (video.colorGamut && video.colorGamut !== "srgb" && !hdr.size) return false;
+    if (video.transferFunction === "hlg" && !hdr.has("hlg")) return false;
+    if (video.transferFunction === "pq" && !hdr.has("hdr10") && !hdr.has("hdr10+")) return false;
+    switch (video.hdrMetadataType) {
+      case "smpteSt2086": return hdr.has("hdr10") || hdr.has("hdr10+");
+      case "smpteSt2094-40": return hdr.has("hdr10+");
+      case "smpteSt2094-10": return false;
+      default: return true;
+    }
+  }
+
+  function keyConfiguration(input) {
+    if (input?.keySystem === undefined) throw TypeError("Missing key system");
+    const keys = {keySystem:String(input.keySystem),initDataType:String(input.initDataType ?? "")};
+    for (const name of ["persistentState","distinctiveIdentifier"])
+      keys[name] = choice(input[name] === undefined ? "optional" : input[name],["required","optional","not-allowed"]);
+    if (input.sessionTypes !== undefined) {
+      if (typeof input.sessionTypes?.[Symbol.iterator] !== "function" || typeof input.sessionTypes === "string")
+        throw TypeError("Invalid session types");
+      keys.sessionTypes = Array.from(input.sessionTypes,String);
+    }
+    for (const kind of ["audio","video"]) {
+      const track = input[kind];
+      if (track === undefined) continue;
+      if (track != null && typeof track !== "object") throw TypeError("Invalid key system track");
+      keys[kind] = {robustness:String(track?.robustness ?? ""),
+        encryptionScheme:track?.encryptionScheme == null ? null : String(track.encryptionScheme)};
+    }
+    return keys;
+  }
+
+  // Preserve the single joint audio/video decision and document policy from EME.
+  async function access(keys, configuration) {
+    if (!keys?.keySystem || configuration.type === "webrtc") throw TypeError("Invalid key system");
+    const request = {initDataTypes:keys.initDataType ? [keys.initDataType] : [],
+      distinctiveIdentifier:keys.distinctiveIdentifier,persistentState:keys.persistentState,
+      sessionTypes:keys.sessionTypes};
+    for (const kind of ["audio","video"]) {
+      if (keys[kind] !== undefined && !configuration[kind]) throw TypeError("Missing encrypted track");
+      if (configuration[kind]) request[kind+"Capabilities"] = [{
+        contentType:configuration[kind].contentType,
+        robustness:keys[kind]?.robustness,encryptionScheme:keys[kind]?.encryptionScheme,
+      }];
+    }
+    if (!isSecureContext) throw new DOMException("Insecure context","SecurityError");
+    try {
+      return await navigator.requestMediaKeySystemAccess(keys.keySystem,[request]);
+    } catch (e) {
+      if (e.name !== "NotSupportedError") throw e;
+      return null;
+    }
+  }
+
+  class MediaCapabilities {
+    constructor() { throw TypeError("Illegal constructor"); }
+    get [Symbol.toStringTag]() { return "MediaCapabilities"; }
+    async decodingInfo(input) {
+      if (this !== instance) throw TypeError("Invalid MediaCapabilities receiver");
+      const type = choice(input.type,["file","media-source","webrtc"]);
+      const configuration = {type};
+      let supported = true;
+      for (const kind of ["audio","video"]) {
+        if (input[kind] === undefined) continue;
+        const result = track(input[kind],kind,type);
+        configuration[kind] = result.config;
+        supported &&= result.supported;
+      }
+      const {audio,video} = configuration;
+      if (!audio && !video) throw TypeError("No media tracks");
+      supported &&= displaySupports(video) && (!audio?.spatialRendering || caps.audio.includes("atmos"));
+      let keySystemAccess = null;
+      if (input.keySystemConfiguration !== undefined) {
+        const keys = configuration.keySystemConfiguration = keyConfiguration(input.keySystemConfiguration);
+        keySystemAccess = await access(keys,configuration);
+        supported &&= !!keySystemAccess;
+      }
+      // The player advertises frame rates but no energy or dropped-frame forecast.
+      const smooth = supported && (!video || caps.frameRates.length > 0);
+      return {configuration,supported,smooth,powerEfficient:false,keySystemAccess:supported ? keySystemAccess : null};
+    }
+  }
+  __exposeMedia(MediaCapabilities);
+  const instance = Object.create(MediaCapabilities.prototype);
+  Object.defineProperty(Navigator.prototype,"mediaCapabilities",{
+    configurable:true,enumerable:true,get() {
+      if (this !== navigator) throw TypeError("Invalid Navigator receiver");
+      return instance;
+    },
+  });
+};

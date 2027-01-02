@@ -1174,6 +1174,9 @@ fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
                 decoder.supports_media_codec(&codec, video)
             })?,
         )?;
+        ctx.globals()
+            .set("__trackMime", Function::new(ctx.clone(), track_mime)?)?;
+        ctx.eval::<(), _>(include_str!("media_capabilities.js"))?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;
         if secure {
             eme::install(&ctx, &host, fire, allowed, None)?;
@@ -1275,4 +1278,45 @@ fn initialize(host: Rc<Host>, document: ResourceData) -> Result<Page> {
         page.location = host.page.join(&href).map_err(|_| Error::Invalid)?;
     }
     Ok(page)
+}
+
+/// Media Capabilities describes one track per dictionary, unlike a muxed
+/// SourceBuffer. Use the same WHATWG MIME parser as EME.
+fn track_mime(content_type: String, kind: String) -> Option<String> {
+    if content_type.trim_end().ends_with(';') {
+        return None;
+    }
+    let media: data_url::mime::Mime = content_type.parse().ok()?;
+    if media.type_ != kind && media.type_ != "application" {
+        return None;
+    }
+    if matches!(
+        media.subtype.as_str(),
+        "mp4" | "webm" | "ogg" | "x-matroska"
+    ) {
+        let codec = media.get_parameter("codecs")?.trim();
+        if media.parameters.len() != 1 || codec.is_empty() || codec.contains(',') {
+            return None;
+        }
+        // A video container can hold audio, but this query asks about
+        // exactly one track. Its codec must match the requested kind.
+        let family = codec.split('.').next()?.to_ascii_lowercase();
+        match family.as_str() {
+            "mp4a" | "opus" | "vorbis" | "flac" | "ac-3" | "ec-3" | "iamf" | "mp3"
+                if kind != "audio" =>
+            {
+                return None
+            }
+            "avc1" | "avc3" | "hev1" | "hvc1" | "vp8" | "vp9" | "vp08" | "vp09" | "av01"
+            | "theora"
+                if kind != "video" =>
+            {
+                return None
+            }
+            _ => {}
+        }
+    } else if !media.parameters.is_empty() {
+        return None;
+    }
+    Some(media.to_string())
 }

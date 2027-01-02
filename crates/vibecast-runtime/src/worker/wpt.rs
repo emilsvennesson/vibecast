@@ -44,8 +44,14 @@ fn media_source() {
             video_codecs: ["h264", "vp8", "vp9"].map(String::from).into(),
             ..Default::default()
         };
+        let mut page = base.join(name).unwrap();
+        // HTTP on loopback is trustworthy. Give explicit insecure-context
+        // tests a non-loopback origin while keeping every request local.
+        if name.ends_with(".http.html") {
+            page.set_host(Some("insecure.test")).unwrap();
+        }
         let host = Rc::new(Host {
-            page: base.join(name).unwrap(),
+            page,
             capabilities: serde_json::json!({
                 "userAgent":crate::DeviceProfile::default().user_agent,
                 "device": {}, "hdr": [], "audio":decoder.audio_codecs, "video":decoder.video_codecs,
@@ -61,6 +67,8 @@ fn media_source() {
             scripts: Default::default(),
             presentations: Default::default(),
             client: Client::builder()
+                .no_proxy()
+                .resolve("insecure.test", ([127, 0, 0, 1], port).into())
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap(),

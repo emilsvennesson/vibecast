@@ -110,6 +110,14 @@ the [WHATWG MIME parser](https://github.com/servo/rust-url/tree/main/data-url)
 and preserves the caller's original content type in `getConfiguration()`.
 Only single-codec capability entries are currently supported.
 
+The receiver window also exposes [decodingInfo()](https://www.w3.org/TR/media-capabilities/#dom-mediacapabilities-decodinginfo)
+for file and Media Source queries. The [binding](crates/vibecast-runtime/src/media_capabilities.js)
+checks the selected player's codec, dimensions, frame rate and HDR output.
+An encrypted query submits both tracks together to the same EME selector.
+An unsupported combination returns `supported: false` and null access.
+The sender fixture uses the returned access object to create the keys for
+its playback session. A denied document receives `SecurityError`.
+
 Players that advertise only license forwarding reject direct access with
 `NotSupportedError`. The [test player](crates/vibecast-runtime/src/worker/wpt/eme.rs)
 accepts temporary Clear Key sessions for AVC and AAC. The upstream page

@@ -20,8 +20,17 @@ async function rejects(promise,name) {
     videoCapabilities:[...candidate.videoCapabilities,{contentType:type}],
     audioCapabilities:[...candidate.audioCapabilities,{contentType:candidate.audioCapabilities[0].contentType}],
   }]);
+  const query = {
+    type:"media-source",
+    video:{contentType:type,width:640,height:360,framerate:30,bitrate:500000},
+    audio:{contentType:candidate.audioCapabilities[0].contentType},
+    keySystemConfiguration:{keySystem:"example.fixture",initDataType:"cenc",
+      video:{robustness:"HW_SECURE_DECODE",encryptionScheme:"cenc"},
+      audio:{robustness:"SW_SECURE_CRYPTO"}},
+  };
   if (!location.search) {
     await rejects(request,"SecurityError");
+    await rejects(navigator.mediaCapabilities.decodingInfo(query),"SecurityError");
     if (document.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("policy");
     location.href = "/eme?enabled";
     return;
@@ -35,6 +44,14 @@ async function rejects(promise,name) {
   await rejects(navigator.requestMediaKeySystemAccess("example.fixture",[
     {...candidate,videoCapabilities:[{contentType:type}]},
   ]),"NotSupportedError");
+  const info = await navigator.mediaCapabilities.decodingInfo(query);
+  if (!info.supported || !(info.keySystemAccess instanceof MediaKeySystemAccess) ||
+      JSON.stringify(info.keySystemAccess.getConfiguration()) !== JSON.stringify(access.getConfiguration()))
+    throw Error("decoding profile");
+  query.keySystemConfiguration.video = {};
+  const fallback = await navigator.mediaCapabilities.decodingInfo(query);
+  if (fallback.supported || fallback.keySystemAccess !== null) throw Error("mixed profile");
+  access = info.keySystemAccess;
   copy.videoCapabilities.length = 0;
   keys = await access.createMediaKeys();
   if (!(keys instanceof MediaKeys)) throw Error("creation");
