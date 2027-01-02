@@ -330,6 +330,22 @@ context.addCustomMessageListener(namespace,async event=>{
         await append(picture,await (await fetch("/"+name)).arrayBuffer());
       if (picture.videoTracks.length !== 1 || picture.audioTracks.length || picture.buffered.length !== 1)
         throw Error("inferred video tracks");
+      if (event.data.webm) {
+        step = "video-only container switch";
+        const track = picture.videoTracks[0];
+        for (const type of ["video/webm","video/mp4"]) {
+          picture.changeType(type);
+          const before = picture.buffered.end(0);
+          picture.timestampOffset = before;
+          for (const file of event.data.tracks[0].slice(0,2)) {
+            const name = type === "video/webm" ? "high-" + file.replace(".m4s",".webm") : file;
+            await append(picture,await (await fetch("/"+name)).arrayBuffer());
+          }
+          if (picture.videoTracks[0] !== track || picture.audioTracks.length ||
+              picture.buffered.length !== 1 || picture.buffered.end(0) <= before)
+            throw Error("changed inferred track set");
+        }
+      }
       other.removeSourceBuffer(picture);
       step = "multiplexed WebM";
       const combined = 'video/webm; codecs="opus, vp9"';

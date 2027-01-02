@@ -515,7 +515,9 @@ The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse
 accepts clear AVC, VP8, VP9, Opus and AAC-LC fMP4 in separate buffers or one multiplexed
 video buffer. Without a codecs parameter, `audio/mp4` uses AAC-LC and
 `video/mp4` accepts AVC with optional AAC according to player capabilities.
-On an AVC/AAC player the latter reserves both track slots. Use explicit
+On an AVC/AAC player the latter reserves both track slots. Once the first
+initialization establishes a video-only track, `changeType()` can switch
+between bare `video/mp4` and `video/webm` on that timeline. Use explicit
 codecs when adding separate video and audio buffers.
 For [MPEG audio byte streams](https://www.w3.org/TR/mse-byte-stream-format-mpeg-audio/),
 `audio/aac` accepts mono or stereo AAC-LC in ADTS with one access unit per

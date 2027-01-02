@@ -204,10 +204,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                     source.append_adts(&bytes, window)?;
                 } else if let Some(codec) = input {
                     let codec = vibecast_mse::WebmCodecs::from_tokens(&codec)?;
-                    if codec.kind() != kind {
-                        return None;
-                    }
-                    source.append_webm(codec, &bytes, window)?;
+                    source.append_webm_to(&kind, codec, &bytes, window)?;
                 } else {
                     source.append_window(&kind, &bytes, window)?;
                 }

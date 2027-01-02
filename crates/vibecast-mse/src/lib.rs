@@ -734,9 +734,24 @@ impl Presentation {
         self.append_input(kind, data, window, InputFormat::Mp4)
     }
 
-    /// Convert one WebM SourceBuffer into fragmented MP4.
+    /// Append WebM with an explicit track set.
     pub fn append_webm(&self, codec: WebmCodecs, data: &[u8], window: TimeRange) -> Option<()> {
-        self.append_input(codec.kind(), data, window, InputFormat::Webm(codec))
+        self.append_webm_to(codec.kind(), codec, data, window)
+    }
+
+    /// A buffer created for an unspecified MP4 track set may have only
+    /// video. Keep its shared timeline when changing containers.
+    pub fn append_webm_to(
+        &self,
+        kind: &str,
+        codec: WebmCodecs,
+        data: &[u8],
+        window: TimeRange,
+    ) -> Option<()> {
+        if kind != codec.kind() && !(kind == "mux" && codec.kind() == "video") {
+            return None;
+        }
+        self.append_input(kind, data, window, InputFormat::Webm(codec))
     }
 
     /// Append ADTS-framed AAC-LC and generate timestamps in sequence mode.

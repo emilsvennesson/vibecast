@@ -278,7 +278,13 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
       type = `${type}`;
       if (!type) throw TypeError();
       this.#check();
-      if (bufferKind(type) !== this.kind)
+      // Bare video/mp4 accepts either one video track or a multiplexed
+      // initialization. Preserve the existing buffer and its timeline.
+      const next = bufferKind(type);
+      const videoOnly = this.kind === "mux" && this.videoTracks.length && !this.audioTracks.length;
+      const compatible = (videoOnly && next === "video") ||
+        (this.kind === "video" && next === "mux" && type.trim().toLowerCase() === "video/mp4");
+      if (next !== this.kind && !compatible)
         throw new DOMException("Unsupported media configuration","NotSupportedError");
       this.#reopen();
       changeType(this.source.id,this.kind);
