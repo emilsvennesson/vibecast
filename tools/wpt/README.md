@@ -37,6 +37,15 @@ order assertion. Its first `updateend` listener registers a `test.step_func`
 wrapper and attempts to remove the inner function, leaving the wrapper
 registered for the second append.
 
+The headless player advertises the Simple profile IAMF Opus codec. Run
+`python3 tools/wpt/mse.py --decode mediasource-iamf-playback.html` with an
+IAMF-capable FFprobe. The vendor script dispatches a synthetic click on
+the connected element so WPT's `test_driver.bless` can start playback.
+The player clock advances from decoded frame timestamps. This checks no
+browser gesture policy or spatial rendering. The native MP4 test also
+compares the configuration bytes and decoded PCM before and after DASH
+packaging, and rejects damaged descriptors and mismatched capabilities.
+
 The MP4 tests use FFmpeg to compare decoded samples before and after DASH
 packaging for FLAC and MPEG-2 AAC-LC. They also switch between two AAC
 tracks and decode the segments referenced by each DASH manifest. The test

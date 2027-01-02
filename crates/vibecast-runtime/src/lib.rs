@@ -3687,6 +3687,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn iamf_requires_an_exact_player_profile_across_caf_and_mse() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const video=document.createElement("audio");
+          c.getPlayerManager().setMessageInterceptor("LOAD",r=>{
+            const probes=["iamf.000.000.Opus","iamf.001.001.opus","iamf.001.001.fLaC","iamf.256.000.opus"];
+            const result=probes.map(codec=>{
+              const type='audio/mp4; codecs="'+codec+'"';
+              const allowed=c.canDisplayType("audio/mp4",codec);
+              if(MediaSource.isTypeSupported(type)!==allowed || !!video.canPlayType(type)!==allowed)
+                throw Error("inconsistent profile");
+              return Number(allowed);
+            });
+            r.media.contentUrl="https://media.example/"+result.join("");
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        for (codecs, expected) in [
+            (vec!["opus", "flac", "iamf"], "0000"),
+            (vec!["iamf.000.000.opus"], "1000"),
+            (
+                vec![
+                    "iamf.001.001.Opus",
+                    "iamf.001.001.flac",
+                    "iamf.256.000.opus",
+                ],
+                "0110",
+            ),
+        ] {
+            let player = vibecast_sdk::PlayerCapabilities {
+                audio_codecs: codecs.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            };
+            let session = resolver.prepare("ABCDEF01", &player).await.unwrap().session;
+            let resolved = session
+                .resolve_media(&context(), &load("id"))
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved.streams[0].source.as_url().unwrap(),
+                format!("https://media.example/{expected}")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn hevc_profile_probes_agree_across_caf_media_elements_and_mse() {
         let (_server, resolver) = fixture(
             r#"

@@ -232,6 +232,12 @@
     if (mp4("mp4a.40.5")) codecs.push("heaac");
     if (mp4("mp4a.67")) codecs.push("aac-mpeg2");
     if (mp4("fLaC")) codecs.push("flac");
+    for (const profile of ["000","001","002"]) {
+      for (const inner of ["Opus","fLaC","mp4a.40.2","ipcm"]) {
+        const codec = `iamf.${profile}.${profile}.${inner}`;
+        if (mp4(codec) || mp4(codec.toLowerCase())) codecs.push(codec.toLowerCase());
+      }
+    }
     return codecs;
   }
 

@@ -661,6 +661,18 @@ flag and does not specify supported bit depths.
 Additional player capabilities enable FLAC (`flac`), explicitly
 signaled HE-AAC (`heaac`) and MPEG-2 AAC-LC (`aac-mpeg2`) in MP4.
 The browser player probes these formats individually.
+
+For clear IAMF audio, the player reports complete
+[IAMF codec strings](https://aomediacodec.github.io/iamf/#codecsparameter)
+in `audioCodecs`, for example `iamf.000.000.opus`. The two profile
+numbers and the inner codec must match. Generic Opus support alone does
+not enable IAMF. The browser probes matching primary and additional
+profiles 000, 001 and 002. The MP4 engine reads the sequence header and
+a single codec configuration from `iacb` and preserves the original
+descriptor bytes and compressed samples. Rendering and mix selection
+belong to the player. The pinned WPT covers stereo Opus. The AAC-LC,
+FLAC and PCM identifiers have no playback coverage yet.
+
 Without a codecs parameter, `audio/mp4` uses AAC-LC and
 `video/mp4` accepts any supported MP4 video codec with optional AAC
 according to player capabilities.

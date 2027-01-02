@@ -1,11 +1,12 @@
 // Object URL revocation does not detach an already attached source.
-globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width, height, hevcProfiles, position, load, durationChanged, stop, needsKeys) => {
+globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width, height, hevcProfiles, audioCodecs, position, load, durationChanged, stop, needsKeys) => {
   const encrypted = __encryptedMedia, waitingForKeys = new WeakSet();
   delete globalThis.__encryptedMedia;
   const mediaBytes = __mediaBytes;
   const lookup = __objectURL, create = __openMedia, append = __appendMedia, end = __endMedia;
   const entries = ["avc1","avc3","hvc1","hev1","vp08","vp09","av01"].filter(c=>canDisplayType("video/mp4",c));
-  const open = () => create(entries,width,height,hevcProfiles);
+  const iamf = audioCodecs.filter(c=>c.toLowerCase().startsWith("iamf.") && canDisplayType("audio/mp4",c));
+  const open = () => create(entries,width,height,hevcProfiles,iamf);
   const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
   const dimensions = __videoDimensions;
@@ -487,7 +488,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     const match = /^(video|audio)\/mp4\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))$/.exec(mime);
     if (!match || !canDisplayType(type.trim())) return;
     const codecs = (match[2] ?? match[3]).split(",").map(c=>c.trim());
-    const audio = codecs.filter(c=>["mp4a.40.2","mp4a.40.5","mp4a.67","mp4a.69","mp4a.6b","opus","flac"].includes(c)).length;
+    const audio = codecs.filter(c=>c.startsWith("iamf.") || ["mp4a.40.2","mp4a.40.5","mp4a.67","mp4a.69","mp4a.6b","opus","flac"].includes(c)).length;
     const video = codecs.some(c=>/^avc[13](\.[\da-f]{6})?$/.test(c) ||
       /^(?:hvc1|hev1)(?:\.[abc]?(?:[0-9]|[12]\d|3[01])\.[\da-f]{1,8}\.[lh]\d{1,3}(?:\.[\da-f]{1,2}){0,6})?$/.test(c) ||
       c.startsWith("av01.") ||

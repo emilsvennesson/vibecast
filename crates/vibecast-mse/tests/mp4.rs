@@ -230,8 +230,9 @@ fn video(tag: &str, pixel_format: &str, codec: &str, encoder: &[&str]) {
     );
     for kind in ["video", "mux"] {
         let player = |entry: &str, max_width, hevc_profiles| {
-            Presentation::with_mp4_video_limits(vibecast_mse::Mp4VideoLimits {
+            Presentation::with_mp4_limits(vibecast_mse::Mp4Limits {
                 sample_entries: vec![entry.into()],
+                iamf_codecs: vec![],
                 hevc_profiles,
                 max_width,
                 max_height: 96,
@@ -575,4 +576,52 @@ fn alternate_audio_tracks() {
         samples.push(pcm);
     }
     assert!(samples[0] != samples[1]);
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT and ffmpeg with IAMF support"]
+fn iamf_preserves_descriptors_and_decoded_samples() {
+    let path = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap())
+        .join("media/iamf_alternating_sine_waves_stereo.mp4");
+    let clip = std::fs::read(path).unwrap();
+    let source = Presentation::default();
+    for data in clip.chunks(137) {
+        source.append("audio", data).unwrap();
+    }
+    source.end().unwrap();
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let rep = doc
+        .descendants()
+        .find(|n| n.has_tag_name("Representation"))
+        .unwrap();
+    assert_eq!(rep.attribute("codecs"), Some("iamf.000.000.Opus"));
+    let output = representation_bytes(&source, rep);
+    for (codec, accepted) in [
+        ("opus", false),
+        ("iamf.001.001.opus", false),
+        ("iamf.000.000.opus", true),
+    ] {
+        let player = Presentation::with_mp4_limits(vibecast_mse::Mp4Limits {
+            sample_entries: vec![],
+            iamf_codecs: vec![codec.into()],
+            hevc_profiles: 0,
+            max_width: 0,
+            max_height: 0,
+        });
+        assert_eq!(player.append("audio", &clip).is_some(), accepted);
+    }
+    let pcm = common::pcm("mov", &clip);
+    assert!(!pcm.is_empty());
+    assert!(common::pcm("mov", &output) == pcm);
+    let pos = clip.windows(4).position(|w| w == b"iacb").unwrap();
+    let end = pos + u32::from_be_bytes(clip[pos - 4..pos].try_into().unwrap()) as usize - 4;
+    assert_eq!(output[pos..end], clip[pos..end]);
+    for index in [pos + 4, pos + 5, pos + 6, pos + 8, pos + 17] {
+        let mut bad = clip.clone();
+        bad[index] ^= 1;
+        let rejected = Presentation::default();
+        assert!(rejected.append("audio", &bad).is_none(), "index {index}");
+        assert!(rejected.ranges("audio").is_empty());
+    }
 }

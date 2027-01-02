@@ -65,13 +65,17 @@ impl State {
                     for (index, trak) in std::mem::take(&mut moov.trak).into_iter().enumerate() {
                         let codecs = trak.mdia.minf.stbl.stsd.codecs.as_slice();
                         let kind = match codecs {
-                            [Codec::Unknown(tag, _)] if *tag == FourCC::new(b"enca") => "audio",
+                            [Codec::Unknown(tag, _)]
+                                if *tag == FourCC::new(b"enca") || *tag == FourCC::new(b"iamf") =>
+                            {
+                                "audio"
+                            }
                             [Codec::Unknown(tag, _)] if *tag == FourCC::new(b"encv") => "video",
                             [entry] if entry.audio().is_some() => "audio",
                             [entry] if entry.visual().is_some() => "video",
                             _ => return None,
                         };
-                        let protected = matches!(codecs, [Codec::Unknown(..)]);
+                        let opaque = matches!(codecs, [Codec::Unknown(..)]);
                         let mut single = moov.clone();
                         let track_id = trak.tkhd.track_id;
                         single.trak.push(trak);
@@ -84,7 +88,7 @@ impl State {
                             return None;
                         }
                         let mut bytes = pending[..pos].to_vec();
-                        if protected {
+                        if opaque {
                             cenc::write_movie(
                                 &mut bytes,
                                 &pending[pos..end],
@@ -96,7 +100,7 @@ impl State {
                         }
                         remaining = remaining.checked_sub(bytes.len())?;
                         let mut init = Init::parse_mp4(kind, single, &bytes)?;
-                        init.check_video(self.video_limits.as_ref())?;
+                        init.check_limits(self.mp4_limits.as_ref())?;
                         init.bytes = bytes.into();
                         let id = init.defaults.track_id;
                         let existing = self.tracks.iter().find(|(_, track)| {

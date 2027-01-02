@@ -4,6 +4,7 @@
 mod cenc;
 mod clock;
 mod dash;
+mod iamf;
 mod mpeg_audio;
 mod mux;
 mod payload;
@@ -65,8 +66,10 @@ const MAX_SEGMENTS: usize = 4096;
 pub struct Presentation(Mutex<State>);
 
 /// MP4 sample entries and coded frame sizes supported by the selected decoder.
-pub struct Mp4VideoLimits {
+pub struct Mp4Limits {
     pub sample_entries: Vec<String>,
+    /// Complete RFC 6381 IAMF strings. A bare inner codec is insufficient.
+    pub iamf_codecs: Vec<String>,
     /// Bit N allows HEVC profile N (Main = 1, Main 10 = 2). Zero means unspecified.
     pub hevc_profiles: u32,
     pub max_width: u32,
@@ -75,7 +78,7 @@ pub struct Mp4VideoLimits {
 
 #[derive(Default)]
 struct State {
-    video_limits: Option<Mp4VideoLimits>,
+    mp4_limits: Option<Mp4Limits>,
     timelines: BTreeMap<String, Timeline>,
     availability_start: Option<time::OffsetDateTime>,
     tracks: BTreeMap<String, Track>,
@@ -165,6 +168,9 @@ impl Init {
         let Codec::Unknown(tag, data) = entry else {
             return Self::parse(kind, moov);
         };
+        if *tag == mp4_atom::FourCC::new(b"iamf") {
+            return Self::parse(kind, moov);
+        }
         let (protection, codec) = cenc::Protection::parse(kind, *tag, data, bytes, &table.sgpd)?;
         *entry = codec;
         let mut init = Self::parse(kind, moov)?;
@@ -195,6 +201,9 @@ impl Init {
         }
         let mut dimensions = None;
         let codec = match (kind, track.mdia.minf.stbl.stsd.codecs.as_slice()) {
+            ("audio", [Codec::Unknown(tag, data)]) if *tag == mp4_atom::FourCC::new(b"iamf") => {
+                iamf::codec(data)?
+            }
             ("audio", [Codec::Opus(a)])
                 if scale == 48000
                     && matches!(a.dops.output_channel_count, 1 | 2)
@@ -273,6 +282,7 @@ impl Init {
             Codec::Vp08(v) => v.btrt = None,
             Codec::Vp09(v) => v.btrt = None,
             Codec::Opus(a) => a.btrt = None,
+            Codec::Unknown(tag, _) if *tag == mp4_atom::FourCC::new(b"iamf") => (),
             Codec::Flac(_) => (),
             Codec::Mp4a(a) => {
                 a.btrt = None;
@@ -307,8 +317,19 @@ impl Init {
         })
     }
 
-    fn check_video(&self, limits: Option<&Mp4VideoLimits>) -> Option<()> {
-        if let (Some((width, height)), Some(limits)) = (self.dimensions, limits) {
+    fn check_limits(&self, limits: Option<&Mp4Limits>) -> Option<()> {
+        let Some(limits) = limits else {
+            return Some(());
+        };
+        if self.codec.starts_with("iamf.")
+            && !limits
+                .iamf_codecs
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&self.codec))
+        {
+            return None;
+        }
+        if let Some((width, height)) = self.dimensions {
             let hvcc = match &self.description.codecs[0] {
                 Codec::Hvc1(v) => Some(&v.hvcc),
                 Codec::Hev1(v) => Some(&v.hvcc),
@@ -546,7 +567,7 @@ impl Track {
         window: TimeRange,
         timeline: &mut Timeline,
         used: &mut usize,
-        limits: Option<&Mp4VideoLimits>,
+        limits: Option<&Mp4Limits>,
     ) -> Option<cenc::InitData> {
         let mut events = cenc::InitData::default();
         self.pending.extend_from_slice(data);
@@ -574,7 +595,7 @@ impl Track {
                     let moov = Moov::decode(&mut atom).ok()?;
                     let init_bytes = &self.pending[..self.scanned];
                     let mut init = Init::parse_mp4(kind, moov, init_bytes)?;
-                    init.check_video(limits)?;
+                    init.check_limits(limits)?;
                     if self.init.as_ref().is_some_and(|old| !old.accepts(&init)) {
                         return None;
                     }
@@ -802,9 +823,9 @@ impl State {
 
 impl Presentation {
     /// Check every initialization, including a new rendition on an existing buffer.
-    pub fn with_mp4_video_limits(limits: Mp4VideoLimits) -> Self {
+    pub fn with_mp4_limits(limits: Mp4Limits) -> Self {
         Self(Mutex::new(State {
-            video_limits: Some(limits),
+            mp4_limits: Some(limits),
             ..State::default()
         }))
     }
@@ -1062,7 +1083,7 @@ impl Presentation {
             tracks,
             used,
             timelines,
-            video_limits,
+            mp4_limits,
             ..
         } = &mut *state;
         let timeline = timelines.entry(kind.into()).or_default();
@@ -1070,7 +1091,7 @@ impl Presentation {
         let before = track.segments.len();
         let result = match format {
             InputFormat::Mp4 => {
-                track.append(kind, data, window, timeline, used, video_limits.as_ref())
+                track.append(kind, data, window, timeline, used, mp4_limits.as_ref())
             }
             InputFormat::Webm(codec) => track
                 .append_webm(codec, data, window, timeline, used)
@@ -1109,7 +1130,7 @@ impl Presentation {
             state.timelines.remove(kind);
             if kind == "mux" && state.mux.is_some() {
                 *state = State {
-                    video_limits: state.video_limits.take(),
+                    mp4_limits: state.mp4_limits.take(),
                     ..State::default()
                 };
             } else if let Some(track) = state.tracks.remove(kind) {

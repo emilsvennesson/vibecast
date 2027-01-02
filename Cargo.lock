@@ -4275,6 +4275,7 @@ dependencies = [
  "bytes",
  "mp4-atom",
  "num-integer",
+ "prost",
  "quick-xml",
  "roxmltree",
  "symphonia-bundle-mp3",

@@ -526,6 +526,11 @@
     return requested.split(",").every(c => {
       const parts = c.trim().toLowerCase().split(".");
       let token = parts[0];
+      if (token === "iamf") {
+        const name = parts.join(".");
+        return mime.endsWith("/mp4") && /^iamf\.\d{3}\.\d{3}\.(opus|flac|mp4a\.40\.2|ipcm)$/.test(name) &&
+          +parts[1] <= 255 && +parts[2] <= 255 && caps.audio.some(c=>c.toLowerCase() === name);
+      }
       if (token === "mp4a" && parts[1] === "40" && parts[2] === "5") token = "heaac";
       if (token === "mp4a" && parts[1] === "67") token = "aac-mpeg2";
       if (token === "mp4a" && ["69","6b"].includes(parts[1])) token = "mp3";
@@ -575,7 +580,7 @@
     const eme = globalThis.__emeAttachment?.(el);
     enqueue({type:"load",presentation,refill,eme,data:{data,...(eme ? {} : license)}});
   }
-  const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,caps.width,caps.height,hevcProfiles,
+  const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,caps.width,caps.height,hevcProfiles,caps.audio,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
     if (refill != null) {
       if (el === activeElement) loadPresentation(el,id,refill);

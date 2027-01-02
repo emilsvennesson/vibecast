@@ -64,6 +64,15 @@ class Fixture(SimpleHTTPRequestHandler):
             self.path = "/resources/webidl2/lib/webidl2.js"
         if self.path in self.server.wrappers:
             body = self.server.wrappers[self.path]
+        elif self.path == "/resources/testdriver-vendor.js":
+            # The shell has no viewport or hit testing. Dispatch a click on
+            # the connected element and let WPT's bless() run the action.
+            body = b"""
+                test_driver.click = async element => {
+                    if (!document.contains(element)) throw Error("Detached click target");
+                    element.dispatchEvent(new Event("click", {bubbles:true, cancelable:true}));
+                };
+            """
         elif self.path == "/resources/testharness.js":
             # Use WPT's JS shell environment, which needs no browser window
             # hierarchy. Restore the receiver document before running tests.
