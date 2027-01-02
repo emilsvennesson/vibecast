@@ -1591,7 +1591,12 @@ frames on.
 {"codec":"avc1.640033","width":3840,"height":2160,"framerate":30,"bitrate":20000000,"supported":true,"smooth":false,"powerEfficient":false}
 ```
 
-`canDisplayType` uses support at the matching codec, size and nominal
+[`canDisplayType`](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverContext#canDisplayType)
+checks each entry in a quoted or unquoted codec list against the selected
+player. A mixed audio and video probe requires support for both tracks.
+WebM probes exclude MP4-only codecs such as AVC and AAC.
+
+The video check uses support at the matching codec, size and nominal
 rate, including the 1000/1001 broadcast equivalent. It has no bitrate
 argument. `decodingInfo` also matches bitrate and uses the reported
 smoothness and efficiency for clear SDR MSE. File, encrypted, HDR and

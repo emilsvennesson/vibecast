@@ -701,14 +701,22 @@
     if (width > caps.width || height > caps.height ||
         (caps.frameRates.length && fps > Math.max(...caps.frameRates))) return false;
     const mime = type.toLowerCase().split(";")[0].trim();
+    // CAF accepts one quoted string around the whole list, including
+    // mixed audio and video. Also accept unquoted sender arguments.
+    const inline = /;\s*codecs\s*=\s*([^;]*)/i.exec(type)?.[1];
+    const requested = (codec || inline)?.trim().replace(/^(["'])(.*)\1$/, "$2");
     if (!device.display_supported && mime.startsWith("video/")) return false;
-    if (mime === "audio/mpeg") return caps.audio.includes("mp3") && !/;\s*codecs\s*=/.test(type.toLowerCase()) && (!codec || codec === "mp3");
-    if (mime === "audio/aac") return caps.audio.includes("aac") && !/;\s*codecs\s*=/.test(type.toLowerCase()) && (!codec || codec === "aac");
+    if (mime === "audio/mpeg" || mime === "audio/aac") {
+      const expected = mime === "audio/mpeg" ? "mp3" : "aac";
+      return inline === undefined && caps.audio.includes(expected) &&
+        (requested === undefined || requested === expected);
+    }
     if (!/^(video|audio)\/(mp4|webm|mpeg)$/.test(mime)) return false;
-    const requested = codec || /codecs\s*=\s*["']?([^"';]+)/i.exec(type)?.[1];
-    if (!requested) return true;
-    return requested.split(",").every(c => {
-      if (/^iamf[.]/i.test(c.trim()) && !mime.endsWith("/mp4")) return false;
+    if (requested === undefined) return true;
+    return requested.split(",").every(token => {
+      const c = token.trim();
+      if (mime.endsWith("/webm") && !/^(?:vp8|vp9|vp08|vp09|av01|opus|vorbis)(?:[.]|$)/i.test(c)) return false;
+      if (/^iamf[.]/i.test(c) && !mime.endsWith("/mp4")) return false;
       if (checkPrediction && mime === "video/mp4" &&
           videoPrediction(c,width,height,fps)?.supported === false) return false;
       return supportsCodec(c,mime.startsWith("video/"));
