@@ -92,7 +92,13 @@ class Origin(BaseHTTPRequestHandler):
                     <MediaFiles><MediaFile type="audio/wav">{root}/second.wav</MediaFile></MediaFiles>
                   </Linear></Creative></Creatives></InLine></Ad>"""
 
-            last = spot("last", 'sequence="4"')
+            def creative(n):
+                return f"""<Creative sequence="{n}" id="part-{n}" adId="campaign-{n}">
+                  <Linear skipoffset="0%"><Duration>00:00:0{n}</Duration>
+                    <TrackingEvents><Tracking event="start">{root}/track/part-{n}</Tracking></TrackingEvents>
+                    <MediaFiles><MediaFile type="audio/wav">{root}/second.wav</MediaFile></MediaFiles>
+                  </Linear></Creative>"""
+
             mime = "application/xml"
             body = f"""<v:VMAP xmlns:v="http://www.iab.net/videosuite/vmap">
               <v:AdBreak timeOffset="start" breakId="intro" breakType="linear">
@@ -118,7 +124,10 @@ class Origin(BaseHTTPRequestHandler):
               </v:AdBreak>
               <v:AdBreak timeOffset="00:00:45" breakId="pod" breakType="linear">
                 <v:AdSource><v:VASTAdData><VAST>
-                  {last}
+                  <Ad sequence="4"><InLine><AdTitle>last</AdTitle>
+                    <Impression>{root}/track/last</Impression>
+                    <Creatives>{creative(2)}{creative(1)}</Creatives>
+                  </InLine></Ad>
                   {spot("replacement")}
                   <Ad><Wrapper><VASTAdTagURI>{root}/reserve.xml</VASTAdTagURI></Wrapper></Ad>
                   <Ad sequence="3"><InLine><Error>{root}/track/pod-failure-[ERRORCODE]</Error>
@@ -902,10 +911,10 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
         session_id = entry["mediaSessionId"]
         origin.pod_attempts.clear()
         media_request(peer, "SEEK", currentTime=47)
-        pod = ["GENERATED:3", "GENERATED:4", "GENERATED:5", "GENERATED:6"]
-        for index, title in enumerate(["Sample", "replacement", "reserve", "last"]):
+        pod = [f"GENERATED:{i}" for i in range(3, 8)]
+        for index, title in enumerate(["Sample", "replacement", "reserve", "last", "last"]):
             if index == 2:
-                pod[index] = "GENERATED:7"
+                pod[index] = "GENERATED:8"
             clip_id = pod[index]
             wait_for("mixed VAST pod", lambda: playing(clip_id))
             entry = status(peer)
@@ -917,12 +926,19 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
             assert entry["media"]["breaks"][3]["breakClipIds"] == pod
             clips = {clip["id"]: clip for clip in entry["media"]["breakClips"]}
             assert clips[clip_id]["title"] == title
+            if index >= 3:
+                part = index - 2
+                assert clips[clip_id]["duration"] == part
+                if dynamic:
+                    assert entry["customData"] == {
+                        "title": title, "creative": f"part-{part}", "ad": f"campaign-{part}",
+                    }
             assert "/track/" not in json.dumps(entry)
             media_request(peer, "SKIP_AD")
         wait_for("programme after mixed pod", lambda: playing(None) and
                  47 <= status(cast)["currentTime"] < 50)
         expected.extend(["empty-303", "wrapper-empty-303", "first-wrapper", "inline", "start",
-                         "skip", "replacement", "pod-failure-405", "reserve", "last"])
+                         "skip", "replacement", "pod-failure-405", "reserve", "last", "part-1", "part-2"])
         media_request(peer, "SEEK", currentTime=52)
         wait_for("programme after failed ad", lambda: playing(None) and
                  52 <= status(cast)["currentTime"] < 56)

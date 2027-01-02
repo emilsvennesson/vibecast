@@ -508,6 +508,14 @@ clip inherits tracking from its own wrapper chain. Each resolution job
 allows eight seconds, 64 documents and 64 generated clips. Each chain
 allows five wrappers.
 
+Within each ad, [linear creatives](https://iabtechlab.com/wp-content/uploads/2022/09/VAST_4.3.pdf#page=47)
+with positive sequence numbers play in numeric order. The resolver selects
+the first supported creative at each position and skips unsupported positions.
+Without a sequence it selects one playable alternative. Each clip has its own
+duration, identifiers and tracking. Sequenced wrapper events apply to the
+matching creative. The first creative that actually plays reports the ad
+impression once per break playback.
+
 After all candidate renditions fail to open, the receiver reports the failed
 creative and asks the worker to resolve an unused standalone ad. A nested
 pod tries its own reserves before its parent's. The worker keeps up to
@@ -564,7 +572,7 @@ resumption, URL privacy and duplicate player reports.
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed receiver error events and additional tracking macros.
-- Handle multiple linear creatives within one ad, duration-based overlap
+- Handle duration-based overlap
   between distinct break positions and codec level constraints.
 
 ### Tracks and live media

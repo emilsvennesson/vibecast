@@ -116,6 +116,7 @@ pub(super) struct Stitched {
     private: HashMap<String, Value>,
     generated: HashMap<String, vast::Ad>,
     active_tracking: Option<vast::Tracking>,
+    impressions: HashSet<uuid::Uuid>,
     substitutions: usize,
     retry: Option<(std::time::Instant, PlaybackMedia)>,
     selected: Vec<usize>,
@@ -158,6 +159,7 @@ impl Session {
             private,
             generated: HashMap::new(),
             active_tracking: None,
+            impressions: HashSet::new(),
             substitutions: 0,
             retry: None,
             main: payload.clone(),
@@ -245,6 +247,7 @@ impl Session {
         if stitched.selected.is_empty() {
             return false;
         }
+        stitched.impressions.clear();
         stitched.substitutions = 0;
         stitched.post = trigger == Trigger::End;
         stitched.main.start_time = position;
@@ -622,6 +625,9 @@ impl DeviceHub {
             stitched.retry = None;
         }
         if let Some(t) = &mut stitched.active_tracking {
+            if player_state == PlayerState::Playing && !finished {
+                t.started(&mut stitched.impressions);
+            }
             let urls = t.report(player_state, elapsed, finished);
             if !urls.is_empty() {
                 let _ = session.jobs.try_send(AppJob::Tracking(urls));

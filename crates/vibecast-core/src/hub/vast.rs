@@ -45,7 +45,7 @@ pub(super) fn valid_url(url: &str) -> bool {
 
 // IAB VAST 4.3 section 2.3.6.3. Never include a native player message,
 // media URL or network diagnostic in an error beacon.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Failure {
     Xml = 100,
     Schema = 101,
@@ -340,6 +340,7 @@ pub(super) struct Ad {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Cue {
+    Impression,
     Seconds(f64),
     Fraction(f64),
     Complete,
@@ -351,7 +352,7 @@ enum Cue {
 impl Cue {
     fn parse(node: Node<'_, '_>) -> Option<Self> {
         if node.tag_name().name() == "Impression" {
-            return Some(Self::Seconds(0.));
+            return Some(Self::Impression);
         }
         Some(match node.attribute("event")? {
             "start" => Self::Seconds(0.),
@@ -379,37 +380,62 @@ impl Cue {
 #[derive(Clone, Default)]
 pub(super) struct Tracking {
     errors: Errors,
-    events: Vec<(Cue, String)>,
+    events: Vec<(Cue, String, u32)>,
+    group: Option<uuid::Uuid>,
     duration: f64,
     last_state: Option<PlayerState>,
 }
 
 impl Tracking {
     fn collect(&mut self, ad: Node<'_, '_>, linear: Option<Node<'_, '_>>) {
-        let impressions = ad
+        for node in ad
             .children()
-            .filter(|n| n.tag_name().name() == "Impression");
-        let tracking = linear
-            .and_then(|n| child(n, "TrackingEvents"))
-            .into_iter()
-            .flat_map(|t| t.children())
-            .filter(|n| n.tag_name().name() == "Tracking");
-        for node in impressions.chain(tracking) {
-            if self.events.len() >= 32 {
-                break;
+            .filter(|n| n.tag_name().name() == "Impression")
+        {
+            self.add(node, 0);
+        }
+        if let Some(linear) = linear {
+            self.collect_linear(linear, 0);
+        } else {
+            for (sequence, linear) in creatives(ad) {
+                self.collect_linear(linear, sequence);
             }
-            let Some(url) = node.text().map(str::trim).filter(|s| valid_url(s)) else {
-                continue;
-            };
+        }
+    }
+
+    fn collect_linear(&mut self, linear: Node<'_, '_>, sequence: u32) {
+        if let Some(events) = child(linear, "TrackingEvents") {
+            for node in events
+                .children()
+                .filter(|n| n.tag_name().name() == "Tracking")
+            {
+                self.add(node, sequence);
+            }
+        }
+    }
+
+    fn add(&mut self, node: Node<'_, '_>, sequence: u32) {
+        if self.events.len() >= 32 {
+            return;
+        }
+        if let Some(url) = node.text().map(str::trim).filter(|s| valid_url(s)) {
             if let Some(cue) = Cue::parse(node) {
-                self.events.push((cue, url.into()));
+                self.events.push((cue, url.into(), sequence));
             }
+        }
+    }
+
+    // Only confirmed playback consumes the impression. A later creative
+    // can still report it if the first never opened.
+    pub(super) fn started(&mut self, seen: &mut std::collections::HashSet<uuid::Uuid>) {
+        if self.group.take().is_some_and(|id| !seen.insert(id)) {
+            self.events.retain(|(cue, ..)| *cue != Cue::Impression);
         }
     }
 
     fn take(&mut self, matches: impl Fn(Cue) -> bool) -> Vec<String> {
         let mut urls = vec![];
-        self.events.retain_mut(|(cue, url)| {
+        self.events.retain_mut(|(cue, url, _)| {
             if !matches(*cue) {
                 return true;
             }
@@ -460,6 +486,7 @@ impl Tracking {
             elapsed.min(duration)
         };
         let mut urls = self.take(|cue| match cue {
+            Cue::Impression => true,
             Cue::Seconds(t) => position >= t,
             Cue::Fraction(f) => position >= f * duration,
             _ => false,
@@ -468,8 +495,8 @@ impl Tracking {
             urls.extend(
                 self.events
                     .iter()
-                    .filter(|(cue, _)| *cue == event)
-                    .map(|(_, url)| url.clone()),
+                    .filter(|(cue, ..)| *cue == event)
+                    .map(|(_, url, _)| url.clone()),
             );
         }
         if finished {
@@ -527,13 +554,61 @@ fn supported_codecs(file: Node<'_, '_>, caps: &PlayerCapabilities) -> bool {
     })
 }
 
-fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> Result<Ad, Failure> {
-    let creatives = child(ad, "Creatives").ok_or(Failure::Schema)?;
-    let linear = creatives
-        .children()
-        .filter_map(|n| child(n, "Linear"))
-        .next()
-        .ok_or(Failure::Schema)?;
+fn creatives<'a, 'b: 'a>(ad: Node<'a, 'b>) -> impl Iterator<Item = (u32, Node<'a, 'b>)> {
+    child(ad, "Creatives")
+        .into_iter()
+        .flat_map(|c| c.children())
+        .filter(|n| n.tag_name().name() == "Creative")
+        .filter_map(|n| Some((number(n, "sequence"), child(n, "Linear")?)))
+        .take(MAX_ADS)
+}
+
+fn linear_ads(
+    ad: Node<'_, '_>,
+    caps: &PlayerCapabilities,
+    wrappers: &Tracking,
+    limit: usize,
+) -> Result<Vec<Ad>, Failure> {
+    let mut parts: Vec<_> = creatives(ad).collect();
+    parts.sort_by_key(|(sequence, _)| *sequence);
+    let sequenced = parts.last().is_some_and(|(sequence, _)| *sequence > 0);
+    let mut clips = vec![];
+    let mut failure = Failure::Schema;
+    let mut selected = None;
+    for (sequence, linear) in parts {
+        if clips.len() == limit {
+            break;
+        }
+        if (sequence == 0 && sequenced) || selected == Some(sequence) {
+            continue;
+        }
+        match linear_ad(ad, linear, caps, wrappers) {
+            Ok(clip) => {
+                clips.push(clip);
+                selected = Some(sequence);
+            }
+            Err(Failure::Unsupported) => failure = Failure::Unsupported,
+            Err(_) => {}
+        }
+    }
+    if clips.is_empty() {
+        return Err(failure);
+    }
+    if clips.len() > 1 {
+        let group = uuid::Uuid::new_v4();
+        for clip in &mut clips {
+            clip.tracking.group = Some(group);
+        }
+    }
+    Ok(clips)
+}
+
+fn linear_ad(
+    ad: Node<'_, '_>,
+    linear: Node<'_, '_>,
+    caps: &PlayerCapabilities,
+    wrappers: &Tracking,
+) -> Result<Ad, Failure> {
     let duration = offset(text(linear, "Duration").ok_or(Failure::Schema)?, None)
         .filter(|v| *v > 0.)
         .ok_or(Failure::Schema)?;
@@ -615,6 +690,10 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> R
         info["universalAdIds"] = ids.into();
     }
     let mut tracking = wrappers.clone();
+    let sequence = number(creative, "sequence");
+    tracking
+        .events
+        .retain(|(_, _, scope)| *scope == 0 || *scope == sequence);
     tracking.errors.collect(ad);
     tracking.duration = duration;
     tracking.collect(ad, Some(linear));
@@ -828,10 +907,10 @@ impl<'a> Resolver<'a> {
 
     async fn entry(&mut self, ad: Node<'_, '_>, parent: &Tracking, rules: Rules) -> Vec<Ad> {
         if let Some(inline) = child(ad, "InLine") {
-            match linear(inline, self.caps, parent) {
-                Ok(clip) => {
-                    self.remaining -= 1;
-                    return vec![clip];
+            match linear_ads(inline, self.caps, parent, self.remaining) {
+                Ok(clips) => {
+                    self.remaining -= clips.len();
+                    return clips;
                 }
                 Err(err) => {
                     let mut errors = parent.errors.clone();
@@ -845,9 +924,7 @@ impl<'a> Resolver<'a> {
             if rules.depth == 5 {
                 tracking.errors.report(Failure::Limit, self.failures);
             } else if let Some(url) = text(w, "VASTAdTagURI") {
-                let linear = child(w, "Creatives")
-                    .and_then(|c| c.children().find_map(|n| child(n, "Linear")));
-                tracking.collect(w, linear);
+                tracking.collect(w, None);
                 let next = Rules {
                     depth: rules.depth + 1,
                     multiple: flag(w, "allowMultipleAds", false),
@@ -1126,15 +1203,90 @@ mod tests {
     }
 
     #[test]
+    fn creative_sequence_scopes_wrapper_events_and_shares_impressions() {
+        let wrapper = parse(
+            r#"<Wrapper><Impression>https://example.org/ad</Impression><Creatives>
+          <Creative sequence="2"><Linear><TrackingEvents>
+            <Tracking event="start">https://example.org/second</Tracking>
+          </TrackingEvents></Linear></Creative>
+        </Creatives></Wrapper>"#,
+        )
+        .unwrap();
+        let mut tracking = Tracking::default();
+        tracking.collect(wrapper.root_element(), None);
+        let part = |n| {
+            format!(
+                r#"<Creative sequence="{n}"><Linear><Duration>00:00:01</Duration>
+            <MediaFiles><MediaFile type="audio/mp4">https://example.org/{n}</MediaFile></MediaFiles>
+            </Linear></Creative>"#
+            )
+        };
+        let xml = format!(
+            "<InLine><Creatives>{}{}{}{}</Creatives></InLine>",
+            part(10),
+            part(2),
+            part(1),
+            part(1)
+        );
+        let doc = parse(&xml).unwrap();
+        let clips = linear_ads(
+            doc.root_element(),
+            &PlayerCapabilities::default(),
+            &tracking,
+            2,
+        )
+        .unwrap();
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].clip["contentId"], "https://example.org/1");
+        assert_eq!(clips[1].clip["contentId"], "https://example.org/2");
+        let mut seen = std::collections::HashSet::new();
+        let mut play = |index: usize| {
+            let mut t = clips[index].tracking.clone();
+            t.started(&mut seen);
+            t.report(PlayerState::Playing, 0., false)
+        };
+        // The first clip fails to open, then the second starts.
+        assert_eq!(
+            play(1),
+            ["https://example.org/ad", "https://example.org/second"]
+        );
+        assert!(play(0).is_empty());
+    }
+
+    #[test]
+    fn unsequenced_creatives_choose_one_supported_alternative() {
+        let xml = VAST.replace("<Creative>", r#"<Creative><Linear><Duration>00:00:01</Duration>
+            <MediaFiles><MediaFile type="image/png">https://example.org/image</MediaFile></MediaFiles>
+            </Linear></Creative><Creative id="chosen">"#).replace("</Creatives>", r#"
+            <Creative><Linear><Duration>00:00:01</Duration>
+            <MediaFiles><MediaFile type="audio/mp4">https://example.org/audio</MediaFile></MediaFiles>
+            </Linear></Creative></Creatives>"#);
+        let doc = parse(&xml).unwrap();
+        let inline = doc
+            .descendants()
+            .find(|n| n.has_tag_name("InLine"))
+            .unwrap();
+        let clips = linear_ads(
+            inline,
+            &PlayerCapabilities::default(),
+            &Tracking::default(),
+            MAX_ADS,
+        )
+        .unwrap();
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].creative["creativeId"], "chosen");
+    }
+
+    #[test]
     fn tracking_follows_playback_once_even_with_sparse_reports() {
         let mut t = Tracking {
             duration: 12.,
             events: vec![
-                (Cue::Seconds(0.), "start".into()),
-                (Cue::Fraction(0.25), "firstQuartile".into()),
-                (Cue::Fraction(0.5), "midpoint".into()),
-                (Cue::Fraction(0.75), "thirdQuartile".into()),
-                (Cue::Complete, "complete".into()),
+                (Cue::Seconds(0.), "start".into(), 0),
+                (Cue::Fraction(0.25), "firstQuartile".into(), 0),
+                (Cue::Fraction(0.5), "midpoint".into(), 0),
+                (Cue::Fraction(0.75), "thirdQuartile".into(), 0),
+                (Cue::Complete, "complete".into(), 0),
             ],
             ..Default::default()
         };
