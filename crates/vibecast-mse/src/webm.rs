@@ -438,7 +438,7 @@ impl State {
         if self.mux.is_none() && !self.tracks.is_empty() {
             return None;
         }
-        if !self.mux.get_or_insert_default().is_empty() {
+        if !self.mux.get_or_insert_default().bytes.is_empty() {
             return None;
         }
         let mut input = self.webm_mux.take().unwrap_or_default();

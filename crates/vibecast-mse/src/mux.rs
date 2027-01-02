@@ -1,7 +1,17 @@
 //! Split a multiplexed MP4 SourceBuffer into the same elementary track
 //! storage used for separate buffers. All byte offsets refer to the input moof.
-use super::{trim::encode_fragment, Bytes, BytesMut, Fragment, Init, State, TimeRange, LIMIT};
+use super::{
+    payload::Payload, trim::encode_fragment, Bytes, BytesMut, Fragment, Init, State, TimeRange,
+    LIMIT,
+};
 use mp4_atom::{Codec, Decode, Encode, Header, Moof, Moov};
+
+#[derive(Default)]
+pub(super) struct Input {
+    pub bytes: BytesMut,
+    scanned: usize,
+    fragment: Option<(Moof, Payload)>,
+}
 
 impl State {
     pub(super) fn append_mux(&mut self, data: &[u8], window: TimeRange) -> Option<()> {
@@ -9,21 +19,21 @@ impl State {
             return None;
         }
         let mut pending = self.mux.take().unwrap_or_default();
-        self.used -= pending.len();
-        pending.extend_from_slice(data);
+        self.used -= pending.bytes.len();
+        pending.bytes.extend_from_slice(data);
         let result = self.split_boxes(&mut pending, window);
         if result.is_none() {
-            pending = BytesMut::new();
+            pending = Input::default();
         }
-        self.used += pending.len();
+        self.used += pending.bytes.len();
         self.mux = Some(pending);
         result
     }
 
-    fn split_boxes(&mut self, pending: &mut BytesMut, window: TimeRange) -> Option<()> {
-        let mut pos = 0;
-        let mut movie = None;
+    fn split_boxes(&mut self, parser: &mut Input, window: TimeRange) -> Option<()> {
+        let pending = &mut parser.bytes;
         loop {
+            let pos = parser.scanned;
             let input = &pending[pos..];
             if input.len() < 8 || (input[..4] == 1u32.to_be_bytes() && input.len() < 16) {
                 return Some(());
@@ -91,32 +101,45 @@ impl State {
                     }
                     self.install_mux(tracks, pending.len() - end)?;
                     let _ = pending.split_to(end);
-                    pos = 0;
+                    parser.scanned = 0;
                     continue;
                 }
                 b"moof"
-                    if movie.is_none()
+                    if parser.fragment.is_none()
                         && pending.get(4..8) != Some(b"ftyp")
                         && !self.timelines.get("mux").is_some_and(|t| t.pending_init) =>
                 {
-                    movie = Some(pos)
+                    let moof = Moof::decode(&mut &pending[pos..end]).ok()?;
+                    if !(1..=2).contains(&moof.traf.len()) {
+                        return None;
+                    }
+                    let payload = Payload::new(pos, &moof, |id| {
+                        self.tracks.values().find_map(|track| {
+                            let defaults = &track.init.as_ref()?.defaults;
+                            (defaults.track_id == id).then_some(defaults.default_sample_size)
+                        })
+                    })?;
+                    parser.fragment = Some((moof, payload));
                 }
                 b"mdat" => {
-                    let start = movie.take()?;
-                    let moof = Moof::decode(&mut &pending[start..pos]).ok()?;
-                    let payload = pos + header - start;
+                    let (_, payload) = parser.fragment.as_mut()?;
+                    if !payload.accept(pos + header..end)? {
+                        parser.scanned = end;
+                        continue;
+                    }
+                    let (moof, payload) = parser.fragment.take()?;
                     self.split_fragment(
                         moof,
                         payload,
-                        &cursor[..size],
+                        &pending[..end],
                         pending.len() - end,
                         window,
                     )?;
                     let _ = pending.split_to(end);
-                    pos = 0;
+                    parser.scanned = 0;
                     continue;
                 }
-                kind if super::standalone_box(kind) && movie.is_none() => {
+                kind if super::standalone_box(kind) && parser.fragment.is_none() => {
                     if pos == 0 {
                         let _ = pending.split_to(end);
                         continue;
@@ -125,25 +148,20 @@ impl State {
                 b"styp" | b"sidx" | b"emsg" | b"prft" | b"free" => (),
                 _ => return None,
             }
-            pos = end;
+            parser.scanned = end;
         }
     }
 
     fn split_fragment(
         &mut self,
         moof: Moof,
-        payload: usize,
+        payload: Payload,
         body: &[u8],
         pending: usize,
         window: TimeRange,
     ) -> Option<()> {
-        if !(1..=2).contains(&moof.traf.len()) {
-            return None;
-        }
         let mut inputs = Vec::new();
-        let mut extents = Vec::new();
-
-        for mut traf in moof.traf {
+        for (index, traf) in moof.traf.into_iter().enumerate() {
             let h = &traf.tfhd;
             let (kind, init) = self.tracks.iter().find_map(|(kind, t)| {
                 let init = t.init.as_ref()?;
@@ -152,32 +170,7 @@ impl State {
             if inputs.iter().any(|(k, _, _)| k == &kind) || !traf.saio.is_empty() {
                 return None;
             }
-            let mut data = Vec::new();
-            let mut offset = None;
-            for run in &mut traf.trun {
-                if run.samples.len() > 65536 {
-                    return None;
-                }
-                let begin = match run.data_offset.take() {
-                    Some(value) => usize::try_from(value).ok()?.checked_sub(payload)?,
-                    None => offset?,
-                };
-                let len = run.samples.iter().try_fold(0usize, |n, s| {
-                    n.checked_add(
-                        s.size
-                            .or(h.default_sample_size)
-                            .unwrap_or(init.defaults.default_sample_size)
-                            as usize,
-                    )
-                })?;
-                let end = begin.checked_add(len)?;
-                if len == 0 || data.len() + len > body.len() {
-                    return None;
-                }
-                data.extend_from_slice(body.get(begin..end)?);
-                extents.push((begin, end));
-                offset = Some(end);
-            }
+            let data = payload.collect(index, body);
             let mut single = Moof {
                 mfhd: moof.mfhd.clone(),
                 traf: vec![traf],
@@ -186,10 +179,6 @@ impl State {
             let f = init.fragment(&single, |_| {})?;
             let bytes = encode_fragment(single, &data)?;
             inputs.push((kind, f, bytes));
-        }
-        extents.sort_unstable();
-        if extents.windows(2).any(|p| p[0].1 > p[1].0) {
-            return None;
         }
         self.commit_mux(inputs, pending, window)
     }

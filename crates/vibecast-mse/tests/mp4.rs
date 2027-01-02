@@ -316,6 +316,37 @@ fn alternate_audio_tracks() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    // Put the two runs of the first fragment in separate mdats. The
+    // generated DASH segments must be byte-identical to the ordinary path.
+    let mut input = output.stdout.as_slice();
+    Ftyp::decode(&mut input).unwrap();
+    Moov::decode(&mut input).unwrap();
+    let mut split = output.stdout[..output.stdout.len() - input.len()].to_vec();
+    let mut moof = mp4_atom::Moof::decode(&mut input).unwrap();
+    let mut body = mp4_atom::Mdat::decode(&mut input).unwrap();
+    let first = moof.traf[0].trun[0].data_offset.unwrap();
+    let second = moof.traf[1].trun[0].data_offset.unwrap();
+    let tail = body
+        .data
+        .split_off(usize::try_from(second - first).unwrap());
+    let mut header = Vec::new();
+    moof.encode(&mut header).unwrap();
+    let offset = header.len() as i32 + 8;
+    moof.traf[0].trun[0].data_offset = Some(offset);
+    moof.traf[1].trun[0].data_offset = Some(offset + body.data.len() as i32 + 8);
+    moof.encode(&mut split).unwrap();
+    body.encode(&mut split).unwrap();
+    let separated = Presentation::default();
+    separated.append("mux", &split).unwrap();
+    assert!(separated.ranges("audio").is_empty());
+    assert!(separated.ranges("audio2").is_empty());
+    split.clear();
+    mp4_atom::Mdat { data: tail }.encode(&mut split).unwrap();
+    split.extend_from_slice(input);
+    for chunk in split.chunks(257) {
+        separated.append("mux", chunk).unwrap();
+    }
+    separated.end().unwrap();
     let source = Presentation::default();
     for chunk in output.stdout.chunks(513) {
         source.append("mux", chunk).unwrap();
@@ -329,6 +360,8 @@ fn alternate_audio_tracks() {
         if number == 1 {
             source.select_track("audio", false);
             source.select_track("audio2", true);
+            separated.select_track("audio", false);
+            separated.select_track("audio2", true);
         }
         let mpd = source.read(source.entry()).unwrap().0;
         let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
@@ -352,7 +385,9 @@ fn alternate_audio_tracks() {
                 .replace("$Time$", segment.attribute("t").unwrap());
             let (data, mime) = source.read(&path).unwrap();
             assert_eq!(mime, "audio/mp4");
-            bytes.extend_from_slice(&data);
+            let repacked = separated.read(&path).unwrap().0;
+            assert_eq!(repacked, data);
+            bytes.extend_from_slice(&repacked);
         }
         let pcm = common::pcm("mov", &bytes);
         assert!(pcm.len() >= 44100 * 4);

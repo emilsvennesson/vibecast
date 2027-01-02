@@ -36,7 +36,10 @@ registered for the second append.
 
 The MP4 tests use FFmpeg to compare decoded samples before and after DASH
 packaging for FLAC and MPEG-2 AAC-LC. They also switch between two AAC
-tracks and decode the segments referenced by each DASH manifest. On macOS they also require the
+tracks and decode the segments referenced by each DASH manifest. The test
+splits the first fragment across two media-data boxes, checks that neither
+track is published early and compares each generated segment byte for byte
+with the single-box version. On macOS the tests also require the
 AudioToolbox encoder for HE-AAC with explicit SBR signaling. A separate
 test checks the short-frame WPT timeline, unchanged media payload, exact
 clock reduction and stable addresses across manifest refreshes. The upstream

@@ -546,7 +546,14 @@ fn piece(
 pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
     // The first trun addresses mdat relative to moof. Subsequent runs follow
     // the previous run's data. Measure with the fixed-width offset present.
-    moof.traf[0].trun[0].data_offset = Some(0);
+    let traf = moof.traf.first_mut()?;
+    if !traf.saio.is_empty() {
+        return None;
+    }
+    for run in &mut traf.trun {
+        run.data_offset = None;
+    }
+    moof.traf[0].trun.first_mut()?.data_offset = Some(0);
     let mut bytes = Vec::new();
     moof.encode(&mut bytes).ok()?;
     moof.traf[0].trun[0].data_offset = Some(i32::try_from(bytes.len() + 8).ok()?);

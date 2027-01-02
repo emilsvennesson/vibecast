@@ -5,6 +5,7 @@ mod clock;
 mod dash;
 mod mpeg_audio;
 mod mux;
+mod payload;
 mod remux;
 mod timing;
 mod trim;
@@ -61,7 +62,7 @@ struct State {
     timelines: BTreeMap<String, Timeline>,
     availability_start: Option<time::OffsetDateTime>,
     tracks: BTreeMap<String, Track>,
-    mux: Option<BytesMut>,
+    mux: Option<mux::Input>,
     webm_mux: Option<webm::Input>,
     used: usize,
     ended: bool,
@@ -78,7 +79,7 @@ struct Track {
     scanned: usize,
     init: Option<Init>,
     previous: BTreeMap<u64, Init>,
-    fragment: Option<(Fragment, Option<Box<Moof>>)>,
+    fragment: Option<Box<PendingFragment>>,
     need_sync: bool,
     segments: Vec<(Fragment, Bytes)>,
     last_growth: usize,
@@ -100,6 +101,14 @@ struct Init {
     delay: u64,
     codec: String,
     dimensions: Option<(u16, u16)>,
+}
+
+#[derive(Clone)]
+struct PendingFragment {
+    timing: Fragment,
+    payload: payload::Payload,
+    moof: Moof,
+    rewrite: bool,
 }
 
 #[derive(Clone)]
@@ -540,19 +549,36 @@ impl Track {
                     let init = self.init.as_ref()?;
                     let mut moof = Moof::decode(&mut atom).ok()?;
                     let repaired = init.repair_tail(&mut moof);
-                    let f = init.fragment(&moof, |_| {})?;
-                    self.fragment = Some((f, repaired.then(|| Box::new(moof))));
+                    let payload = payload::Payload::new(self.scanned - len, &moof, |_| {
+                        Some(init.defaults.default_sample_size)
+                    })?;
+                    self.fragment = Some(Box::new(PendingFragment {
+                        timing: init.fragment(&moof, |_| {})?,
+                        payload,
+                        moof,
+                        rewrite: repaired,
+                    }));
                 }
                 b"mdat" => {
-                    let (f, repaired) = self.fragment.take()?;
-                    if size != f.size {
-                        return None;
+                    let body = self.scanned - size..self.scanned;
+                    let pending = self.fragment.as_mut()?;
+                    if !pending.payload.accept(body.clone())? {
+                        pending.rewrite = true;
+                        continue;
                     }
+                    let PendingFragment {
+                        timing: f,
+                        payload,
+                        moof,
+                        rewrite,
+                    } = *self.fragment.take()?;
                     let bytes = self.pending.split_to(self.scanned).freeze();
                     self.scanned = 0;
                     *used -= bytes.len();
-                    let bytes = if let Some(moof) = repaired {
-                        trim::encode_fragment(*moof, &bytes[bytes.len() - size..])?
+                    let bytes = if !payload.contiguous(body.clone()) {
+                        trim::encode_fragment(moof, &payload.collect(0, &bytes))?
+                    } else if rewrite {
+                        trim::encode_fragment(moof, &bytes[body])?
                     } else {
                         bytes
                     };
@@ -1024,7 +1050,7 @@ impl Presentation {
                     }
                 }
                 if let Some(bytes) = state.mux.as_mut() {
-                    state.used -= std::mem::take(bytes).len();
+                    state.used -= std::mem::take(bytes).bytes.len();
                 }
             } else if let Some(track) = state.tracks.get_mut(kind) {
                 let mut released = track.abort();
@@ -1064,7 +1090,7 @@ impl Presentation {
             used += input.len();
         }
         if let Some(pending) = state.mux.as_mut() {
-            *pending = BytesMut::new();
+            *pending = mux::Input::default();
         }
         state.used = used;
         state.ended = false;
@@ -1264,10 +1290,68 @@ mod tests {
             }],
             ..Default::default()
         };
-        let mut data = Vec::new();
-        moof.encode(&mut data).unwrap();
-        data.extend_from_slice(b"\0\0\0\x0emdatabcdef");
-        data
+        trim::encode_fragment(moof, b"abcdef").unwrap().to_vec()
+    }
+
+    #[test]
+    fn track_runs_address_payloads_across_boxes_in_decode_order() {
+        let source = Presentation::default();
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("audio".into(), track());
+        let build = |offsets: [Option<i32>; 3], payload: &[u8]| {
+            let mut moof = Moof::decode(&mut fragment(0).as_slice()).unwrap();
+            moof.traf[0].trun = offsets
+                .into_iter()
+                .map(|data_offset| Trun {
+                    data_offset,
+                    samples: TrunSamples::Inherited {
+                        count: 1,
+                        first_flags: None,
+                    },
+                })
+                .collect();
+            let mut bytes = vec![];
+            moof.encode(&mut bytes).unwrap();
+            for run in &mut moof.traf[0].trun {
+                if let Some(offset) = &mut run.data_offset {
+                    *offset += bytes.len() as i32 + 8;
+                }
+            }
+            bytes.clear();
+            moof.encode(&mut bytes).unwrap();
+            bytes.extend_from_slice(payload);
+            bytes
+        };
+        let single = b"\0\0\0\x0emdatabcdef";
+        for offsets in [
+            [Some(0), Some(1), Some(4)],
+            [Some(-1), Some(2), Some(4)],
+            [Some(0), Some(2), Some(5)],
+            [None, Some(2), Some(4)],
+        ] {
+            assert!(source.append("audio", &build(offsets, single)).is_none());
+            assert!(source.ranges("audio").is_empty());
+        }
+        let bytes = build(
+            [Some(11), None, Some(0)],
+            b"\0\0\0\x0amdatef\0\0\0\x0dmdat_abcd",
+        );
+        let (head, end) = bytes.split_at(bytes.len() - 13);
+        source.append("audio", head).unwrap();
+        assert!(source.ranges("audio").is_empty());
+        source.append("audio", end).unwrap();
+        let data = source.read("audio-0.m4s").unwrap().0;
+        assert!(data.ends_with(single));
+        assert!(source.remove("audio", 0.0, 1024.0 / 48000.0));
+        assert!(source
+            .read("audio-1024.m4s")
+            .unwrap()
+            .0
+            .ends_with(b"mdatef"));
     }
 
     #[test]
@@ -1275,7 +1359,7 @@ mod tests {
         let source = Presentation::default();
         {
             let mut state = source.0.lock().unwrap();
-            state.mux = Some(BytesMut::new());
+            state.mux = Some(mux::Input::default());
             for (id, kind) in [(1, "video"), (2, "audio")] {
                 let mut t = track();
                 let init = t.init.as_mut().unwrap();
@@ -1326,7 +1410,26 @@ mod tests {
             assert!(source.ranges("video").is_empty());
             assert_eq!(source.retained_bytes(), 8);
         }
-        for chunk in interleaved(2).chunks(7) {
+        let valid = interleaved(2);
+        let mut input = valid.as_slice();
+        let mut malformed = Moof::decode(&mut input).unwrap();
+        malformed.traf[1].tfhd.default_base_is_moof = false;
+        let mut bad = vec![];
+        malformed.encode(&mut bad).unwrap();
+        bad.extend_from_slice(input);
+        assert!(source.append("mux", &bad).is_none());
+        assert_eq!(source.retained_bytes(), 8);
+
+        // A complete header and partial mdat must not survive abort or seek.
+        let partial = &valid[..valid.len() - 1];
+        source.append("mux", partial).unwrap();
+        assert_eq!(source.retained_bytes(), 8 + partial.len());
+        source.abort("mux");
+        assert_eq!(source.retained_bytes(), 8);
+        source.append("mux", partial).unwrap();
+        assert!(source.reset());
+        assert_eq!(source.retained_bytes(), 8);
+        for chunk in valid.chunks(7) {
             source.append("mux", chunk).unwrap();
         }
         let audio = source.read("audio-0.m4s").unwrap().0;

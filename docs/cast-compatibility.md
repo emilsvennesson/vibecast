@@ -574,10 +574,15 @@ uses Symphonia to measure the final packet overlap. It accepts track IDs
 This path requires sized clusters, initialization metadata up to 1 MiB,
 increasing timestamps, a time base with numerator one and profile 0 for VP9.
 The [MP4 demultiplexer](../crates/vibecast-mse/src/mux.rs)
-uses track IDs and run offsets to split a shared media payload into
-independent DASH tracks. It requires a single mdat per moof, with explicit
-moof-relative offsets for the first run in each track. Each attached media
-element owns its presentation. Up to 32 sources can be attached per receiver
+splits a shared payload into independent DASH tracks. Both single-track
+and multiplexed buffers accept [one or more media-data boxes per fragment](https://www.w3.org/TR/mse-byte-stream-format-isobmff/#media-segments).
+The first run of each track needs an explicit moof-relative offset. When
+a fragment has multiple tracks, each track must set default-base-is-moof.
+Runs can arrive out of decode order, but must fit inside individual mdat
+payloads without overlapping. The parser waits for all referenced samples
+before publishing any track. DASH segments pack the runs in decode order.
+
+Each attached media element owns its presentation. Up to 32 sources can be attached per receiver
 with one active playback target. Detach unused sources by clearing the
 element's src. Revoking the object URL alone leaves its attachment intact.
 A new attachment using a revoked URL or an already attached source
