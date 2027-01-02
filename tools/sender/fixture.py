@@ -2038,6 +2038,19 @@ def exercise_cloud(cast, cast_port, origin, player):
         command(cast, "SET_CREDENTIALS", credentials="")
         command(cast, "LOAD_BY_ENTITY", entity="cleared")
         wait_for("cleared credentials", lambda: mc.status.title == "resolved-cleared")
+        command(cast, "LOAD_BY_ENTITY", entity="playlist")
+        wait_for("entity playlist", lambda: mc.status.title == "Episode 602"
+                 and mc.status.player_state == "PLAYING")
+        playlist = media_request(peer, "GET_STATUS")["status"][0]
+        assert playlist["currentItemId"] == 602 and playlist["currentTime"] >= 5
+        assert playlist["queueData"]["id"] == "catalogue"
+        command(cast, "LOAD_BY_ENTITY", "APP_ERROR", entity="invalid")
+        items = media_request(peer, "QUEUE_GET_ITEMS", "QUEUE_ITEMS", itemIds=[601,602,603])
+        assert [item["itemId"] for item in items["items"]] == [601,602,603]
+        assert "/audio.wav" not in json.dumps(items)
+        media_request(peer, "QUEUE_NEXT")
+        wait_for("next entity item", lambda: mc.status.title == "Episode 603")
+        assert mc.status.media_session_id == playlist["mediaSessionId"]
     print("PASS receiver queue, asynchronous pages, entity loads and isolated senders")
 
 

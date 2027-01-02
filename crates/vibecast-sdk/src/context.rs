@@ -96,6 +96,17 @@ pub struct StatusDelivery {
 pub trait PlaybackController: Send + Sync {
     /// Replace the current media and start loading it.
     async fn load(&self, media: PlaybackMedia);
+    /// Resolve and install a receiver-generated LOAD with queueData outside the media channel.
+    async fn load_queue(
+        &self,
+        _ctx: &AppContext,
+        _app: &dyn crate::AppSession,
+        _envelope: Value,
+    ) -> Result<(), crate::MediaResolveError> {
+        Err(crate::MediaResolveError::invalid_request(
+            "QUEUE_UNSUPPORTED",
+        ))
+    }
     /// Replace the decoder input for a pending seek without starting a new Cast item.
     async fn resume_seek(&self, _generation: i64, _media: PlaybackMedia) {}
     /// Enrich the active item without restarting playback. Missing fields are preserved.

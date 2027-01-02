@@ -7,6 +7,28 @@ mod controls;
 mod queue;
 use queue::{Action, Edit, Queue};
 use serde_json::{json, Value};
+/// A validated receiver playlist that can be resolved before replacing playback.
+pub struct PreparedQueue {
+    queue: Queue,
+    initial: LoadRequest,
+}
+
+impl PreparedQueue {
+    /// Receiver providers may assign stable item IDs.
+    pub fn from_receiver(request: QueueLoadRequest) -> Option<Self> {
+        if request.playback_rate.is_some_and(|rate| rate != 1.0) {
+            return None;
+        }
+        let (queue, initial) = Queue::from_load(request, true)?;
+        Some(Self { queue, initial })
+    }
+
+    /// The selected item, including the effective start time and track preferences.
+    pub fn initial(&self) -> &LoadRequest {
+        &self.initial
+    }
+}
+
 const LOADING_PLAYER_STATE: &str = "LOADING";
 
 // The tagged MediaRequest enum loses nested error paths. Diagnose only failed
@@ -457,6 +479,16 @@ impl MediaSession {
         self.clear_media();
         self.media_session_id += 1;
         self.idle_reason = None;
+    }
+
+    /// Install a resolved playlist without creating a pending sender media request.
+    pub fn begin_app_queue(&mut self, prepared: PreparedQueue) {
+        self.pending = None;
+        self.playback_rate = 1.0;
+        self.queue = prepared.queue;
+        self.media_session_id += 1;
+        self.begin_item(&prepared.initial);
+        self.publish_queue();
     }
 
     fn begin_item(&mut self, load: &LoadRequest) {
@@ -991,6 +1023,29 @@ mod tests {
         assert_ne!(at(17.)["supportedMediaCommands"].as_i64().unwrap() & 512, 0);
         assert!(at(22.)["breakStatus"].is_null());
         assert_eq!(at(23.)["media"]["duration"], 90.);
+    }
+
+    #[test]
+    fn receiver_queue_starts_at_selected_clip_and_advances_in_the_same_session() {
+        let request = serde_json::from_value(json!({"requestId":8,"startIndex":1,"items":[
+            {"itemId":4,"media":{"contentId":"first"}},
+            {"itemId":7,"media":{"contentId":"second"},"startTime":3,"playbackDuration":8},
+            {"itemId":9,"media":{"contentId":"last"},"autoplay":false}
+        ]}))
+        .unwrap();
+        let prepared = PreparedQueue::from_receiver(request).unwrap();
+        assert_eq!(prepared.initial().media.content_id, "second");
+        assert_eq!(prepared.initial().current_time, Some(3.0));
+        let mut session = MediaSession::new(Volume::default());
+        session.begin_app_queue(prepared);
+        let id = session.media_session_id;
+        assert_eq!(session.clip_end(), Some(11.0));
+        assert!(session.advance().is_none());
+        session.resolved();
+        let next = session.advance().unwrap();
+        assert_eq!(next.media.content_id, "last");
+        assert!(!next.autoplay);
+        assert_eq!(session.media_session_id, id);
     }
 
     #[test]

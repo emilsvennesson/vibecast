@@ -67,7 +67,35 @@ struct HubPlaybackController {
 impl PlaybackController for HubPlaybackController {
     async fn load(&self, mut media: PlaybackMedia) {
         let deferred = vast::schedule(&mut media).await;
-        self.send(AppPlaybackCommand::Load(media, deferred)).await;
+        self.send(AppPlaybackCommand::Load(media, deferred, None))
+            .await;
+    }
+
+    async fn load_queue(
+        &self,
+        ctx: &AppContext,
+        app: &dyn AppSession,
+        envelope: Value,
+    ) -> Result<(), MediaResolveError> {
+        let invalid = || MediaResolveError::invalid_request("INVALID_RECEIVER_QUEUE");
+        let mut data = envelope["queueData"].clone();
+        if !data.is_object() {
+            return Err(invalid());
+        }
+        data["requestId"] = envelope["requestId"].clone();
+        let request = serde_json::from_value(data).map_err(|_| invalid())?;
+        let queue = cast_media::PreparedQueue::from_receiver(request).ok_or_else(invalid)?;
+        let mut media = app
+            .resolve_sender_load(ctx, queue.initial(), envelope)
+            .await?;
+        let deferred = vast::schedule(&mut media).await;
+        self.send(AppPlaybackCommand::Load(
+            media,
+            deferred,
+            Some(Box::new(queue)),
+        ))
+        .await;
+        Ok(())
     }
 
     async fn resume_seek(&self, generation: i64, media: PlaybackMedia) {
@@ -215,7 +243,11 @@ fn receiver_error(failure: &MediaResolveError, request_id: i64) -> Option<Value>
 }
 
 enum AppPlaybackCommand {
-    Load(PlaybackMedia, vast::Deferred),
+    Load(
+        PlaybackMedia,
+        vast::Deferred,
+        Option<Box<cast_media::PreparedQueue>>,
+    ),
     Resume(PlaybackMedia, i64),
     Metadata(String, MediaMetadata),
     Information(Box<MediaInfo>, bool),
@@ -1493,7 +1525,7 @@ impl DeviceHub {
         };
 
         match command {
-            AppPlaybackCommand::Load(media, _) | AppPlaybackCommand::Resume(media, _)
+            AppPlaybackCommand::Load(media, ..) | AppPlaybackCommand::Resume(media, _)
                 if media.streams.is_empty() =>
             {
                 tracing::warn!(%session_id, "app tried to load media without streams");
@@ -1527,10 +1559,14 @@ impl DeviceHub {
                 session.refill.as_mut().unwrap().decoder_start = Some(payload.start_time);
                 self.load_player(&session_id, payload).await;
             }
-            AppPlaybackCommand::Load(media, deferred) => {
+            AppPlaybackCommand::Load(media, deferred, queue) => {
                 session.queue_epoch += 1;
                 session.cancel_load().await;
-                session.coordinator.begin_app_load();
+                if let Some(queue) = queue {
+                    session.coordinator.begin_app_queue(*queue);
+                } else {
+                    session.coordinator.begin_app_load();
+                }
                 self.start_resolved_media(&session_id, 0, media, None, deferred)
                     .await;
             }

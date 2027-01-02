@@ -290,8 +290,14 @@ submission to the player. Follow MEDIA_STATUS for actual playback. Credentials
 are untrusted input scoped to one sender connection. Empty credentials clear
 them. The sender fixture tests local Cast messages, including a rejected
 update and a second sender. Google Assistant account linking and credential
-refresh remain unverified. A QueueBase result with items currently returns
-APP_ERROR on this channel. Regular LOAD supports receiver-managed queues.
+refresh remain unverified.
+
+When QueueBase initializes a playlist, the native queue selects the initial
+item and validates all item IDs before calling the LOAD interceptor. The
+current playlist stays active until the replacement resolves. The sender
+test checks the start position, rejection of duplicate IDs, item lookup and
+a second sender advancing within the same media session. Receiver-created
+playlists on this channel start at normal playback speed.
 
 ### Remaining audit checks
 

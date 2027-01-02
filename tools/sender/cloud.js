@@ -16,6 +16,11 @@ async function page(ids) {
 }
 class Collection extends f.QueueBase {
   async initialize(request) {
+    if (request.media?.entity === "resolved-playlist")
+      return new f.messages.QueueData("catalogue", "Catalogue", "", "REPEAT_OFF",
+        await page([601,602,603]), 1, 5);
+    if (request.media?.entity === "resolved-invalid")
+      return new f.messages.QueueData("bad", "", "", "REPEAT_OFF", await page([604,604]), 0);
     if (request.queueData?.id === "preparation") {
       trace.length = 0;
       const items = await page([401,402]);

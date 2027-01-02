@@ -315,8 +315,14 @@ fn valid_command(data: &Value) -> bool {
 impl Session {
     async fn command(&self, ctx: &AppContext, data: &Value) -> Result<(), MediaResolveError> {
         let event = json!({"type":"command","senderId":ctx.sender_id(),"data":data});
-        let (result, bytes) = self.dispatch_bytes(ctx, event).await?;
+        let (mut result, bytes) = self.dispatch_bytes(ctx, event).await?;
         if data["type"] == "LOAD_BY_ENTITY" {
+            if let Some(playlist) = result.get_mut("playlist") {
+                return ctx
+                    .playback_controller()
+                    .load_queue(ctx, self, playlist.take())
+                    .await;
+            }
             let resolved = media(ctx, result, None, bytes.map(inline_source), &self.0.origin)?;
             ctx.playback_controller().load(resolved).await;
         } else if result["accepted"] != true {

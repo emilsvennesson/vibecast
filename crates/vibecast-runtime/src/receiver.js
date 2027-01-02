@@ -515,7 +515,7 @@
     if (request.shuffle !== undefined) load.queueData = {shuffle:request.shuffle,
       repeatMode:request.shuffle ? "REPEAT_ALL_AND_SHUFFLE" : "REPEAT_OFF"};
     const initialized = await queue.initialize(load);
-    if (initialized.queueData?.items?.length) return {};
+    if (initialized.queueData?.items?.length) return {playlist:initialized};
     const id = "receiver-load-" + nextLoad++;
     const prepared = await senderLoad(initialized,senderId,id);
     // Keep an interceptor's signed contentId private, even for ID-only streams.
