@@ -40,7 +40,8 @@ def checkout(path, suite):
     clips += ["encrypted-media/content/audio_aac-lc_128k_enc_dashinit.mp4",
               "encrypted-media/content/video_512x288_h264-360k_enc_dashinit.mp4"]
     if suite == "encrypted-media":
-        clips.append("encrypted-media/content/content-metadata.js")
+        clips += ["encrypted-media/content/content-metadata.js",
+                  "encrypted-media/content/audio_aac-lc_128k_dashinit.mp4"]
     missing = [clip for clip in clips if not (path / clip).exists()]
     if missing:
         subprocess.run(["git", "checkout-index", "--ignore-skip-worktree-bits", "--", *missing],

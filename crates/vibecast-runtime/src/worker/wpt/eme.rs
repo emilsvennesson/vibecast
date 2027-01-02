@@ -5,7 +5,10 @@ use base64::{
 };
 use tokio::sync::{mpsc, Mutex};
 use vibecast_eme::{
-    backend::{Backend, CloseReason, Connection, Failure, Operation, Outcome, Reply, SessionEvent},
+    backend::{
+        Backend, CloseReason, Connection, Failure, KeyStatus, Operation, Outcome, Reply,
+        SessionEvent,
+    },
     Profile,
 };
 
@@ -56,6 +59,14 @@ impl Connection for Port {
         let result = match op {
             Operation::CreateMediaKeys { .. } | Operation::SetMediaKeys { .. } => Outcome::Done,
             Operation::SetServerCertificate { .. } => Outcome::Certificate(false),
+            // The synthetic output has no HDCP capability.
+            Operation::GetStatusForPolicy {
+                min_hdcp_version, ..
+            } => Outcome::Policy(if min_hdcp_version.is_empty() {
+                KeyStatus::Usable
+            } else {
+                KeyStatus::OutputRestricted
+            }),
             Operation::GenerateRequest {
                 handle,
                 init_data_type,

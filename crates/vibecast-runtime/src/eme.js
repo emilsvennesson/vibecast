@@ -8,6 +8,7 @@
   const elements = new WeakMap(), attaching = new WeakSet(), owners = new WeakMap();
   let nextRequest = 1, nextHandle = 1;
   const fail = name => name === "TypeError" ? TypeError("Invalid CDM input") :
+    name === "QuotaExceededError" ? new QuotaExceededError("Player CDM quota exceeded") :
     new DOMException("Player CDM operation failed",name);
   function finish(id,outcome) {
     const entry = pending.get(id);
