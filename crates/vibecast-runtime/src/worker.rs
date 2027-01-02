@@ -505,7 +505,7 @@ async fn prepare(
                             continue;
                         }
                         active = Some(ctx);
-                        (input, body, Some(reply))
+                        (input, body.map(bytes::Bytes::from), Some(reply))
                     }
                     Err((event, bytes)) => (event, bytes, None),
                 };
@@ -770,7 +770,7 @@ fn navigate(
 }
 
 impl Page {
-    fn dispatch(&self, input: String, body: Option<Vec<u8>>) -> Result<()> {
+    fn dispatch(&self, input: String, body: Option<bytes::Bytes>) -> Result<()> {
         self.prepare_worker()?;
         self.run(|ctx| {
             let dispatch: Function = ctx.globals().get("__dispatch")?;

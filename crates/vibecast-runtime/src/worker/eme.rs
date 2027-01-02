@@ -73,7 +73,7 @@ pub(super) struct Documents {
 }
 
 impl Host {
-    pub(super) async fn next_event(&self) -> (String, Option<Vec<u8>>) {
+    pub(super) async fn next_event(&self) -> (String, Option<bytes::Bytes>) {
         let frames = self
             .eme
             .frames

@@ -9,7 +9,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-type Event = (u32, String, Option<Vec<u8>>, bool);
+type Event = (u32, String, Option<bytes::Bytes>, bool);
 const BINARY_LIMIT: usize = 16 * 1024 * 1024;
 
 const CACHE_ITEM_LIMIT: usize = 512 * 1024;
@@ -62,7 +62,7 @@ impl Requests {
         !self.pending.borrow().is_empty()
     }
 
-    pub(super) async fn next(&self) -> (String, Option<Vec<u8>>) {
+    pub(super) async fn next(&self) -> (String, Option<bytes::Bytes>) {
         loop {
             let (id, event, bytes, done) =
                 self.rx.lock().await.recv().await.expect("host owns sender");
@@ -374,12 +374,24 @@ async fn read(
             } else if capture.is_some() {
                 bytes.extend_from_slice(&chunk);
             }
-            // Bound queued bytes even when a server sends a very large chunk.
-            for part in chunk.chunks(64 * 1024) {
-                let event = json!({"type":"xhr","id":id}).to_string();
-                tx.send((id, event, Some(part.to_vec()), false))
+            // Forward normal network chunks directly. Split oversized bodies
+            // into independent allocations so one queued part cannot pin them.
+            const MAX_PART: usize = 64 * 1024;
+            if chunk.is_empty() {
+                continue;
+            }
+            let event = json!({"type":"xhr","id":id}).to_string();
+            if chunk.len() <= MAX_PART {
+                tx.send((id, event, Some(chunk), false))
                     .await
                     .map_err(|_| Error::Closed)?;
+            } else {
+                for part in chunk.chunks(MAX_PART) {
+                    let bytes = bytes::Bytes::copy_from_slice(part);
+                    tx.send((id, event.clone(), Some(bytes), false))
+                        .await
+                        .map_err(|_| Error::Closed)?;
+                }
             }
             continue;
         }
@@ -414,4 +426,33 @@ async fn read(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+
+    #[tokio::test]
+    async fn binary_events_share_small_responses_and_bound_large_ones() {
+        for size in [65536, 65537] {
+            let input = Bytes::from(vec![42; size]);
+            let response = http::Response::new(input.clone());
+            let (tx, mut rx) = mpsc::channel(3);
+            read(response.into(), 1, true, None, false, &tx, None)
+                .await
+                .unwrap();
+            assert!(rx.try_recv().unwrap().2.is_none()); // headers
+            let first = rx.try_recv().unwrap().2.unwrap();
+            assert_eq!(first, input[..65536]);
+            if size == 65536 {
+                assert_eq!(first.as_ptr(), input.as_ptr());
+            } else {
+                let tail = rx.try_recv().unwrap().2.unwrap();
+                assert_eq!(tail, input[65536..]);
+                assert!(first.is_unique() && tail.is_unique());
+            }
+            assert!(rx.is_empty());
+        }
+    }
 }
