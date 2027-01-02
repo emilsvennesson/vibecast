@@ -42,8 +42,14 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copy(lib, package)
     info = Path(tmp) / f"cast_receiver-{version}.dist-info"
     info.mkdir()
+    license_id = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["license"]
+    licenses = info / "licenses"
+    licenses.mkdir()
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copy(root / name, licenses)
     (info / "METADATA").write_text(
-        f"Metadata-Version: 2.1\nName: cast-receiver\nVersion: {version}\nRequires-Python: >=3.11\n")
+        f"Metadata-Version: 2.4\nName: cast-receiver\nVersion: {version}\nRequires-Python: >=3.11\n"
+        f"License-Expression: {license_id}\nLicense-File: LICENSE\nLicense-File: NOTICE\n")
     (info / "WHEEL").write_text(
         f"Wheel-Version: 1.0\nGenerator: cast-receiver\nRoot-Is-Purelib: false\nTag: py3-none-{tag}\n")
     run(sys.executable, "-m", "wheel", "pack", tmp, "-d", out)
