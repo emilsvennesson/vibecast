@@ -35,9 +35,8 @@ impl Resolution {
         app: &dyn vibecast_sdk::AppSession,
         ctx: &vibecast_sdk::AppContext,
     ) {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        let mut resolver = vast::Resolver::new(&ctx.receiver.capabilities, &mut self.failures);
         let mut next = 0;
-        let mut remaining = 64;
         for (br, clips) in &mut self.groups {
             let intercepted = app
                 .resolve_break_clips(ctx, br.clone(), std::mem::take(clips))
@@ -50,18 +49,7 @@ impl Resolution {
                 let (Some(id), Some(key)) = (br["id"].as_str(), clip["id"].as_str()) else {
                     continue;
                 };
-                if remaining == 0 || tokio::time::Instant::now() >= deadline {
-                    continue;
-                }
-                let mut generated = vast::resolve(
-                    request,
-                    &ctx.receiver.capabilities,
-                    deadline,
-                    &mut self.failures,
-                )
-                .await;
-                generated.truncate(remaining);
-                remaining -= generated.len();
+                let mut generated = resolver.resolve(request).await;
                 for item in &mut generated {
                     loop {
                         let name = format!("GENERATED:{next}");

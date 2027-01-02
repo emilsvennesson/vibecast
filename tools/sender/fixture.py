@@ -85,6 +85,14 @@ class Origin(BaseHTTPRequestHandler):
             self.server.beacons.append(self.path)
             body = b"{}"
         elif self.path == "/schedule.xml":
+            def spot(title, sequence=""):
+                return f"""<Ad {sequence}><InLine><AdTitle>{title}</AdTitle>
+                  <Impression>{root}/track/{title}</Impression>
+                  <Creatives><Creative><Linear skipoffset="0%"><Duration>00:01:00</Duration>
+                    <MediaFiles><MediaFile type="audio/wav">{root}/second.wav</MediaFile></MediaFiles>
+                  </Linear></Creative></Creatives></InLine></Ad>"""
+
+            last = spot("last", 'sequence="3"')
             mime = "application/xml"
             body = f"""<v:VMAP xmlns:v="http://www.iab.net/videosuite/vmap">
               <v:AdBreak timeOffset="start" breakId="intro" breakType="linear">
@@ -108,11 +116,19 @@ class Origin(BaseHTTPRequestHandler):
                   </TrackingEvents>
                 </Linear></Creative></Creatives></InLine></Ad></VAST></v:VASTAdData></v:AdSource>
               </v:AdBreak>
-              <v:AdBreak timeOffset="00:00:45" breakId="empty" breakType="linear">
-                <v:AdSource><v:VASTAdData><VAST><Ad><Wrapper>
-                  <Error>{root}/track/wrapper-empty-[ERRORCODE]</Error>
-                  <VASTAdTagURI>{root}/empty.xml</VASTAdTagURI>
-                </Wrapper></Ad></VAST></v:VASTAdData></v:AdSource>
+              <v:AdBreak timeOffset="00:00:45" breakId="pod" breakType="linear">
+                <v:AdSource><v:VASTAdData><VAST>
+                  {last}
+                  {spot("replacement")}
+                  <Ad sequence="2"><Wrapper fallbackOnNoAd="true">
+                    <Error>{root}/track/wrapper-empty-[ERRORCODE]</Error>
+                    <VASTAdTagURI>{root}/empty.xml</VASTAdTagURI>
+                  </Wrapper></Ad>
+                  <Ad sequence="1"><Wrapper>
+                    <Impression>{root}/track/first-wrapper</Impression>
+                    <VASTAdTagURI>{root}/spot.xml</VASTAdTagURI>
+                  </Wrapper></Ad>
+                </VAST></v:VASTAdData></v:AdSource>
               </v:AdBreak>
               <v:AdBreak timeOffset="00:00:50" breakId="failed" breakType="linear">
                 <v:AdSource><v:VASTAdData><VAST><Ad><Wrapper>
@@ -864,12 +880,26 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
             if index == 1:
                 assert not breaks[2]["isWatched"]
             expected.extend(["25", "50", "75", "half-second", "90", "end"])
-        for target, event in [(47, "empty-303"), (52, "failed-405")]:
-            media_request(peer, "SEEK", currentTime=target)
-            wait_for("programme after failed ad", lambda: playing(None) and
-                     target <= status(cast)["currentTime"] < target + 4)
-            assert "/track/" not in json.dumps(status(peer))
-            expected.extend([event, "wrapper-" + event])
+        media_request(peer, "SEEK", currentTime=47)
+        pod = ["GENERATED:3", "GENERATED:4", "GENERATED:5"]
+        for clip_id, title in zip(pod, ["Sample", "replacement", "last"]):
+            wait_for("mixed VAST pod", lambda: playing(clip_id))
+            entry = status(peer)
+            assert entry["breakStatus"]["breakId"] == "pod"
+            assert entry["media"]["breaks"][3]["breakClipIds"] == pod
+            clips = {clip["id"]: clip for clip in entry["media"]["breakClips"]}
+            assert clips[clip_id]["title"] == title
+            assert "/track/" not in json.dumps(entry)
+            media_request(peer, "SKIP_AD")
+        wait_for("programme after mixed pod", lambda: playing(None) and
+                 47 <= status(cast)["currentTime"] < 50)
+        expected.extend(["empty-303", "wrapper-empty-303", "first-wrapper", "inline", "start",
+                         "skip", "replacement", "last"])
+        media_request(peer, "SEEK", currentTime=52)
+        wait_for("programme after failed ad", lambda: playing(None) and
+                 52 <= status(cast)["currentTime"] < 56)
+        assert "/track/" not in json.dumps(status(peer))
+        expected.extend(["failed-405", "wrapper-failed-405"])
         urls = sorted("/track/" + key + ("?ok" if dynamic else "") for key in expected)
         wait_for("VAST tracking", lambda: len(origin.beacons) >= len(urls))
         assert sorted(origin.beacons) == urls, origin.beacons

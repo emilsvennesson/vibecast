@@ -624,79 +624,173 @@ fn linear(ad: Node<'_, '_>, caps: &PlayerCapabilities, wrappers: &Tracking) -> R
     })
 }
 
-// Keep one deadline across the entire break, including wrapper requests.
-pub(super) async fn resolve(
-    mut request: Value,
-    caps: &PlayerCapabilities,
+fn flag(node: Node<'_, '_>, name: &str, default: bool) -> bool {
+    match node.attribute(name) {
+        Some("true" | "1") => true,
+        Some("false" | "0") => false,
+        _ => default,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rules {
+    depth: u8,
+    multiple: bool,
+    follow: bool,
+}
+
+// All sources in a break share one deadline and bounded work, including
+// failed wrappers that yield no clips. Tracking belongs to one branch only.
+pub(super) struct Resolver<'a> {
+    caps: &'a PlayerCapabilities,
+    failures: &'a mut Vec<String>,
     deadline: tokio::time::Instant,
-    failures: &mut Vec<String>,
-) -> Vec<Ad> {
-    let mut wrappers = Tracking::default();
-    let mut depth = 0;
-    let failure = loop {
-        let xml = match tokio::time::timeout_at(deadline, response(&request)).await {
-            Ok(Ok(xml)) if xml.trim().is_empty() => break Failure::NoAd,
-            Ok(Ok(xml)) => xml,
-            Ok(Err(err)) => break err,
-            Err(_) => break Failure::Timeout,
+    requests: usize,
+    remaining: usize,
+}
+
+impl<'a> Resolver<'a> {
+    pub(super) fn new(caps: &'a PlayerCapabilities, failures: &'a mut Vec<String>) -> Self {
+        Self {
+            caps,
+            failures,
+            deadline: tokio::time::Instant::now() + Duration::from_secs(8),
+            requests: MAX_ADS,
+            remaining: MAX_ADS,
+        }
+    }
+
+    pub(super) async fn resolve(&mut self, request: Value) -> Vec<Ad> {
+        self.document(
+            request,
+            Tracking::default(),
+            Rules {
+                depth: 0,
+                multiple: true,
+                follow: true,
+            },
+        )
+        .await
+    }
+
+    async fn document(&mut self, request: Value, mut tracking: Tracking, rules: Rules) -> Vec<Ad> {
+        if self.remaining == 0 || self.requests == 0 || tokio::time::Instant::now() >= self.deadline
+        {
+            return vec![];
+        }
+        self.requests -= 1;
+        let xml = match tokio::time::timeout_at(self.deadline, response(&request))
+            .await
+            .unwrap_or(Err(Failure::Timeout))
+        {
+            Ok(xml) => xml,
+            Err(code) => {
+                tracking.errors.report(code, self.failures);
+                return vec![];
+            }
         };
         let Some(doc) = parse(&xml) else {
-            break Failure::Xml;
+            let code = if xml.trim().is_empty() {
+                Failure::NoAd
+            } else {
+                Failure::Xml
+            };
+            tracking.errors.report(code, self.failures);
+            return vec![];
         };
         let root = doc.root_element();
         if root.tag_name().name() != "VAST" {
-            break Failure::Schema;
+            tracking.errors.report(Failure::Schema, self.failures);
+            return vec![];
         }
-        let mut ads: Vec<_> = root
+        let mut pod = vec![];
+        let mut singles = vec![];
+        for ad in root
             .children()
             .filter(|n| n.tag_name().name() == "Ad")
             .take(MAX_ADS)
-            .collect();
-        if ads.is_empty() {
-            wrappers.errors.collect(root);
-            break Failure::NoAd;
-        }
-        ads.sort_by_key(|n| number(*n, "sequence"));
-        let mut clips = vec![];
-        let mut wrapper = None;
-        for ad in ads {
-            if let Some(inline) = child(ad, "InLine") {
-                match linear(inline, caps, &wrappers) {
-                    Ok(clip) => {
-                        clips.push(clip);
-                        if ad.attribute("sequence").is_none() {
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        let mut errors = wrappers.errors.clone();
-                        errors.collect(inline);
-                        errors.report(err, failures);
-                    }
-                }
-            } else if wrapper.is_none() {
-                wrapper = child(ad, "Wrapper");
+        {
+            if !rules.follow && child(ad, "Wrapper").is_some() {
+                continue;
+            }
+            if ad.attribute("sequence").is_none() {
+                singles.push(ad);
+            } else if rules.multiple && number(ad, "sequence") > 0 {
+                pod.push(ad);
             }
         }
-        if !clips.is_empty() {
-            return clips;
+        if pod.is_empty() && singles.is_empty() {
+            tracking.errors.collect(root);
+            tracking.errors.report(Failure::NoAd, self.failures);
+            return vec![];
         }
-        let Some(w) = wrapper else { return clips };
-        wrappers.errors.collect(w);
-        if depth == 5 {
-            break Failure::Limit;
+        let mut singles = singles.into_iter();
+        if pod.is_empty() {
+            for ad in singles {
+                let clips = self.entry(ad, &tracking, rules).await;
+                if !clips.is_empty() || !rules.multiple {
+                    return clips;
+                }
+            }
+            return vec![];
         }
-        let Some(url) = text(w, "VASTAdTagURI") else {
-            break Failure::Wrapper;
-        };
-        let linear =
-            child(w, "Creatives").and_then(|c| c.children().find_map(|n| child(n, "Linear")));
-        wrappers.collect(w, linear);
-        request = json!({"adTagUrl":url});
-        depth += 1;
-    };
-    wrappers.errors.report(failure, failures);
-    vec![]
+        pod.sort_by_key(|ad| number(*ad, "sequence"));
+        pod.dedup_by_key(|ad| number(*ad, "sequence"));
+        let mut clips = vec![];
+        for ad in pod {
+            if self.remaining == 0 || tokio::time::Instant::now() >= self.deadline {
+                break;
+            }
+            let mut selected = self.entry(ad, &tracking, rules).await;
+            if selected.is_empty()
+                && child(ad, "Wrapper").is_none_or(|w| flag(w, "fallbackOnNoAd", false))
+            {
+                for fallback in singles.by_ref() {
+                    selected = self.entry(fallback, &tracking, rules).await;
+                    if !selected.is_empty() {
+                        break;
+                    }
+                }
+            }
+            clips.extend(selected);
+        }
+        clips
+    }
+
+    async fn entry(&mut self, ad: Node<'_, '_>, parent: &Tracking, rules: Rules) -> Vec<Ad> {
+        if let Some(inline) = child(ad, "InLine") {
+            match linear(inline, self.caps, parent) {
+                Ok(clip) => {
+                    self.remaining -= 1;
+                    return vec![clip];
+                }
+                Err(err) => {
+                    let mut errors = parent.errors.clone();
+                    errors.collect(inline);
+                    errors.report(err, self.failures);
+                }
+            }
+        } else if let Some(w) = child(ad, "Wrapper") {
+            let mut tracking = parent.clone();
+            tracking.errors.collect(w);
+            if rules.depth == 5 {
+                tracking.errors.report(Failure::Limit, self.failures);
+            } else if let Some(url) = text(w, "VASTAdTagURI") {
+                let linear = child(w, "Creatives")
+                    .and_then(|c| c.children().find_map(|n| child(n, "Linear")));
+                tracking.collect(w, linear);
+                let next = Rules {
+                    depth: rules.depth + 1,
+                    multiple: flag(w, "allowMultipleAds", false),
+                    follow: flag(w, "followAdditionalWrappers", true),
+                };
+                return Box::pin(self.document(json!({"adTagUrl":url}), tracking, next)).await;
+            } else {
+                tracking.errors.report(Failure::Wrapper, self.failures);
+            }
+        }
+        vec![]
+    }
 }
 
 #[cfg(test)]
@@ -706,13 +800,7 @@ mod tests {
 
     async fn resolve_fixture(request: Value, caps: &PlayerCapabilities) -> (Vec<Ad>, Vec<String>) {
         let mut errors = vec![];
-        let clips = resolve(
-            request,
-            caps,
-            tokio::time::Instant::now() + Duration::from_secs(8),
-            &mut errors,
-        )
-        .await;
+        let clips = Resolver::new(caps, &mut errors).resolve(request).await;
         (clips, errors)
     }
 
@@ -763,6 +851,98 @@ mod tests {
         assert_eq!(
             resolve_fixture(request.clone(), &caps).await.0[0].clip["contentId"],
             "https://example.org/uhd"
+        );
+    }
+
+    #[tokio::test]
+    async fn wrapper_policy_controls_nested_pods_and_tracking_scope() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let body = format!(
+            r#"<VAST>
+            <Ad sequence="2"><InLine><AdTitle>B</AdTitle><Creatives><Creative><Linear>
+              <Duration>00:00:02</Duration><MediaFiles><MediaFile type="audio/wav">{base}/b</MediaFile></MediaFiles>
+            </Linear></Creative></Creatives></InLine></Ad>
+            <Ad sequence="1"><Wrapper><VASTAdTagURI>{base}/nested</VASTAdTagURI></Wrapper></Ad>
+            <Ad><InLine><AdTitle>C</AdTitle><Creatives><Creative><Linear>
+              <Duration>00:00:02</Duration><MediaFiles><MediaFile type="audio/wav">{base}/c</MediaFile></MediaFiles>
+            </Linear></Creative></Creatives></InLine></Ad>
+        </VAST>"#
+        );
+        Mock::given(path("/pod"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(3)
+            .mount(&server)
+            .await;
+        Mock::given(path("/nested"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(VAST))
+            .expect(1)
+            .mount(&server)
+            .await;
+        for (attr, expected) in [
+            ("", vec!["C"]),
+            (r#"allowMultipleAds="true""#, vec!["Spot", "B"]),
+            (
+                r#"allowMultipleAds="1" followAdditionalWrappers="0""#,
+                vec!["B"],
+            ),
+        ] {
+            let xml = format!(
+                r#"<VAST><Ad><Wrapper {attr}>
+              <Impression>{base}/seen</Impression><VASTAdTagURI>{base}/pod</VASTAdTagURI>
+            </Wrapper></Ad></VAST>"#
+            );
+            let (mut clips, errors) =
+                resolve_fixture(json!({"adsResponse": xml}), &PlayerCapabilities::default()).await;
+            assert!(errors.is_empty());
+            assert_eq!(
+                clips
+                    .iter()
+                    .map(|ad| ad.clip["title"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for ad in &mut clips {
+                assert_eq!(
+                    ad.tracking.report(PlayerState::Playing, 0., false),
+                    [format!("{base}/seen")]
+                );
+                assert!(ad
+                    .tracking
+                    .report(PlayerState::Playing, 0., false)
+                    .is_empty());
+            }
+        }
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn fallback_is_consumed_once_and_only_when_permitted() {
+        let single = VAST
+            .strip_prefix("<VAST>")
+            .unwrap()
+            .strip_suffix("</VAST>")
+            .unwrap();
+        let xml = format!(
+            r#"<VAST>
+            <Ad sequence="1"><Wrapper fallbackOnNoAd="false"><Error>https://example.org/a</Error></Wrapper></Ad>
+            <Ad sequence="2"><Wrapper fallbackOnNoAd="true"><Error>https://example.org/b</Error></Wrapper></Ad>
+            <Ad sequence="3"><InLine><Error>https://example.org/c</Error></InLine></Ad>
+            {single}
+        </VAST>"#
+        );
+        let (clips, errors) =
+            resolve_fixture(json!({"adsResponse":xml}), &PlayerCapabilities::default()).await;
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].clip["title"], "Spot");
+        assert_eq!(
+            errors,
+            [
+                "https://example.org/a",
+                "https://example.org/b",
+                "https://example.org/c"
+            ]
         );
     }
 

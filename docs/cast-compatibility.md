@@ -497,9 +497,17 @@ Explicit breaks take precedence over coincident repeats. The limit is
 64 breaks per VMAP schedule. An unbounded live stream still needs explicit
 clock positions.
 
-The resolver handles
-linear creatives, sequenced inline ads and a chain of up to five wrappers.
-It filters declared media codecs and dimensions against the player profile,
+The resolver orders [VAST ad pods](https://iabtechlab.com/wp-content/uploads/2022/09/VAST_4.3.pdf#page=38)
+by sequence number across inline ads and wrappers. Standalone ads are
+reserved for substitutions when a pod entry fails during resolution.
+Each substitute is used at most once. A wrapper must opt into substitution
+with `fallbackOnNoAd`. Its response can supply a pod with `allowMultipleAds`,
+and `followAdditionalWrappers` controls further requests. Each resulting
+clip inherits tracking from its own wrapper chain. Each resolution job
+allows eight seconds, 64 documents and 64 generated clips. Each chain
+allows five wrappers.
+
+The resolver filters declared media codecs and dimensions against the player profile,
 then ranks candidates by resolution and bitrate. A failed open can try up
 to seven alternatives with fresh load IDs before advancing to the next ad.
 If a candidate has a fallback, an end report at zero before half the
@@ -546,7 +554,8 @@ resumption, URL privacy and duplicate player reports.
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed receiver error events and additional tracking macros.
-- Handle mixed wrapper pods, fallback creatives, duration-based overlap
+- Handle substitution after the player exhausts all renditions of a pod
+  entry, multiple linear creatives within one ad, duration-based overlap
   between distinct break positions and codec level constraints.
 
 ### Tracks and live media
