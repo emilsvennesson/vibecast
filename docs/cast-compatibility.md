@@ -543,7 +543,9 @@ data on attachment, stops with ten continuous seconds ahead and resumes
 below five seconds. A sealed presentation with a continuous tail to its
 end also stops requesting data. Detachment clears streaming before
 `sourceclose`. These thresholds are receiver policy. They do not measure
-the downstream player's decoder buffer. Dedicated workers remain unsupported.
+the downstream player's decoder buffer. Dedicated workers and transferable
+`MediaSourceHandle` objects remain unsupported. The runtime exposes empty
+`textTracks` lists for MSE. It does not parse in-band text tracks.
 
 The current engine supports one audio track and one video track.
 `AudioTrack.enabled` and `VideoTrack.selected` control which tracks appear

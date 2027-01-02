@@ -15,13 +15,48 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   const fire = (target,type) => dispatch(target,new Event(type));
   const invalidState = () => new DOMException("Invalid media state","InvalidStateError");
   const queue = (target,type) => Promise.resolve().then(()=>fire(target,type));
+  // Web IDL exposes enumerable members on prototypes and non-enumerable
+  // interface objects on the window. Handler slots belong to each instance.
+  function expose(Type,events=[]) {
+    Object.defineProperty(globalThis,Type.name,{value:Type,writable:true,configurable:true});
+    for (const key of Object.getOwnPropertyNames(Type.prototype)) {
+      if (key !== "constructor") Object.defineProperty(Type.prototype,key,{enumerable:true});
+    }
+    for (const event of events) {
+      const handlers = new WeakMap();
+      const key = "on"+event;
+      const slot = {
+        get [key]() {
+          if (!(this instanceof Type)) throw TypeError();
+          return handlers.get(this) ?? null;
+        },
+        set [key](fn) {
+          if (!(this instanceof Type)) throw TypeError();
+          if (typeof fn === "function") handlers.set(this,fn);
+          else handlers.delete(this);
+        },
+      };
+      Object.defineProperty(Type.prototype,key,Object.getOwnPropertyDescriptor(slot,key));
+    }
+  }
+  const internal = Symbol(), items = Symbol();
   class SourceBufferList extends EventTarget {
-    length = 0;
+    constructor(key = null) {
+      super();
+      if (key !== internal) throw TypeError("Illegal constructor");
+      this[items] = [];
+    }
+    get length() { return this[items].length; }
     get [Symbol.toStringTag]() { return "SourceBufferList"; }
     [Symbol.iterator]() { return Array.prototype.values.call(this); }
   }
   function changeList(list,index,count,...buffers) {
-    Array.prototype.splice.call(list,index,count,...buffers);
+    const previous = list.length;
+    list[items].splice(index,count,...buffers);
+    for (let i = previous; i < list.length; i++) {
+      Object.defineProperty(list,i,{configurable:true,enumerable:true,get:()=>list[items][i]});
+    }
+    for (let i = list.length; i < previous; i++) delete list[i];
     queue(list,buffers.length ? "addsourcebuffer" : "removesourcebuffer");
   }
   const last = r => r.end(r.length-1);
@@ -87,7 +122,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     load(el,source.id,source.duration,source.refill);
     source.refill = null;
   }
-  const liveRange = Symbol();
+  const liveRange = Symbol(), state = Symbol();
   function updateSeekable(source) {
     const el = source.element;
     const {duration,buffered} = el;
@@ -137,7 +172,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     #removing = false;
     #pending = 0;
     #generation = 0;
-    updating = false;
+    #updating = false;
+    get updating() { return this.#updating; }
     [snapshot] = ranges();
     get [Symbol.toStringTag]() { return "SourceBuffer"; }
     get buffered() {
@@ -148,6 +184,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     #offset = 0;
     get mode() { return this.#mode; }
     set mode(value) {
+      if (!(#mode in this)) throw TypeError();
       const mode = `${value}`;
       if (mode !== "segments" && mode !== "sequence") return;
       this.#check();
@@ -181,8 +218,9 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       if (!(end > this.#start)) throw TypeError();
       this.#end = end;
     }
-    constructor(source,kind) {
+    constructor(key = null,source,kind) {
       super();
+      if (key !== internal) throw TypeError("Illegal constructor");
       this.source = source;
       this.kind = kind;
     }
@@ -209,7 +247,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       pending -= this.#pending;
       this.#pending = 0;
       if (this.updating) {
-        this.updating = false;
+        this.#updating = false;
         queue(this,"abort");
         queue(this,"updateend");
       }
@@ -260,7 +298,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
     #reopen() {
       if (this.source.readyState === "ended") {
-        this.source.readyState = "open";
+        this.source[state] = "open";
         this.source.element.networkState = HTMLMediaElement.NETWORK_LOADING;
         queue(this.source,"sourceopen");
       }
@@ -268,7 +306,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     #update(action) {
       const source = this.source, generation = this.#generation;
       this.#reopen();
-      this.updating = true;
+      this.#updating = true;
       Promise.resolve().then(() => {
         // A synchronous abort cancels the work, not the queued event.
         fire(this,"updatestart");
@@ -278,7 +316,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         this.#removing = false;
         pending -= this.#pending;
         this.#pending = 0;
-        this.updating = false;
+        this.#updating = false;
         if (ok) {
           updateRanges(this.source);
           updateReadiness(this.source);
@@ -333,12 +371,23 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     if (audio && !video) return "audio";
   }
   class MediaSource extends EventTarget {
-    static isTypeSupported(type) { return !!bufferKind(type); }
-    readyState = "closed";
+    static isTypeSupported(type) {
+      if (!arguments.length) throw TypeError();
+      return !!bufferKind(type);
+    }
+    static get canConstructInDedicatedWorker() { return false; }
+    [state] = "closed";
+    get readyState() {
+      if (!(this instanceof MediaSource)) throw TypeError();
+      return this[state];
+    }
     get [Symbol.toStringTag]() { return "MediaSource"; }
-    sourceBuffers = new SourceBufferList();
-    activeSourceBuffers = new SourceBufferList();
+    #buffers = new SourceBufferList(internal);
+    #active = new SourceBufferList(internal);
+    get sourceBuffers() { return this.#buffers; }
+    get activeSourceBuffers() { return this.#active; }
     setLiveSeekableRange(start,end) {
+      if (!(#buffers in this)) throw TypeError();
       start = +start;
       end = +end;
       if (!Number.isFinite(start) || !Number.isFinite(end)) throw TypeError();
@@ -348,6 +397,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       updateSeekable(this);
     }
     clearLiveSeekableRange() {
+      if (!(#buffers in this)) throw TypeError();
       if (this.readyState !== "open") throw invalidState();
       this[liveRange] = undefined;
       updateSeekable(this);
@@ -365,17 +415,19 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       setDuration(this,Math.max(value,end));
     }
     addSourceBuffer(type) {
+      if (!(#buffers in this)) throw TypeError();
       if (!arguments.length || type === "") throw TypeError();
       const kind = bufferKind(type);
       if (!kind) throw new DOMException("Unsupported media configuration","NotSupportedError");
       if (this.sent || [...this.sourceBuffers].some(b => kind === "mux" || b.kind === "mux" || b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
       if (this.readyState !== "open") throw invalidState();
       const BufferType = this instanceof managed.ManagedMediaSource ? managed.ManagedSourceBuffer : SourceBuffer;
-      const buffer = new BufferType(this,kind);
+      const buffer = new BufferType(internal,this,kind);
       changeList(this.sourceBuffers,this.sourceBuffers.length,0,buffer);
       return buffer;
     }
     removeSourceBuffer(buffer) {
+      if (!(#buffers in this)) throw TypeError();
       if (!(buffer instanceof SourceBuffer)) throw TypeError();
       const index = [...this.sourceBuffers].indexOf(buffer);
       if (index < 0) throw new DOMException("Buffer is not attached","NotFoundError");
@@ -387,7 +439,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       changeList(this.sourceBuffers,index,1);
       updateRanges(this);
     }
-    endOfStream(error) {
+    endOfStream(error = undefined) {
+      if (!(#buffers in this)) throw TypeError();
       if (error !== undefined) {
         error = `${error}`;
         if (error !== "decode" && error !== "network") throw TypeError();
@@ -397,7 +450,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       if (error) return fail(this,error);
       const duration = end(this.id,false);
       if (duration == null) throw invalidState();
-      this.readyState = "ended";
+      this[state] = "ended";
       queue(this,"sourceended");
       updateRanges(this,duration);
       const el = this.element, buffered = el.buffered;
@@ -416,14 +469,14 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       }
     }
   }
-  const managed = __installManaged(MediaSource,SourceBuffer,ranges,dispatch,coversPosition);
+  const managed = __installManaged(MediaSource,SourceBuffer,ranges,dispatch,coversPosition,expose);
   delete globalThis.__installManaged;
   const proto = HTMLMediaElement.prototype;
   const set = proto.setAttribute, remove = proto.removeAttribute;
   function fail(source,error) {
     const el = source.element;
     if (el.error) return;
-    source.readyState = "ended";
+    source[state] = "ended";
     queue(source,"sourceended");
     const unsupported = el.readyState === HTMLMediaElement.HAVE_NOTHING;
     el.networkState = unsupported ? HTMLMediaElement.NETWORK_NO_SOURCE : HTMLMediaElement.NETWORK_IDLE;
@@ -444,7 +497,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       awaitingSeek.delete(el);
       el.seeking = false;
       sizes.delete(el);
-      old.readyState = "closed";
+      old[state] = "closed";
       managed.monitor(old);
       for (const buffer of old.sourceBuffers) {
         buffer[cancel]();
@@ -492,7 +545,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     Promise.resolve().then(() => {
       if (attached.get(el) !== source || source.id !== id) return;
       el.networkState = HTMLMediaElement.NETWORK_LOADING;
-      source.readyState = "open";
+      source[state] = "open";
       fire(source,"sourceopen");
       managed.monitor(source);
     });
@@ -505,7 +558,11 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     remove.call(this,key);
     if (key === "src") attach(this);
   };
-  Object.assign(globalThis,{MediaSource,SourceBuffer,SourceBufferList});
+  expose(MediaSource,["sourceopen","sourceended","sourceclose"]);
+  for (const key of ["isTypeSupported","canConstructInDedicatedWorker"])
+    Object.defineProperty(MediaSource,key,{enumerable:true});
+  expose(SourceBuffer,["updatestart","update","updateend","abort","error"]);
+  expose(SourceBufferList,["addsourcebuffer","removesourcebuffer"]);
   // currentTime changes synchronously. Coalesce writes from the same
   // task before asking the player to seek.
   function requestSeek(el, send) {
@@ -543,7 +600,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     el.seeking = true;
     if (refill != null) {
       const reopen = active.readyState === "ended";
-      active.readyState = "open";
+      active[state] = "open";
       el.networkState = HTMLMediaElement.NETWORK_LOADING;
       active.sent = false;
       active.refill = refill;

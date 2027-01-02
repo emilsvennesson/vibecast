@@ -1,28 +1,36 @@
 // MSE 2 managed buffering uses the same presentation and eviction budget
 // as MediaSource. Only the notifications and fetch policy differ.
-globalThis.__installManaged = (MediaSource,SourceBuffer,ranges,dispatch,coversPosition) => {
+globalThis.__installManaged = (MediaSource,SourceBuffer,ranges,dispatch,coversPosition,expose) => {
   class BufferedChangeEvent extends Event {
+    #added;
+    #removed;
+    get addedRanges() { return this.#added; }
+    get removedRanges() { return this.#removed; }
+    get [Symbol.toStringTag]() { return "BufferedChangeEvent"; }
     constructor(type,init = {}) {
       if (!arguments.length) throw TypeError();
       super(type,init);
       const {addedRanges = ranges(),removedRanges = ranges()} = init ?? {};
       if (!(addedRanges instanceof TimeRanges) || !(removedRanges instanceof TimeRanges))
         throw TypeError("Expected TimeRanges");
-      Object.defineProperties(this,{addedRanges:{value:addedRanges},removedRanges:{value:removedRanges}});
+      this.#added = addedRanges;
+      this.#removed = removedRanges;
     }
   }
   class ManagedSourceBuffer extends SourceBuffer {
-    onbufferedchange = null;
     get [Symbol.toStringTag]() { return "ManagedSourceBuffer"; }
   }
   const streaming = new WeakSet();
   class ManagedMediaSource extends MediaSource {
-    onstartstreaming = null;
-    onendstreaming = null;
-    get streaming() { return streaming.has(this); }
+    get streaming() {
+      if (!(this instanceof ManagedMediaSource)) throw TypeError();
+      return streaming.has(this);
+    }
     get [Symbol.toStringTag]() { return "ManagedMediaSource"; }
   }
-  Object.assign(globalThis,{BufferedChangeEvent,ManagedSourceBuffer,ManagedMediaSource});
+  expose(BufferedChangeEvent);
+  expose(ManagedSourceBuffer,["bufferedchange"]);
+  expose(ManagedMediaSource,["startstreaming","endstreaming"]);
 
   // Both lists are sorted and non-overlapping. Subtract b from a without
   // coalescing holes or rounding away short frames.

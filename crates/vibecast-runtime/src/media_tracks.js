@@ -16,7 +16,7 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
       this.kind = "main";
       this.label = "";
     }
-    get sourceBuffer() { return this[owner]; }
+
   }
   function toggle(track,kind,value) {
     if (track[active] === value) return;
@@ -43,17 +43,27 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
     [Symbol.iterator]() { return Array.prototype.values.call(this); }
   }
   class AudioTrackList extends TrackList {}
+  class TextTrackList extends TrackList {}
   class VideoTrackList extends TrackList {
     get selectedIndex() { return this[0]?.selected ? 0 : -1; }
   }
-  Object.assign(globalThis,{AudioTrack,VideoTrack,AudioTrackList,VideoTrackList});
-  for (const [key,List] of [["audioTracks",AudioTrackList],["videoTracks",VideoTrackList]]) {
+  Object.assign(globalThis,{AudioTrack,VideoTrack,AudioTrackList,VideoTrackList,TextTrackList});
+  for (const Type of [AudioTrack,VideoTrack]) {
+    const slot = {get sourceBuffer() {
+      if (!(this instanceof Type)) throw TypeError();
+      return this[owner];
+    }};
+    Object.defineProperty(Type.prototype,"sourceBuffer",Object.getOwnPropertyDescriptor(slot,"sourceBuffer"));
+  }
+  for (const [key,List] of [["audioTracks",AudioTrackList],["videoTracks",VideoTrackList],["textTracks",TextTrackList]]) {
     const lists = new WeakMap();
-    for (const proto of [HTMLMediaElement.prototype,SourceBuffer.prototype]) {
-      Object.defineProperty(proto,key,{get() {
+    for (const Type of [HTMLMediaElement,SourceBuffer]) {
+      const slot = {get [key]() {
+        if (!(this instanceof Type)) throw TypeError();
         if (!lists.has(this)) lists.set(this,new List());
         return lists.get(this);
-      }});
+      }};
+      Object.defineProperty(Type.prototype,key,Object.getOwnPropertyDescriptor(slot,key));
     }
   }
   function add(buffer) {
