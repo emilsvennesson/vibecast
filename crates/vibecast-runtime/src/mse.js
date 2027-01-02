@@ -77,12 +77,21 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     queue(el,"resize");
   }
   let pending = 0;
+  // A segment timestamp expressed in whole microseconds may fall just
+  // before the exact start on a track's integer clock.
+  function seekTarget(el) {
+    for (let i = 0; i < el.buffered.length; i++) {
+      const start = el.buffered.start(i);
+      if (start > el.currentTime && start - el.currentTime <= 1e-6) return start;
+    }
+    return el.currentTime;
+  }
   function coversPosition(el,index) {
     const start = el.buffered.start(index);
     // MSE presentation start time allows short initial track skew without
     // changing the reported ranges. Never skip a gap between ranges.
     return el.currentTime < el.buffered.end(index) &&
-      (start <= el.currentTime || (index === 0 && start <= 1));
+      (start - el.currentTime <= 1e-6 || (index === 0 && start <= 1));
   }
   function bufferedAtPlayhead(el) {
     for (let i = 0; i < el.buffered.length; i++) {
@@ -118,6 +127,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     if (el.error || !source.requested || source.sent || queuedSeeks.has(el) || !el.buffered.length ||
         ![...source.sourceBuffers].every(initialized)) return;
     if ((el.seeking || source.refill != null) && !bufferedAtPlayhead(el)) return;
+    if (el.seeking) el._time = seekTarget(el);
     source.sent = true;
     load(el,source.id,source.duration,source.refill);
     source.refill = null;
@@ -616,7 +626,8 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
         // A short initial track skew must not trigger an out-of-buffer refill.
         const first = el.buffered.length ? el.buffered.start(0) : 0;
         awaitingSeek.add(el);
-        send(first <= 1 ? Math.max(first,el.currentTime) : el.currentTime);
+        const target = seekTarget(el);
+        send(first <= 1 ? Math.max(first,target) : target);
       });
     }
     return true;

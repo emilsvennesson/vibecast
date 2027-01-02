@@ -295,6 +295,18 @@ context.addCustomMessageListener(namespace,async event=>{
       if (opus.audioTracks.length !== 1 || opus.buffered.length !== 1 ||
           opus.buffered.start(0) !== 0 || opus.buffered.end(0) !== 1.231)
         throw Error("Opus clock");
+      opus.timestampOffset = 2;
+      await append(opus,bytes);
+      if (opus.buffered.length !== 2) throw Error("missing Opus gap");
+      const next = opus.buffered.start(1);
+      audio.currentTime = next - 0.001;
+      await Promise.resolve();
+      if (!audio.seeking || audio.readyState !== audio.HAVE_METADATA)
+        throw Error("seek crossed a gap");
+      audio.currentTime = next - 0.0000005;
+      await Promise.resolve();
+      if (audio.seeking || audio.readyState < audio.HAVE_CURRENT_DATA)
+        throw Error("rounded seek missed range");
       other.removeSourceBuffer(opus);
       const picture = other.addSourceBuffer("video/mp4");
       for (const name of event.data.tracks[0].slice(0,2))
