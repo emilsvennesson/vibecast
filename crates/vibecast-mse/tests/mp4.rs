@@ -279,6 +279,49 @@ fn he_aac() {
 }
 
 #[test]
+#[ignore = "requires WPT_ROOT"]
+fn repeated_initialization_keeps_audio_slots_by_track_id() {
+    let path = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap())
+        .join("media-source/mp4/test-two-audiotracks-opus.mp4");
+    let bytes = std::fs::read(path).unwrap();
+    let mut input = bytes.as_slice();
+    let ftyp = Ftyp::decode(&mut input).unwrap();
+    let mut movie = Moov::decode(&mut input).unwrap();
+    let defaults = &mut movie.mvex.as_mut().unwrap().trex;
+    while movie.trak.len() <= vibecast_mse::AUDIO_SLOTS.len() {
+        let mut track = movie.trak[0].clone();
+        let mut trex = defaults[0].clone();
+        track.tkhd.track_id = movie.mvhd.next_track_id;
+        trex.track_id = movie.mvhd.next_track_id;
+        movie.mvhd.next_track_id += 1;
+        defaults.push(trex);
+        movie.trak.push(track);
+    }
+    let encode = |movie: &Moov| {
+        let mut bytes = vec![];
+        ftyp.encode(&mut bytes).unwrap();
+        movie.encode(&mut bytes).unwrap();
+        bytes
+    };
+    let source = Presentation::default();
+    assert!(source.append("mux", &encode(&movie)).is_none());
+    assert_eq!(source.retained_bytes(), 0);
+    movie.trak.pop();
+    movie.mvex.as_mut().unwrap().trex.pop();
+    source.append("mux", &encode(&movie)).unwrap();
+    let ids = vibecast_mse::AUDIO_SLOTS.map(|key| source.track_info(key).unwrap().0);
+    assert!(movie.trak.iter().map(|t| t.tkhd.track_id).eq(ids));
+    let size = source.retained_bytes();
+    movie.trak.reverse();
+    source.append("mux", &encode(&movie)).unwrap();
+    assert_eq!(
+        vibecast_mse::AUDIO_SLOTS.map(|key| source.track_info(key).unwrap().0),
+        ids
+    );
+    assert_eq!(source.retained_bytes(), size);
+}
+
+#[test]
 #[ignore = "requires ffmpeg"]
 fn alternate_audio_tracks() {
     let output = std::process::Command::new("ffmpeg")

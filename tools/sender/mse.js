@@ -50,6 +50,16 @@ context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if ("language" in event.data) {
+      step = "select multiplexed audio";
+      const list = [...video.audioTracks];
+      if (list.length !== 3 || list.some((t,i)=>buffers[0].audioTracks[i] !== t) ||
+          video.videoTracks.length !== 1 || !video.videoTracks[0].selected)
+        throw Error("multiplexed track metadata");
+      for (const [i,track] of list.entries()) track.enabled = i === event.data.language;
+      reply({type:"languages",names:list.map(t=>t.language)});
+      return;
+    }
     if (event.data.selection) {
       step = "track selection";
       const audio = video.audioTracks[0], picture = video.videoTracks[0];
@@ -192,7 +202,7 @@ context.addCustomMessageListener(namespace,async event=>{
       if (event.data.sequence && i === 0) buffer.mode = "sequence";
       if (event.data.refresh) {
         step = "changeType";
-        const type = buffers.length === 1 ? 'video/mp4; codecs="mp4a.40.2,avc1.42c01e"' :
+        const type = buffers.length === 1 ? 'video/mp4; codecs="mp4a.40.2,mp4a.40.2,mp4a.40.2,avc1.42c01e"' :
           i === 0 ? 'video/mp4; codecs="avc1.42c01e"' : 'audio/mp4; codecs="mp4a.40.2"';
         const before = buffer.buffered.end(0), mode = buffer.mode;
         // A type change resets the parser, including an incomplete box.

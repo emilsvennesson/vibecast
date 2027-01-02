@@ -31,6 +31,8 @@ impl MediaResources for Files {
 }
 
 pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
+    ctx.globals()
+        .set("__audioSlots", vibecast_mse::AUDIO_SLOTS.to_vec())?;
     let owner = host.clone();
     ctx.globals().set(
         "__openMedia",

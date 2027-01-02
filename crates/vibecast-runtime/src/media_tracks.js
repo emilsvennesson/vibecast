@@ -1,5 +1,7 @@
 // A SourceBuffer and its media element share track objects, but not lists.
 globalThis.__installMediaTracks = (SourceBuffer, changed) => {
+  const audioSlots = __audioSlots;
+  delete globalThis.__audioSlots;
   const info = __mediaTrackInfo, select = __selectMediaTrack;
   delete globalThis.__mediaTrackInfo;
   delete globalThis.__selectMediaTrack;
@@ -71,7 +73,7 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
     }
   }
   function add(buffer) {
-    for (const name of ["audio","audio2","video"]) {
+    for (const name of [...audioSlots,"video"]) {
       const kind = name === "video" ? "video" : "audio";
       if (buffer.kind !== kind && buffer.kind !== "mux") continue;
       const Type = kind === "audio" ? AudioTrack : VideoTrack;
@@ -99,5 +101,9 @@ globalThis.__installMediaTracks = (SourceBuffer, changed) => {
       if (removed.some(track=>track[active])) notify(elementList,"change");
     }
   }
-  return {add,remove};
+  function* selected(element) {
+    for (const track of element.audioTracks) if (track.enabled) yield track[slot];
+    for (const track of element.videoTracks) if (track.selected) yield track[slot];
+  }
+  return {add,remove,selected,maxAudio:audioSlots.length};
 };

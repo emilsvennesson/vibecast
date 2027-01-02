@@ -13,8 +13,8 @@ pub(super) struct Sample {
     pub sync: bool,
 }
 
-// Stage only the affected fragments. Both tracks of a multiplexed
-// append must validate before either track's published bytes change.
+// Stage only the affected fragments. All tracks of a multiplexed
+// append must validate before any track's published bytes change.
 #[derive(Default)]
 pub(super) struct Edit {
     pub range: std::ops::Range<usize>,

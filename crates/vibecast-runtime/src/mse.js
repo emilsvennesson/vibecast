@@ -89,7 +89,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       const next = buffered.start(i);
       if (next <= currentTime) continue;
       if (next - currentTime > 1) break;
-      for (const kind of ["audio","video"]) {
+      for (const kind of tracks.selected(source.element)) {
         const track = mediaRanges(source.id,kind);
         for (let j = 0; j < track.length; j += 2)
           if (track[j] <= currentTime && track[j+1] > next) return next;
@@ -165,7 +165,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       managed.changed(b,previous,b[snapshot]);
     }
     const active = source.activeSourceBuffers;
-    // A muxed buffer contributes its full range while either track is active.
+    // A muxed buffer contributes its full range while any track is active.
     source.element.buffered = active.length > 1 ? ranges(mediaRanges(source.id,""))
       : active[0]?.buffered ?? ranges();
     if (finalDuration != null) {
@@ -425,8 +425,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
     const audio = codecs.filter(c=>["mp4a.40.2","mp4a.40.5","mp4a.67","mp4a.69","mp4a.6b","opus","flac"].includes(c)).length;
     const video = codecs.some(c=>/^avc1(\.[\da-f]{6})?$/.test(c) ||
       /^vp0[89]\.0[0-3]\.\d{2}\.(08|10|12)(?:(?:\.\d{2}){4}\.0[01])?$/.test(c));
-    if (codecs.length > 2 || codecs.length !== audio + Number(video)) return;
-    if (match[1] === "audio" && audio === 2) return "mux";
+    if (audio > tracks.maxAudio || codecs.length !== audio + Number(video)) return;
+    if (match[1] === "audio" && !video && audio > 1) return "mux";
     if (match[1] === "video" && video) return audio ? "mux" : "video";
     if (audio === 1 && !video) return "audio";
   }

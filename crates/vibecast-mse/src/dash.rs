@@ -188,9 +188,12 @@ fn write_track(
     let scale = (u64::from(scale) / factor).to_string();
     let bandwidth =
         (8.0 * data.len() as f64 * f64::from(init.scale) / (f.end - f.start) as f64).ceil() as u64;
+    let language = (kind == "audio" && init.language != "und" && !init.language.is_empty())
+        .then_some(("lang", init.language.as_str()));
     xml.create_element("AdaptationSet")
         .with_attribute(("contentType", kind))
         .with_attribute(("mimeType", format!("{kind}/{container}").as_str()))
+        .with_attributes(language)
         .write_inner_content(|w| {
             let mut rep = w
                 .create_element("Representation")

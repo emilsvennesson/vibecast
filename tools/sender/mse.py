@@ -36,6 +36,14 @@ def generate(stack, origin, rolling, muxed, switch):
         "-level", "4.1" if rolling else "3.0", *rate,
         "-g", "48", "-sc_threshold", "0", "-c:a", "aac",
     ]
+    if muxed and not origin.worker:
+        command[command.index("-t"):command.index("-t")] = [
+            "-f", "lavfi", "-i", "sine=frequency=659:sample_rate=48000",
+            "-f", "lavfi", "-i", "sine=frequency=784:sample_rate=48000",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=swe",
+            "-metadata:s:a:2", "language=fra",
+        ]
     subprocess.run([*command, *output], check=True)
     if muxed:
         # Split the local FFmpeg output only at top-level movie fragments.
@@ -375,6 +383,8 @@ def exercise(cast, origin, player, recover):
             assert inspect_mpd(origin, 6, False) == original
         feed(4, 7, True)
         check_timeline(clip_end or 12)
+        if not player and origin.muxed and not origin.worker:
+            check_languages(cast, origin)
 
     def check_sizes(expected):
         channel = send(cast, "urn:x-cast:test.fragments", {"sizes": True})
@@ -472,6 +482,38 @@ def exercise(cast, origin, player, recover):
         mc.stop()
     print("PASS", "multiplexed" if origin.muxed else "separate",
           "fragmented audio/video, growing DASH presentation and end of stream", player or "FFmpeg")
+
+
+def check_languages(cast, origin):
+    # Decode the selected DASH track and measure the generated tone.
+    for index, frequency in [(1, 659), (2, 784), (0, 523)]:
+        channel = send(cast, "urn:x-cast:test.fragments", {"language": index})
+        try:
+            wait_for("receiver language change", lambda: bool(channel.received))
+            assert channel.received["languages"]["names"] == ["eng", "swe", "fra"]
+            with urlopen(origin.mpd_url, timeout=5) as reply:
+                root = ElementTree.fromstring(reply.read())
+            adaptation, = root.findall(".//{*}AdaptationSet[@contentType='audio']")
+            assert adaptation.get("lang") == ["eng", "swe", "fra"][index]
+            audio, = adaptation.findall("{*}Representation")
+            assert audio.get("id") == ("audio" if not index else f"audio{index + 1}")
+            template = audio.find("{*}SegmentTemplate")
+            start = template.findall(".//{*}S")[4].attrib["t"]
+            media = template.attrib["media"].replace("$Time$", start)
+            data = bytearray()
+            for url in (template.attrib["initialization"], media):
+                with urlopen(urljoin(origin.mpd_url, url), timeout=5) as reply:
+                    data.extend(reply.read())
+            pcm = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-xerror", "-f", "mov", "-i", "pipe:0",
+                "-ss", "0.25", "-t", "1", "-ac", "1", "-ar", "48000", "-f", "u8", "pipe:1",
+            ], input=data, timeout=10)
+            assert len(pcm) == 48000
+            measured = sum(a < 128 <= b for a, b in zip(pcm, pcm[1:]))
+            assert abs(measured - frequency) <= 1, (frequency, measured)
+            print("Decoded", adaptation.get("lang"), measured, "Hz")
+        finally:
+            cast.unregister_handler(channel)
 
 
 def check_splice(cast, origin, chunk):

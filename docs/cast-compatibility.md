@@ -654,15 +654,20 @@ and VTTCue for timed metadata. A script-created track has a null
 reported playback positions and seeks. This does not parse in-band
 subtitle samples, render WebVTT or detect cues skipped between reports.
 
-The current engine stores at most two tracks per presentation. Alongside
-the usual audio/video pair, a single MP4 SourceBuffer can carry two audio
-tracks, for example `audio/mp4; codecs="opus,opus"`. The first starts
-enabled. The alternate retains its own language, samples and DASH URLs.
-Track IDs preserve selection across repeated initialization segments.
-A video plus two audio tracks exceeds the current limit.
+A multiplexed MP4 SourceBuffer supports one video track and up to eight
+audio tracks within the same 64 MiB presentation budget. Audio-only MP4
+with multiple tracks needs a codecs list such as `audio/mp4; codecs="opus,opus"`.
+The first audio track starts enabled. Alternatives retain their own
+samples, languages and DASH URLs. The MPD includes the language of each
+enabled audio track when known. Track IDs preserve selection even if a
+repeated initialization segment lists the tracks in a different order.
+The [SourceBuffer buffered ranges](https://www.w3.org/TR/media-source-2/#dom-sourcebuffer-buffered)
+intersect all of its audio and video tracks. At end of stream, each final
+range extends to the highest end time before intersection.
+
 `AudioTrack.enabled` and `VideoTrack.selected` control which tracks appear
 in the next DASH manifest. A multiplexed buffer stays in
-`activeSourceBuffers` while either track is active. Disabling tracks keeps
+`activeSourceBuffers` while any track is active. Disabling tracks keeps
 their stored samples available for reactivation. Removing a buffer cancels
 pending updates, detaches its tracks and releases cached bytes. Changes
 cannot recall media already fetched by a player. A player that has stopped
@@ -915,7 +920,7 @@ Android TV.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
   playing through unfilled gaps and error recovery.
-  The presentation currently has two track slots. Measure latency,
+  Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide
   a browser key session or a compatible player decryption system. Preserve

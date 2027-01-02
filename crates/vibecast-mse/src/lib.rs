@@ -18,10 +18,15 @@ use symphonia_common::mpeg::audio::{AudioObjectType, AudioSpecificConfig};
 use timing::Timeline;
 pub use webm::WebmCodecs;
 
+/// Audio track keys in initial selection order. A presentation also has one video slot.
+pub const AUDIO_SLOTS: [&str; 8] = [
+    "audio", "audio2", "audio3", "audio4", "audio5", "audio6", "audio7", "audio8",
+];
+
 // A slot identifies the stored samples and DASH URLs. Two slots can
 // have the same media type without sharing initialization or timing.
 fn media_kind(slot: &str) -> &str {
-    if slot == "audio2" {
+    if AUDIO_SLOTS.contains(&slot) {
         "audio"
     } else {
         slot
@@ -692,40 +697,46 @@ impl State {
     }
 
     fn buffered(&self, include_disabled: bool) -> Vec<TimeRange> {
-        let mut tracks = self
+        let active = self
             .tracks
             .values()
-            .filter(|track| include_disabled || !track.disabled)
-            .map(Track::ranges);
-        let mut first = tracks.next().unwrap_or_default();
-        let Some(mut second) = tracks.next() else {
-            return first;
-        };
-        // At end of stream MSE extends only the last range of each track
-        // to the highest end time before intersecting. Never bridge holes.
-        if self.ended {
-            if let (Some(a), Some(b)) = (first.last_mut(), second.last_mut()) {
-                a.end = a.end.max(b.end);
-                b.end = a.end;
-            }
-        }
-        // At most two tracks. Only their intersection plays.
-        let mut common = Vec::new();
-        let (mut i, mut j) = (0, 0);
-        while let (Some(a), Some(b)) = (first.get(i), second.get(j)) {
-            let start = a.start.max(b.start);
-            let end = a.end.min(b.end);
-            if start < end {
-                common.push(TimeRange { start, end });
-            }
-            if a.end <= b.end {
-                i += 1;
-            }
-            if b.end <= a.end {
-                j += 1;
-            }
-        }
-        common
+            .filter(|track| include_disabled || !track.disabled);
+        // Extend every final range before intersecting. Extending an already
+        // intersected range could hide a gap on an earlier track.
+        let end = self.ended.then(|| {
+            active
+                .clone()
+                .filter_map(|t| t.segments.last())
+                .map(|(f, _)| f.end_seconds())
+                .fold(0., f64::max)
+        });
+        active
+            .map(|track| {
+                let mut ranges = track.ranges();
+                if let (Some(last), Some(end)) = (ranges.last_mut(), end) {
+                    last.end = end;
+                }
+                ranges
+            })
+            .reduce(|first, second| {
+                let mut common = Vec::new();
+                let (mut i, mut j) = (0, 0);
+                while let (Some(a), Some(b)) = (first.get(i), second.get(j)) {
+                    let start = a.start.max(b.start);
+                    let end = a.end.min(b.end);
+                    if start < end {
+                        common.push(TimeRange { start, end });
+                    }
+                    if a.end <= b.end {
+                        i += 1;
+                    }
+                    if b.end <= a.end {
+                        j += 1;
+                    }
+                }
+                common
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -789,7 +800,7 @@ impl Presentation {
         }
         let State { tracks, used, .. } = &mut *state;
         if kind == "mux" {
-            // Commit both edits together. Compressed payloads are shared Bytes.
+            // Commit all track edits together. Compressed payloads are shared Bytes.
             let mut edited = tracks.clone();
             let mut total = *used;
             if edited
@@ -814,7 +825,7 @@ impl Presentation {
         self.0.lock().map_or(LIMIT, |state| state.used)
     }
 
-    /// Check all queued appends before copying data from the JS heap. Both
+    /// Check all queued appends before copying data from the JS heap. All
     /// tracks advance together and a failed reservation keeps the old window.
     pub fn make_room(&self, incoming: usize, position: f64) -> Option<bool> {
         let mut state = self.0.lock().ok()?;
@@ -929,22 +940,19 @@ impl Presentation {
             return None;
         }
         if kind == "mux" {
-            let slots = ["audio", "audio2", "video"];
-            let before = slots.map(|kind| {
-                state
-                    .tracks
-                    .get(kind)
-                    .map_or(0, |track| track.segments.len())
-            });
+            // A repeated initialization must preserve the slot keys, so
+            // BTreeMap iteration keeps the same order across the append.
+            let mut before = [0; AUDIO_SLOTS.len() + 1];
+            for (len, track) in before.iter_mut().zip(state.tracks.values()) {
+                *len = track.segments.len();
+            }
             match format {
                 InputFormat::Webm(codec) => state.append_webm_mux(codec, data, window)?,
                 InputFormat::Mp4 if state.webm_mux.is_none() => state.append_mux(data, window)?,
                 _ => return None,
             }
-            for (kind, len) in slots.into_iter().zip(before) {
-                if let Some(track) = state.tracks.get_mut(kind) {
-                    track.last_growth = track.segments.len().saturating_sub(len);
-                }
+            for (track, len) in state.tracks.values_mut().zip(before) {
+                track.last_growth = track.segments.len().saturating_sub(len);
             }
             return Some(());
         }
@@ -1486,6 +1494,40 @@ mod tests {
         assert!(source.append("audio", &next).is_none());
         assert!(source.read("audio.m3u8").is_none());
         assert!(source.read("index.m3u8").is_none());
+    }
+
+    #[test]
+    fn multiplexed_ranges_intersect_every_track_before_and_after_end() {
+        let source = Presentation::default();
+        for kind in ["audio", "video"] {
+            let mut t = track();
+            let init = t.init.as_mut().unwrap();
+            init.media_time = 0;
+            init.scale = 1024;
+            source.0.lock().unwrap().tracks.insert(kind.into(), t);
+        }
+        for start in [0, 3072, 6144] {
+            source.append("audio", &fragment(start)).unwrap();
+        }
+        for start in [1024, 6144] {
+            source.append("video", &fragment(start)).unwrap();
+        }
+        // The alternate ends before the second video range. Disabling it
+        // changes playback ranges but keeps it in SourceBuffer.buffered.
+        {
+            let mut state = source.0.lock().unwrap();
+            let mut alt = state.tracks["audio"].clone();
+            alt.segments.truncate(1);
+            alt.disabled = true;
+            state.tracks.insert("audio2".into(), alt);
+        }
+        assert_eq!(source.ranges("mux"), [1., 3.]);
+        assert_eq!(source.ranges(""), [1., 4., 6., 9.]);
+        source.select_track("audio2", true);
+        assert_eq!(source.ranges(""), [1., 3.]);
+        assert_eq!(source.end(), Some(9.));
+        assert_eq!(source.ranges("mux"), [1., 4., 6., 9.]);
+        assert_eq!(source.ranges(""), [1., 4., 6., 9.]);
     }
 
     #[test]

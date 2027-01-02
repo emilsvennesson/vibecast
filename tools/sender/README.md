@@ -37,7 +37,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test mse-rate` | Switch from 48 kHz mono AAC to 32 kHz stereo at 6.016 seconds while video continues. FFprobe verifies decoded audio timestamps and channels, plus all 288 presented video frames. The simulated player also checks a transition from ADTS to variable-bitrate MP3 using FFmpeg with libmp3lame, plus the track and buffered duration of FLAC in MP4. A two-track AAC file checks language, selection across reappend and track removal. |
 | `test mse-audio` | Measure sample alignment and silence across the same switch with FFmpeg and seeded noise. Requires `--extra meter`. Optional `--kodi-gap` measures rendered output in isolated Kodi 22. |
 | `test mse-worker` | Run the multiplexed append, selection, clipping and seek checks through a dedicated worker. It transfers a MediaSourceHandle to the window and follows a relative HTTP 307 for each fragment. The worker checks the final URL and appends each incoming response chunk. FFprobe verifies both tracks through the player bridge. |
-| `test mse-mux` | Append AVC and AAC in one fragmented MP4 SourceBuffer and retry the second fragment, then refresh both tracks with `changeType()` at six seconds. Verify DASH tracks, packet timestamps after a negative offset, decoded frames, append windows, removal and seeking with the simulated player. Shaka and Kodi play the 12-second input through a window ending at 11.5 seconds. |
+| `test mse-mux` | Append AVC and three AAC languages in one fragmented MP4 SourceBuffer and retry the second fragment, then refresh all tracks with `changeType()` at six seconds. Verify DASH tracks, packet timestamps after a negative offset, decoded frames, append windows, removal and seeking with the simulated player. Shaka and Kodi play the 12-second input through a window ending at 11.5 seconds. |
 | `test mse` | Replace buffered video, verify packet hashes and timestamps with the simulated player, then replay video in sequence mode at six seconds while switching to 160 kbps AAC via `changeType()`. Generate separate H.264 and AAC fragments with FFmpeg. A downloaded receiver appends six seconds per track, starts playback, then appends six more seconds and ends the stream. The app removes and restores a middle video fragment before playback on real players. The simulated player checks the gap during playback, stable fragment URLs, decoded frame counts with ffprobe, reopening after end of stream and a Cast seek into the gap. Use `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app` to verify playback past the append boundary and natural completion. Run separately from `--all` because it requires FFmpeg. |
 | `test blob` | A downloaded receiver fetches a WAV, reads a range from its Blob URL and revokes it on load. The sender seeks and checks that a second load fails. The simulated player checks HEAD, ranges and cleanup after STOP. Use `--chrome "$chrome"` or `--kodi /Applications/Kodi.app` for real playback. |
 | `test tracks` | A downloaded receiver selects audio and adds WebVTT at playback time. A second sender hides it. Use `--cors --chrome "$chrome"` or `--kodi /Applications/Kodi.app` for dual-audio DASH. |
@@ -90,7 +90,12 @@ from the repository root with FFmpeg on PATH.
 The simulated `mse` and `mse-mux` scenarios also exercise track selection.
 The receiver app disables audio, switches to audio only and restores both
 tracks. The sender checks the track lists, active buffers and the DASH
-adaptation sets served over HTTP after each change. The separate-buffer
+adaptation sets served over HTTP after each change. After `changeType()`,
+`mse-mux` switches among Swedish, French and English. It checks the language
+on the selected DASH adaptation set and decodes a second of audio from
+the refreshed segments with FFmpeg. Each language has a distinct generated
+tone, so the test detects a correct label paired with the wrong audio.
+The separate-buffer
 test also shifts an AAC fragment back by 1.5 seconds and checks the MPD
 timestamps and decoded silence at the resulting splice.
 

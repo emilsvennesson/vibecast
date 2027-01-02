@@ -2,7 +2,7 @@
 //! storage used for separate buffers. All byte offsets refer to the input moof.
 use super::{
     payload::Payload, trim::encode_fragment, Bytes, BytesMut, Fragment, Init, State, TimeRange,
-    LIMIT,
+    AUDIO_SLOTS, LIMIT,
 };
 use mp4_atom::{Codec, Decode, Encode, Header, Moof, Moov};
 
@@ -52,28 +52,34 @@ impl State {
             match &<[u8; 4]>::from(h.kind) {
                 b"ftyp" if pos == 0 => (),
                 b"moov" if pending.get(4..8) == Some(b"ftyp") => {
-                    let moov = Moov::decode(&mut &pending[pos..end]).ok()?;
-                    // Two slots allow video with audio or two audio tracks.
+                    let mut moov = Moov::decode(&mut &pending[pos..end]).ok()?;
                     // Keep the first init's order even if a later moov reorders tracks.
-                    if !(1..=2).contains(&moov.trak.len()) {
+                    if !(1..=AUDIO_SLOTS.len() + 1).contains(&moov.trak.len()) {
                         return None;
                     }
                     let mut tracks = std::collections::BTreeMap::new();
-                    for trak in &moov.trak {
+                    let count = moov.trak.len();
+                    let mut remaining = LIMIT.checked_sub(self.used + pending.len() - end)?;
+                    for trak in std::mem::take(&mut moov.trak) {
                         let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
                             [Codec::Mp4a(_) | Codec::Opus(_) | Codec::Flac(_)] => "audio",
                             [Codec::Avc1(_) | Codec::Vp08(_) | Codec::Vp09(_)] => "video",
                             _ => return None,
                         };
                         let mut single = moov.clone();
-                        single.trak = vec![trak.clone()];
+                        let track_id = trak.tkhd.track_id;
+                        single.trak.push(trak);
                         single
                             .mvex
                             .as_mut()?
                             .trex
-                            .retain(|t| t.track_id == trak.tkhd.track_id);
+                            .retain(|t| t.track_id == track_id);
+                        if pos > remaining {
+                            return None;
+                        }
                         let mut bytes = pending[..pos].to_vec();
                         single.encode(&mut bytes).ok()?;
+                        remaining = remaining.checked_sub(bytes.len())?;
                         let mut init = Init::parse(kind, single)?;
                         init.bytes = bytes.into();
                         let id = init.defaults.track_id;
@@ -85,7 +91,9 @@ impl State {
                         });
                         let key = match existing {
                             Some((key, _)) => key.as_str(),
-                            None if kind == "audio" && tracks.contains_key(kind) => "audio2",
+                            None if kind == "audio" => AUDIO_SLOTS
+                                .into_iter()
+                                .find(|key| !tracks.contains_key(*key))?,
                             None => kind,
                         };
                         if tracks
@@ -96,7 +104,7 @@ impl State {
                         }
                         tracks.insert(key.to_owned(), init);
                     }
-                    if tracks.len() != moov.trak.len() {
+                    if tracks.len() != count {
                         return None;
                     }
                     self.install_mux(tracks, pending.len() - end)?;
@@ -110,7 +118,7 @@ impl State {
                         && !self.timelines.get("mux").is_some_and(|t| t.pending_init) =>
                 {
                     let moof = Moof::decode(&mut &pending[pos..end]).ok()?;
-                    if !(1..=2).contains(&moof.traf.len()) {
+                    if !(1..=self.tracks.len()).contains(&moof.traf.len()) {
                         return None;
                     }
                     let payload = Payload::new(pos, &moof, |id| {
@@ -188,7 +196,7 @@ impl State {
         tracks: std::collections::BTreeMap<String, Init>,
         pending: usize,
     ) -> Option<()> {
-        if !(tracks.contains_key("video") || tracks.contains_key("audio2"))
+        if (!tracks.contains_key("video") && tracks.len() < 2)
             || (!self.tracks.is_empty() && !self.tracks.keys().eq(tracks.keys()))
         {
             return None;
@@ -209,7 +217,7 @@ impl State {
             return None;
         }
         for (kind, init) in tracks {
-            let alternate = kind == "audio2";
+            let alternate = kind != "video" && kind != "audio";
             let track = self.tracks.entry(kind).or_default();
             if track.init.is_none() {
                 track.disabled = alternate;
