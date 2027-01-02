@@ -33,7 +33,7 @@
     // Script loads are synchronous. Yield between workers so timers and
     // pending media messages can make progress during a burst of launches.
     const launch = launches.entries().next().value;
-    if (launch) {
+    if (launch && !provisionWorker()) {
       launches.delete(launch[0]);
       launch[1]();
     }
@@ -523,7 +523,7 @@
     }
   });
   delete globalThis.__installMediaSource;
-  __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
+  const provisionWorker = __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
   delete globalThis.__installWorkers;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {
@@ -875,4 +875,5 @@
       await reportEvents(previous, previousMedia);
     }
   };
+  return provisionWorker;
 })();

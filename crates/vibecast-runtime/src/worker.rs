@@ -6,7 +6,7 @@ mod scripts;
 #[cfg(test)]
 mod wpt;
 mod xhr;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
@@ -22,7 +22,7 @@ use reqwest::{
 };
 use rquickjs::{
     loader::{ImportAttributes, Loader, Resolver},
-    Context, Ctx, Function, Module, Promise, Runtime,
+    Context, Ctx, Function, Module, Persistent, Promise, Runtime,
 };
 use scraper::{Html, Selector};
 use serde_json::Value;
@@ -421,58 +421,55 @@ async fn prepare(
                 host.requests.replace(Default::default());
                 let mut binary = None;
                 let mut loads = std::collections::HashMap::new();
-                let result = context.with(|ctx| -> Result<Value> {
-                    let dispatch: Function = ctx.globals().get("__dispatch")?;
-                    let bytes = body
-                        .map(|v| rquickjs::TypedArray::<u8>::new_copy(ctx.clone(), v))
-                        .transpose()?;
-                    let promise: Promise = dispatch.call((input, bytes))?;
-                    finish(&ctx, &host, promise)?;
-                    // Listeners can start promise chains without returning them.
-                    // Snapshot actions and timers only after the microtask checkpoint.
-                    ctx.drain_jobs().map_err(|_| Error::Script)?;
-                    // rquickjs 0.15 only exposes borrowed byte slices via unsafe APIs.
-                    // QuickJS encodes the exact view natively, outside the JSON budget.
-                    let text: String = ctx.eval("__take()")?;
-                    if text.len() > MAX {
-                        return Err(Error::Limit);
-                    }
-                    let response: Value =
-                        serde_json::from_str(&text).map_err(|_| Error::Invalid)?;
-                    let take: Function = ctx.globals().get("__takeBinary")?;
-                    let mut remaining = 16 * 1024 * 1024usize;
-                    let mut decode = |encoded: String| {
-                        let data = STANDARD.decode(encoded).map_err(|_| Error::Invalid)?;
-                        remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
-                        Ok::<_, Error>(data)
-                    };
-                    binary = take
-                        .call::<_, Option<String>>(())?
-                        .map(&mut decode)
-                        .transpose()?;
-                    for (i, action) in response["actions"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .take(32)
-                        .enumerate()
-                    {
-                        if action["type"] == "load" {
-                            if let Some(id) = action["presentation"].as_str() {
-                                let sources = host.presentations.borrow();
-                                let source = sources.get(id).ok_or(Error::Invalid)?;
-                                loads.insert(
-                                    i,
-                                    vibecast_sdk::StreamSource::Files(vibecast_sdk::MediaFiles(
-                                        Arc::new(mse::Files(source.clone())),
-                                    )),
-                                );
-                            } else if let Some(encoded) = take.call::<_, Option<String>>((i,))? {
-                                loads.insert(i, super::inline_source(decode(encoded)?));
+                let result = page.dispatch(input, body).and_then(|()| {
+                    context.with(|ctx| -> Result<Value> {
+                        // rquickjs 0.15 only exposes borrowed byte slices via unsafe APIs.
+                        // QuickJS encodes the exact view natively, outside the JSON budget.
+                        let text: String = ctx.eval("__take()")?;
+                        if text.len() > MAX {
+                            return Err(Error::Limit);
+                        }
+                        let response: Value =
+                            serde_json::from_str(&text).map_err(|_| Error::Invalid)?;
+                        let take: Function = ctx.globals().get("__takeBinary")?;
+                        let mut remaining = 16 * 1024 * 1024usize;
+                        let mut decode = |encoded: String| {
+                            let data = STANDARD.decode(encoded).map_err(|_| Error::Invalid)?;
+                            remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
+                            Ok::<_, Error>(data)
+                        };
+                        binary = take
+                            .call::<_, Option<String>>(())?
+                            .map(&mut decode)
+                            .transpose()?;
+                        for (i, action) in response["actions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .take(32)
+                            .enumerate()
+                        {
+                            if action["type"] == "load" {
+                                if let Some(id) = action["presentation"].as_str() {
+                                    let sources = host.presentations.borrow();
+                                    let source = sources.get(id).ok_or(Error::Invalid)?;
+                                    loads.insert(
+                                        i,
+                                        vibecast_sdk::StreamSource::Files(
+                                            vibecast_sdk::MediaFiles(Arc::new(mse::Files(
+                                                source.clone(),
+                                            ))),
+                                        ),
+                                    );
+                                } else if let Some(encoded) =
+                                    take.call::<_, Option<String>>((i,))?
+                                {
+                                    loads.insert(i, super::inline_source(decode(encoded)?));
+                                }
                             }
                         }
-                    }
-                    Ok(response)
+                        Ok(response)
+                    })
                 });
                 delay = result
                     .as_ref()
@@ -605,9 +602,12 @@ impl Loader for Imports {
 }
 
 struct Page {
+    // Drop the saved JS function before its owning runtime.
+    provision: Persistent<Function<'static>>,
     context: Context,
     // Keep each context's native callback data alive as long as its JS functions.
-    _workers: Vec<Context>,
+    workers: RefCell<Vec<Context>>,
+    host: Rc<Host>,
     location: Url,
 }
 
@@ -653,12 +653,49 @@ fn navigate(mut host: Rc<Host>, mut html: String) -> Result<(Rc<Host>, Page, Vec
     Err(Error::Limit)
 }
 
-fn finish(ctx: &Ctx<'_>, host: &Host, promise: Promise<'_>) -> Result<()> {
-    loop {
-        match promise.finish() {
-            Err(rquickjs::Error::WouldBlock) => tick(ctx, host)?,
-            other => return Ok(other?),
+impl Page {
+    fn dispatch(&self, input: String, body: Option<Vec<u8>>) -> Result<()> {
+        self.prepare_worker()?;
+        self.run(|ctx| {
+            let dispatch: Function = ctx.globals().get("__dispatch")?;
+            let bytes = body
+                .map(|v| rquickjs::TypedArray::<u8>::new_copy(ctx.clone(), v))
+                .transpose()?;
+            Ok(dispatch.call((input, bytes))?)
+        })?;
+        // Listeners can start promise chains without returning them.
+        self.context
+            .with(|ctx| ctx.drain_jobs().map_err(|_| Error::Script))
+    }
+
+    fn run(&self, start: impl for<'js> FnOnce(&Ctx<'js>) -> Result<Promise<'js>>) -> Result<()> {
+        let mut pending = self.context.with(|ctx| {
+            let promise = start(&ctx)?;
+            suspend(&ctx, promise)
+        })?;
+        while let Some(promise) = pending {
+            self.tick()?;
+            pending = self
+                .context
+                .with(|ctx| suspend(&ctx, promise.restore(&ctx)?))?;
         }
+        Ok(())
+    }
+
+    fn tick(&self) -> Result<()> {
+        self.prepare_worker()?;
+        self.context.with(|ctx| tick(&ctx, &self.host))
+    }
+}
+
+// Release the runtime lock while waiting for a worker or another event.
+fn suspend<'js>(
+    ctx: &Ctx<'js>,
+    promise: Promise<'js>,
+) -> Result<Option<Persistent<Promise<'static>>>> {
+    match promise.finish::<()>() {
+        Err(rquickjs::Error::WouldBlock) => Ok(Some(Persistent::save(ctx, promise))),
+        other => other.map(|()| None).map_err(Into::into),
     }
 }
 
@@ -851,7 +888,7 @@ fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     Ok(())
 }
 
-fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
+fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(64 * 1024 * 1024);
     rt.set_max_stack_size(2 * 1024 * 1024);
@@ -859,8 +896,8 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
     rt.set_interrupt_handler(Some(Box::new(move || guard.expired())));
     rt.set_loader(Imports(host.clone()), Imports(host.clone()));
     let context = Context::full(&rt)?;
-    let workers = dedicated::install(&rt, &context, &host)?;
-    let location = context.with(|ctx| -> Result<Url> {
+    let document = Html::parse_document(html);
+    let provision = context.with(|ctx| -> Result<_> {
         let location = rquickjs::Object::new(ctx.clone())?;
         location.set("href", host.page.as_str())?;
         ctx.globals().set("location", location)?;
@@ -868,7 +905,6 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         install_web(&ctx, &host)?;
         ctx.globals()
             .set("__capabilities", host.capabilities.as_str())?;
-        let document = Html::parse_document(html);
         let elements = elements(&document)?;
         ctx.globals().set("__elements", elements)?;
         ctx.eval::<(), _>(include_str!("browser.js"))?;
@@ -883,81 +919,97 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("text_tracks.js"))?;
         ctx.eval::<(), _>(include_str!("managed_mse.js"))?;
         ctx.eval::<(), _>(include_str!("mse.js"))?;
-        ctx.eval::<(), _>(include_str!("receiver.js"))?;
-        let selector = Selector::parse("script").map_err(|_| Error::Invalid)?;
-        for (i, tag) in document.select(&selector).enumerate() {
-            let kind = tag.value().attr("type").unwrap_or("");
-            if !matches!(
-                kind,
-                "" | "module" | "text/javascript" | "application/javascript"
-            ) {
+        let provide: Function = ctx.eval(include_str!("receiver.js"))?;
+        Ok(Persistent::save(&ctx, provide))
+    })?;
+    let page = Page {
+        provision,
+        context,
+        host: host.clone(),
+        workers: Default::default(),
+        location: host.page.clone(),
+    };
+    let selector = Selector::parse("script").map_err(|_| Error::Invalid)?;
+    for (i, tag) in document.select(&selector).enumerate() {
+        let kind = tag.value().attr("type").unwrap_or("");
+        if !matches!(
+            kind,
+            "" | "module" | "text/javascript" | "application/javascript"
+        ) {
+            continue;
+        }
+        let (url, source) = if let Some(src) = tag.value().attr("src") {
+            let url = host.page.join(src).map_err(|_| Error::Invalid)?;
+            if url.host_str() == Some("www.gstatic.com") && url.path().starts_with("/cast/sdk/") {
                 continue;
             }
-            let (url, source) = if let Some(src) = tag.value().attr("src") {
-                let url = host.page.join(src).map_err(|_| Error::Invalid)?;
-                if url.host_str() == Some("www.gstatic.com") && url.path().starts_with("/cast/sdk/")
-                {
-                    continue;
-                }
-                let resource = if kind == "module" || tag.value().attr("crossorigin").is_some() {
-                    Resource::Module
-                } else {
-                    Resource::ClassicScript
-                };
-                let text = host.read(url.clone(), resource)?;
-                (url, text)
+            let resource = if kind == "module" || tag.value().attr("crossorigin").is_some() {
+                Resource::Module
             } else {
-                (host.page.clone(), tag.text().collect::<String>())
+                Resource::ClassicScript
             };
-            if kind == "module" {
-                let promise = Module::evaluate(ctx.clone(), url.as_str(), source)
-                    .map_err(|_| Error::Startup(i + 1))?;
-                finish(&ctx, &host, promise)?;
-            } else {
-                let mut options = rquickjs::context::EvalOptions::default();
-                options.strict = false;
-                ctx.eval_with_options::<(), _>(source, options)
-                    .map_err(|_| Error::Startup(i + 1))?;
-            }
-            if let Some(handler) = tag
-                .value()
-                .attr("onload")
-                .filter(|_| tag.value().attr("src").is_some())
-            {
-                let script = format!(
-                    "(function(event){{{handler}\n}}).call(\
+            let text = host.read(url.clone(), resource)?;
+            (url, text)
+        } else {
+            (host.page.clone(), tag.text().collect::<String>())
+        };
+        if kind == "module" {
+            page.run(|ctx| {
+                Module::evaluate(ctx.clone(), url.as_str(), source)
+                    .map_err(|_| Error::Startup(i + 1))
+            })?;
+        } else {
+            let mut options = rquickjs::context::EvalOptions::default();
+            options.strict = false;
+            page.context
+                .with(|ctx| ctx.eval_with_options::<(), _>(source, options))
+                .map_err(|_| Error::Startup(i + 1))?;
+        }
+        if let Some(handler) = tag
+            .value()
+            .attr("onload")
+            .filter(|_| tag.value().attr("src").is_some())
+        {
+            let script = format!(
+                "(function(event){{{handler}\n}}).call(\
                     document.getElementsByTagName('script')[{i}],{{type:'load'}})"
-                );
-                ctx.eval::<(), _>(script)?;
-            }
+            );
+            page.context.with(|ctx| ctx.eval::<(), _>(script))?;
         }
-        finish(&ctx, &host, ctx.eval::<Promise, _>("__loaded()")?)?;
-        ctx.drain_jobs().map_err(|_| Error::Script)?;
-        // Network chunks have arbitrary sizes. Bound bootstrap by the launch
-        // deadline and byte budget, not by the number of callback events.
-        while !host.expired() {
-            if ctx.eval::<bool, _>("__started() || location.href!==document.URL")? {
-                break;
-            }
-            if !host.xhr.active()
-                && ctx
-                    .eval::<Option<u64>, _>("__delay()")?
-                    .is_none_or(|ms| ms > 2000)
-            {
-                break;
-            }
-            tick(&ctx, &host)?;
+    }
+    page.run(|ctx| Ok(ctx.eval("__loaded()")?))?;
+    page.context
+        .with(|ctx| ctx.drain_jobs().map_err(|_| Error::Script))?;
+    Ok(page)
+}
+
+fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
+    let mut page = load_document(host.clone(), html)?;
+    // Network chunks have arbitrary sizes. Bound bootstrap by the launch
+    // deadline and byte budget, not by the number of callback events.
+    while !host.expired() {
+        let done = page.context.with(|ctx| -> Result<bool> {
+            Ok(
+                ctx.eval::<bool, _>("__started() || location.href!==document.URL")?
+                    || (!host.xhr.active()
+                        && ctx
+                            .eval::<Option<u64>, _>("__delay()")?
+                            .is_none_or(|ms| ms > 2000)),
+            )
+        })?;
+        if done {
+            break;
         }
-        if ctx.eval::<bool, _>("location.href === document.URL")? {
-            finish(&ctx, &host, ctx.eval::<Promise, _>("__ready()")?)?;
-            return Ok(host.page.clone());
-        }
-        let href: String = ctx.eval("location.href")?;
-        host.page.join(&href).map_err(|_| Error::Invalid)
-    })?;
-    Ok(Page {
-        _workers: workers,
-        context,
-        location,
-    })
+        page.tick()?;
+    }
+    if page
+        .context
+        .with(|ctx| ctx.eval::<bool, _>("location.href === document.URL"))?
+    {
+        page.run(|ctx| Ok(ctx.eval("__ready()")?))?;
+    } else {
+        let href: String = page.context.with(|ctx| ctx.eval("location.href"))?;
+        page.location = host.page.join(&href).map_err(|_| Error::Invalid)?;
+    }
+    Ok(page)
 }

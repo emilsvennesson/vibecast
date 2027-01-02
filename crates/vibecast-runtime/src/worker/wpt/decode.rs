@@ -5,15 +5,19 @@ use std::io::{Seek, Write};
 use std::process::Command;
 use vibecast_mse::Presentation;
 
-pub(super) fn play(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
-    ctx.drain_jobs().map_err(|_| Error::Script)?;
+pub(super) fn play(page: &Page) -> Result<Option<usize>> {
+    page.context
+        .with(|ctx| ctx.drain_jobs().map_err(|_| Error::Script))?;
     let mut total = 0;
     // Allow replay and subsequent loads, bounding work for looping pages.
     for _ in 0..32 {
-        if !ctx.eval::<bool, _>("!!globalThis.wptReport && !wptReport.complete")? {
+        if !page
+            .context
+            .with(|ctx| ctx.eval::<bool, _>("!!globalThis.wptReport && !wptReport.complete"))?
+        {
             break;
         }
-        let Some(count) = play_load(ctx, host)? else {
+        let Some(count) = play_load(page)? else {
             break;
         };
         total += count;
@@ -21,8 +25,19 @@ pub(super) fn play(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     Ok((total > 0).then_some(total))
 }
 
-fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
-    let actions = playback_actions(ctx)?;
+fn play_load(page: &Page) -> Result<Option<usize>> {
+    let host = &page.host;
+    let mut actions = playback_actions(page)?;
+    // A worker can terminate between loading and the first decoded
+    // frame. Acknowledge the stop and wait for subsequent playback.
+    while actions.last().is_some_and(|a| a["type"] == "stop") && !host.expired() {
+        page.dispatch(
+            r#"{"type":"state","data":{"playerState":"IDLE","idleReason":"INTERRUPTED"}}"#.into(),
+            None,
+        )?;
+        settle(page)?;
+        actions = playback_actions(page)?;
+    }
     let load = match actions.as_slice() {
         [load] => load,
         [resume, load] if resume["type"] == "play" && load["refill"].is_number() => load,
@@ -57,15 +72,13 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     }
     let mut count = times.len();
     let mut refreshes = 0;
-    let dispatch: Function = ctx.globals().get("__dispatch")?;
     // A replacement load transitions through BUFFERING, even when
     // the previous presentation was already playing.
     let loading = serde_json::json!({"type":"state","data":{
         "playerState":"BUFFERING","currentTime":start
     }})
     .to_string();
-    finish(ctx, host, dispatch.call((loading,))?)?;
-    ctx.drain_jobs().map_err(|_| Error::Script)?;
+    page.dispatch(loading, None)?;
     let mut seeks = 0;
     loop {
         let data = if let Some(&time) = times.get(index) {
@@ -78,10 +91,13 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
             break;
         };
         let input = serde_json::json!({"type":"state","data":data}).to_string();
-        finish(ctx, host, dispatch.call((input,))?)?;
-        ctx.drain_jobs().map_err(|_| Error::Script)?;
-        settle(ctx, host)?;
-        if ctx.eval::<bool, _>("wptReport.complete")? || data["playerState"] == "IDLE" {
+        page.dispatch(input, None)?;
+        settle(page)?;
+        if page
+            .context
+            .with(|ctx| ctx.eval::<bool, _>("wptReport.complete"))?
+            || data["playerState"] == "IDLE"
+        {
             break;
         }
         if source.duration_bounds().map(|b| b[1]) != Some(duration) {
@@ -101,16 +117,15 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
             times.sort_by(f64::total_cmp);
             index = times.partition_point(|&t| t <= position);
         }
-        let mut actions = playback_actions(ctx)?;
+        let mut actions = playback_actions(page)?;
         let paused = matches!(actions.as_slice(), [a] if a["type"] == "pause");
         if paused {
             let input = serde_json::json!({"type":"state","data":{
                 "playerState":"PAUSED","currentTime":data["currentTime"],"duration":sealed.then_some(duration)
             }}).to_string();
-            finish(ctx, host, dispatch.call((input,))?)?;
-            ctx.drain_jobs().map_err(|_| Error::Script)?;
-            settle(ctx, host)?;
-            actions = playback_actions(ctx)?;
+            page.dispatch(input, None)?;
+            settle(page)?;
+            actions = playback_actions(page)?;
         }
         match actions.as_slice() {
             [] if !paused => continue,
@@ -147,23 +162,26 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
                     break;
                 }
                 seeks += 1;
-                // Match hub ordering: the coordinator reports the new
-                // position before it notifies the app about the seek.
-                let input = serde_json::json!({"type":"state","data":{
+                // The hub announces a refill before buffering. An ordinary
+                // seek sends the position first and waits for a player report.
+                let state = serde_json::json!({"type":"state","data":{
                     "playerState":if refill {"BUFFERING"} else {"PLAYING"},"currentTime":position,"duration":sealed.then_some(duration)
                 }}).to_string();
-                finish(ctx, host, dispatch.call((input,))?)?;
-                ctx.drain_jobs().map_err(|_| Error::Script)?;
-                if ctx.eval::<bool, _>("JSON.parse(__take()).actions.length > 0")? {
-                    break;
+                let seek = serde_json::json!({"type":"seek","position":position,"refill":refill.then_some(seeks)}).to_string();
+                let (first, second) = if refill { (seek, state) } else { (state, seek) };
+                page.dispatch(first, None)?;
+                // play() from the seeking handler sets the refill's autoplay
+                // flag. There is no decoder to resume until the next load.
+                match playback_actions(page)?.as_slice() {
+                    [] => {}
+                    [action] if refill && action["type"] == "play" => {}
+                    _ => break,
                 }
-                let input = serde_json::json!({"type":"seek","position":position,"refill":refill.then_some(seeks)}).to_string();
-                finish(ctx, host, dispatch.call((input,))?)?;
-                ctx.drain_jobs().map_err(|_| Error::Script)?;
+                page.dispatch(second, None)?;
                 if refill {
                     // The coordinator stops this load. Let receiver callbacks
                     // append at the new position and issue a replacement load.
-                    settle(ctx, host)?;
+                    settle(page)?;
                     break;
                 }
             }
@@ -290,23 +308,43 @@ fn decode(source: &Presentation, position: f64) -> Option<(Vec<f64>, f64, bool)>
     (times.iter().copied().max_by(f64::total_cmp)? == last_pts).then_some((times, duration, sealed))
 }
 
-fn settle(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
+fn settle(page: &Page) -> Result<()> {
+    let host = &page.host;
     while !host.expired()
-        && !ctx.eval::<bool, _>("wptReport.complete")?
+        && !page
+            .context
+            .with(|ctx| ctx.eval::<bool, _>("wptReport.complete"))?
         && (host.xhr.active()
-            || ctx
-                .eval::<Option<u64>, _>("__delay()")?
+            || page
+                .context
+                .with(|ctx| ctx.eval::<Option<u64>, _>("__delay()"))?
                 .is_some_and(|ms| ms <= 100))
     {
-        tick(ctx, host)?;
+        page.tick()?;
+        if page.context.with(|ctx| {
+            ctx.eval::<bool, _>("JSON.parse(__take()).actions.some(a=>a.type==='stop')")
+        })? {
+            break;
+        }
     }
     Ok(())
 }
 
 // Metadata notifications can accompany the next load or seek.
-fn playback_actions(ctx: &Ctx<'_>) -> Result<Vec<Value>> {
-    let actions: String = ctx.eval(
-        "JSON.stringify(JSON.parse(__take()).actions.filter(a => a.type !== 'information'))",
-    )?;
-    serde_json::from_str(&actions).map_err(|_| Error::Invalid)
+fn playback_actions(page: &Page) -> Result<Vec<Value>> {
+    let actions: String = page.context.with(|ctx| {
+        ctx.eval(
+            "JSON.stringify(JSON.parse(__take()).actions.filter(a => a.type !== 'information'))",
+        )
+    })?;
+    let mut actions: Vec<Value> = serde_json::from_str(&actions).map_err(|_| Error::Invalid)?;
+    if let Some(i) = actions.iter().rposition(|a| a["type"] == "stop") {
+        // A stop cancels preceding loads. Keep it until acknowledged
+        // unless a replacement load already superseded it.
+        actions.drain(..i);
+        if actions.get(1).is_some_and(|a| a["type"] == "load") {
+            actions.remove(0);
+        }
+    }
+    Ok(actions)
 }

@@ -1,4 +1,4 @@
-Object.assign((href,name,host) => {
+(href,name,host) => {
   globalThis.location = {href,toString(){return href;}};
   __prepareWorker();
   delete globalThis.__prepareWorker;
@@ -65,4 +65,4 @@ Object.assign((href,name,host) => {
       release();
     },
   };
-},{realm:__messageTarget.realm})
+}

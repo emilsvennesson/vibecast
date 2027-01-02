@@ -1388,6 +1388,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sequential_workers_get_fresh_realms_and_queued_transfers() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const url=URL.createObjectURL(new Blob([`
+              if (Object.prototype.dirty) throw Error("reused global");
+              Object.prototype.dirty=true;
+              onmessage=({data})=>{
+                if (!(data.bytes instanceof Uint8Array) || data.bytes.buffer!==data.buffer ||
+                    data.self!==data || data.value!==data.bytes[0]) throw Error("snapshot");
+                postMessage(data.value);
+                close();
+              };
+            `],{type:"text/javascript"}));
+            const reserved=Array.from({length:32},()=>new Worker(url));
+            try { new Worker(url); throw Error("unbounded workers"); }
+            catch(e) { if(e.name!=="QuotaExceededError") throw e; }
+            for(const w of reserved) w.terminate();
+            for(let i=0;i<20;i++) {
+              const worker=new Worker(url);
+              const result=new Promise((resolve,reject)=>{
+                worker.onmessage=e=>resolve(e.data);
+                worker.onerror=reject;
+              });
+              const bytes=new Uint8Array([i]);
+              const message={value:i,bytes,buffer:bytes.buffer};
+              message.self=message;
+              worker.postMessage(message,[bytes.buffer]);
+              message.value=-1;
+              if(bytes.byteLength || await result!==i) throw Error("transfer");
+            }
+            URL.revokeObjectURL(url);
+            r.media.contentUrl="https://cdn.example/ok";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/ok"
+        );
+    }
+
+    #[tokio::test]
     async fn blob_worker_keeps_script_after_revocation_and_transfers_media() {
         let (_server, resolver) = fixture(
             r#"
@@ -1445,7 +1501,14 @@ mod tests {
           const once=(target,type)=>new Promise(resolve=>target.addEventListener(type,resolve,{once:true}));
           c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
             const worker = new Worker("source.js");
-            const {data:[first,second]} = await once(worker,"message");
+            const {data:[original,second]} = await once(worker,"message");
+            // Transfer a handle before the relay worker has a realm.
+            const relay = new Worker("relay.js");
+            relay.postMessage([original,original],[original]);
+            try { relay.postMessage(original,[original]); throw Error("not detached"); }
+            catch(e) { if(e.name !== "DataCloneError") throw e; }
+            const {data:first} = await once(relay,"message");
+            relay.terminate();
             const video = document.createElement("video");
             video.srcObject = first;
             await once(video,"loadstart");
@@ -1465,6 +1528,17 @@ mod tests {
           });
           c.start();
         "#).await;
+        Mock::given(path("/relay.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"
+          onmessage = ({data:[a,b]})=>{
+            if (a !== b || !(a instanceof MediaSourceHandle)) throw Error("handle snapshot");
+            postMessage(a,[a]);
+          };
+        "#,
+            ))
+            .mount(&server)
+            .await;
         Mock::given(path("/source.js"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
                 r#"

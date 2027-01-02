@@ -1,20 +1,25 @@
 //! Dedicated workers have separate QuickJS globals but share the receiver's
 //! execution deadline, memory ceiling, request limits and event loop.
-use super::{install_web, Host};
-use rquickjs::{Context, Ctx, Function, Persistent, Runtime};
-use std::rc::Rc;
+use super::{install_web, Error, Page, Result};
+use rquickjs::{Context, Ctx, Function, Persistent};
 
-// Creating a context locks the runtime, so reserve the realms before entering
-// the receiver. Load their web APIs only when a worker actually starts.
-pub(super) fn install(
-    rt: &Runtime,
-    window: &Context,
-    host: &Rc<Host>,
-) -> rquickjs::Result<Vec<Context>> {
-    let mut realms = Vec::new();
-    for index in 1..=8 {
-        let realm = Context::full(rt)?;
-        let host = host.clone();
+impl Page {
+    // Creating a QuickJS context takes the runtime lock. Allocate between
+    // turns, only after the window has requested a worker.
+    pub(super) fn prepare_worker(&self) -> Result<()> {
+        let needed = self
+            .context
+            .with(|ctx| self.provision.clone().restore(&ctx)?.call::<_, bool>(()))?;
+        if !needed {
+            return Ok(());
+        }
+        let mut realms = self.workers.borrow_mut();
+        if realms.len() >= 64 {
+            return Err(Error::Limit);
+        }
+        let index = realms.len() + 1;
+        let realm = Context::full(self.context.runtime())?;
+        let host = self.host.clone();
         let start = realm.with(|ctx| -> rquickjs::Result<_> {
             ctx.globals().set("__workerIndex", index)?;
             ctx.globals().set(
@@ -33,13 +38,13 @@ pub(super) fn install(
             let factory: Function = ctx.eval(include_str!("scope.js"))?;
             Ok(Persistent::save(&ctx, factory))
         })?;
-        window.with(|ctx| {
-            let factories: rquickjs::Array = ctx.eval("globalThis.__workers ??= []")?;
-            factories.set(index - 1, start.restore(&ctx)?)
-        })?;
         realms.push(realm);
+        self.context.with(|ctx| {
+            let provide = self.provision.clone().restore(&ctx)?;
+            provide.call::<_, ()>((start.restore(&ctx)?,))
+        })?;
+        Ok(())
     }
-    Ok(realms)
 }
 
 fn run_script(ctx: Ctx<'_>, source: String) -> rquickjs::Result<()> {

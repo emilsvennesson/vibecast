@@ -1,6 +1,5 @@
 // Message data is constructed with the receiving realm’s prototypes.
-// Reserve the target prototypes before worker startup so messages can
-// transfer synchronously even while the worker script is pending.
+// Pending worker messages snapshot into the window before a realm exists.
 globalThis.__messageTarget = (() => {
   const views = [DataView, Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array,
     Uint32Array, Int32Array, Float32Array, Float64Array, BigUint64Array, BigInt64Array];
@@ -36,7 +35,7 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
   delete globalThis.__messageTarget;
   // Snapshot the graph before
   // detaching any buffers so a failed clone leaves the sender intact.
-  function snapshot(value, transfer, target=realm) {
+  function snapshot(value, transfer, target=realm, forwarded) {
     const invalid = () => new DOMException("Cannot clone message","DataCloneError");
     const buffers = new Set(), moved = new Map();
     for (const buffer of transfer) {
@@ -58,6 +57,7 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
       if (handles.has(v)) {
         if (!moved.has(v)) throw invalid();
         result = target.handle(moved.get(v).resource);
+        forwarded?.push(result);
       } else if (v instanceof ArrayBuffer) {
         if (v.detached) throw invalid();
         result = new target.Uint8Array(new Uint8Array(v)).buffer;

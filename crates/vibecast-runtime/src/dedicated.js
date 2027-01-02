@@ -1,7 +1,7 @@
 // Cooperative classic workers share the session's scheduler and network quotas.
 globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) => {
-  const read = __script, factories = __workers, receivers = new Map([[0,__xhrEvent]]);
-  delete globalThis.__workers;
+  const read = __script, receivers = new Map([[0,__xhrEvent]]);
+  let available, started = 0;
   delete globalThis.__abortRequests;
   globalThis.__xhrEvent = (raw, bytes) => {
     const index = Math.floor(JSON.parse(raw).id / 0x1000000);
@@ -16,7 +16,6 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
   }
   globalThis.Worker = class Worker extends EventTarget {
     #terminated = false;
-    #factory;
     #scope;
     #pending = [];
     constructor(script, options={}) {
@@ -29,8 +28,8 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
       const name = String(options.name ?? "");
       // Resolve before returning. A creator may revoke the URL immediately.
       const source = url.protocol === "blob:" ? blobScript(url.href) : undefined;
-      this.#factory = factories.shift();
-      if (!this.#factory) throw new QuotaExceededError("Worker limit");
+      if (receivers.size - 1 + launches.size >= 32 || started + launches.size >= 64)
+        throw new QuotaExceededError("Worker limit");
       launches.set(this,()=>{
         const script = source === undefined ? read(url.href) : source;
         if (script == null) {
@@ -39,8 +38,9 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
           return;
         }
         // Once code runs this realm must never be given to another worker.
-        const factory = this.#factory;
-        this.#factory = null;
+        const factory = available;
+        available = null;
+        started++;
         // close() stops future worker tasks. Already posted messages belong
         // to the window queue unless the parent explicitly terminates us.
         const deliver = task => enqueue(()=>{if (!this.#terminated) task();});
@@ -53,17 +53,23 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
         this.#scope = scope;
         receivers.set(scope.index,scope.xhr);
         scope.start(script);
-        for (const data of this.#pending) this.#deliver(data);
+        for (const {data,handles} of this.#pending)
+          this.#deliver(messages.snapshot(data,handles,scope.realm));
         this.#pending = [];
       });
     }
     postMessage(data,options=[]) {
       if (!arguments.length) throw TypeError();
-      const target = this.#scope ?? this.#factory;
-      if (!target) return;
-      const copy = messages.snapshot(data, Array.isArray(options) ? options : options.transfer ?? [],target.realm);
-      if (this.#factory) this.#pending.push(copy);
-      else this.#deliver(copy);
+      if (!this.#scope && !launches.has(this)) return;
+      const transfer = Array.isArray(options) ? options : options.transfer ?? [];
+      if (this.#scope) {
+        this.#deliver(messages.snapshot(data,transfer,this.#scope.realm));
+      } else {
+        // Detach transfers now, then construct the receiving prototypes at startup.
+        const handles = [];
+        const copy = messages.snapshot(data,transfer,messages.realm,handles);
+        this.#pending.push({data:copy,handles});
+      }
     }
     #deliver(copy) {
       enqueue(()=>this.#scope?.receive(copy));
@@ -74,16 +80,17 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
     }
     #stop() {
       this.#pending = [];
-      if (this.#factory) {
-        launches.delete(this);
-        factories.push(this.#factory);
-        this.#factory = null;
-      }
+      launches.delete(this);
       const scope = this.#scope;
       if (!scope) return;
       this.#scope = null;
       receivers.delete(scope.index);
       scope.stop();
     }
+  };
+  // Private handoff between the window scheduler and the QuickJS host.
+  return factory=>{
+    if (factory) available = factory;
+    return launches.size > 0 && !available;
   };
 };

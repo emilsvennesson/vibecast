@@ -628,13 +628,21 @@ on a cache hit. Media requests and licenses use separate paths.
 
 Classic same-origin dedicated workers have separate QuickJS globals.
 They run cooperatively on the receiver thread and share the session's
-memory, network and execution limits. Each document reserves eight isolated
-worker realms. The scheduler launches one worker per turn so existing
-workers can process messages between script loads. Cancelling before startup or failing to load the script
-returns the unused reservation. Once a script runs, its realm is never
-reassigned. Messages sent before startup snapshot transferred data
-immediately. Worker `close()` preserves messages already posted to the
-window. Parent `terminate()` cancels pending delivery.
+memory, network and execution limits. The scheduler creates a fresh realm
+on demand between JavaScript turns and launches at most one worker per
+turn. Pages that never use workers allocate no worker realms.
+
+A document may have up to 32 pending or running workers. Closing or
+terminating a worker frees its slot. A separate limit of 64 script starts
+bounds the number of realms retained for native callback safety. The shared
+64 MiB heap may fill sooner. Cancellation before startup and script fetch
+failures do not count as script starts. Once a script runs, its realm is
+never reassigned.
+
+Messages sent before startup snapshot data and detach transferred buffers
+immediately. The receiver builds the message with the worker's prototypes
+when its realm is available. Worker `close()` preserves messages already
+posted to the window. Parent `terminate()` cancels pending delivery.
 
 A worker can start from an HTTP(S) script or a
 JavaScript Blob URL created by the window. Revoking the URL after calling

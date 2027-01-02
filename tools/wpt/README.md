@@ -18,8 +18,10 @@ The runner adds missing fixture directories and checks out three shared
 clips from `media/` without downloading the full WPT media collection.
 
 A loopback server supplies upstream scripts and media. Each document runs
-in a fresh QuickJS receiver using the production initialization path with
-AVC, VP8, VP9, Opus and AAC capabilities. Upstream testharness.js runs in JS shell mode,
+in a fresh QuickJS receiver using the production document loader with
+AVC, VP8, VP9, Opus and AAC capabilities. WPT pages do not start CAF.
+The driver services player commands after document load and acknowledges
+stopped loads before accepting replacements. Upstream testharness.js runs in JS shell mode,
 with a JSON reporter in place of its browser UI. The test scripts and
 assertions are unchanged. Each WPT line includes the page name, passing
 subtest count and individual failures or a startup error. The command exits
@@ -91,13 +93,13 @@ HTTPS WPT server are outside this compatibility probe.
 
 ```sh
 python3 tools/wpt/mse.py idlharness.any.worker.html dedicated-worker/mediasource-worker-play.html
-python3 tools/wpt/mse.py --serial --batch-size 5 dedicated-worker/mediasource-worker-detach-element.html
-python3 tools/wpt/mse.py --serial --batch-size 5 dedicated-worker/mediasource-worker-play-terminate-worker.html
+python3 tools/wpt/mse.py dedicated-worker/mediasource-worker-detach-element.html
+python3 tools/wpt/mse.py --serial dedicated-worker/mediasource-worker-play-terminate-worker.html
 ```
 
-The two lifecycle pages create more workers than a single receiver
-document permits. Isolated groups exercise every timing case without
-changing that limit.
+The 15 detachment cases can run concurrently in one document. Use
+`--serial` for all 30 termination cases in one document. The last ten
+wait for a playback end event on each independent media element.
 
 Some pages start several independent playback tests concurrently. A Cast
 player has a single playback target. Use `--serial` for a separate diagnostic
