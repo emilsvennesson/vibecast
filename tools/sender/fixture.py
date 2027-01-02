@@ -99,6 +99,9 @@ class Origin(BaseHTTPRequestHandler):
                   <TrackingEvents>
                     <Tracking event="firstQuartile">{root}/track/25</Tracking>
                     <Tracking event="midpoint">{root}/track/50</Tracking>
+                    <Tracking event="progress" offset="00:00:00.500">{root}/track/half-second</Tracking>
+                    <Tracking event="progress" offset="90%">{root}/track/90</Tracking>
+                    <Tracking event="progress" offset="00:00:03">{root}/track/unexpected</Tracking>
                     <Tracking event="thirdQuartile">{root}/track/75</Tracking>
                     <Tracking event="complete">{root}/track/end</Tracking>
                     <Tracking event="skip">{root}/track/unexpected</Tracking>
@@ -108,6 +111,9 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/wrapper.xml":
             mime = "application/xml"
             body = f"""<VAST><Ad><Wrapper><Impression>{root}/track/wrapper</Impression><VASTAdTagURI>{root}/spot.xml</VASTAdTagURI>
+                     <Creatives><Creative><Linear><TrackingEvents>
+                       <Tracking event="progress" offset="0%">{root}/track/wrapper-start</Tracking>
+                     </TrackingEvents></Linear></Creative></Creatives>
                      </Wrapper></Ad></VAST>""".encode()
         elif self.path == "/spot.xml":
             mime = "application/xml"
@@ -116,6 +122,8 @@ class Origin(BaseHTTPRequestHandler):
               <Creatives><Creative id="creative1" adId="campaign1"><Linear skipoffset="0%">
                 <TrackingEvents>
                   <Tracking event="start">{root}/track/start</Tracking>
+                  <Tracking event="pause">{root}/track/pause</Tracking>
+                  <Tracking event="resume">{root}/track/resume</Tracking>
                   <Tracking event="skip">{root}/track/skip</Tracking>
                   <Tracking event="complete">{root}/track/complete</Tracking>
                 </TrackingEvents>
@@ -800,10 +808,14 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
         if dynamic:
             assert entry["customData"] == {"title": "Sample", "creative": "creative1", "ad": "campaign1"}
         assert "/track/" not in json.dumps(entry)
+        media_request(peer, "PAUSE")
+        wait_for("paused VAST pre-roll", lambda: status(cast)["playerState"] == "PAUSED")
+        media_request(cast, "PLAY")
+        wait_for("resumed VAST pre-roll", lambda: playing("GENERATED:0"))
         media_request(peer, "SKIP_AD")
         wait_for("programme after VAST", lambda: playing(None))
         assert status(peer)["mediaSessionId"] == entry["mediaSessionId"]
-        expected = ["inline", "start", "skip"] + ([] if dynamic else ["wrapper"])
+        expected = ["inline", "start", "wrapper-start", "pause", "resume", "skip"] + ([] if dynamic else ["wrapper"])
         media_request(cast, "SEEK", currentTime=15)
         if player:
             wait_for("inline VAST", lambda: playing("GENERATED:1"))
@@ -812,7 +824,7 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
         wait_for("programme after mid-roll", lambda: playing(None) and
                  (15.3 if player else 15) <= status(peer)["currentTime"] < 20)
         assert origin.short_ad.is_set()
-        expected.extend(["25", "50", "75", "end"])
+        expected.extend(["25", "50", "75", "half-second", "90", "end"])
         urls = sorted("/track/" + key + ("?ok" if dynamic else "") for key in expected)
         wait_for("VAST tracking", lambda: len(origin.beacons) >= len(urls))
         assert sorted(origin.beacons) == urls, origin.beacons

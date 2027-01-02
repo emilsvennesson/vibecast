@@ -1,6 +1,6 @@
 //! Resolve client-stitched templates off the hub. Templates and wrapper URLs
 //! stay private. A missing or malformed response leaves the programme playable.
-use cast_messages::AdSchedule;
+use cast_messages::{AdSchedule, PlayerState};
 use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -156,11 +156,49 @@ pub(super) struct Ad {
     pub alternatives: Vec<PlaybackStream>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Cue {
+    Seconds(f64),
+    Fraction(f64),
+    Complete,
+    Skip,
+    Pause,
+    Resume,
+}
+
+impl Cue {
+    fn parse(node: Node<'_, '_>) -> Option<Self> {
+        if node.tag_name().name() == "Impression" {
+            return Some(Self::Seconds(0.));
+        }
+        Some(match node.attribute("event")? {
+            "start" => Self::Seconds(0.),
+            "firstQuartile" => Self::Fraction(0.25),
+            "midpoint" => Self::Fraction(0.5),
+            "thirdQuartile" => Self::Fraction(0.75),
+            "progress" => {
+                // A wrapper has no duration until its inline creative is selected.
+                let raw = node.attribute("offset")?.trim();
+                if raw.ends_with('%') {
+                    Self::Fraction(offset(raw, Some(1.))?)
+                } else {
+                    Self::Seconds(offset(raw, None)?)
+                }
+            }
+            "complete" => Self::Complete,
+            "skip" => Self::Skip,
+            "pause" => Self::Pause,
+            "resume" => Self::Resume,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Tracking {
-    events: Vec<(String, String)>,
+    events: Vec<(Cue, String)>,
     duration: f64,
-    started: bool,
+    last_state: Option<PlayerState>,
 }
 
 impl Tracking {
@@ -180,27 +218,16 @@ impl Tracking {
             let Some(url) = node.text().map(str::trim).filter(|s| valid_url(s)) else {
                 continue;
             };
-            let event = if node.tag_name().name() == "Impression" {
-                "start"
-            } else {
-                let Some(event) = node.attribute("event") else {
-                    continue;
-                };
-                event
-            };
-            if matches!(
-                event,
-                "start" | "firstQuartile" | "midpoint" | "thirdQuartile" | "complete" | "skip"
-            ) {
-                self.events.push((event.into(), url.into()));
+            if let Some(cue) = Cue::parse(node) {
+                self.events.push((cue, url.into()));
             }
         }
     }
 
-    pub(super) fn take(&mut self, event: &str) -> Vec<String> {
+    fn take(&mut self, matches: impl Fn(Cue) -> bool) -> Vec<String> {
         let mut urls = vec![];
-        self.events.retain_mut(|(name, url)| {
-            if name != event {
+        self.events.retain_mut(|(cue, url)| {
+            if !matches(*cue) {
                 return true;
             }
             urls.push(std::mem::take(url));
@@ -209,22 +236,55 @@ impl Tracking {
         urls
     }
 
-    pub(super) fn progress(&mut self, elapsed: f64, finished: bool) -> Vec<String> {
-        if finished && !self.started {
-            return vec![];
-        }
-        self.started = true;
-        let mut urls = self.take("start");
-        for (i, key) in ["firstQuartile", "midpoint", "thirdQuartile"]
-            .iter()
-            .enumerate()
-        {
-            if finished || elapsed >= self.duration * (i + 1) as f64 / 4. {
-                urls.extend(self.take(key));
+    pub(super) fn skip(&mut self) -> Vec<String> {
+        self.take(|cue| cue == Cue::Skip)
+    }
+
+    // Player reports can repeat or pass through buffering. Only a change
+    // between confirmed playing and paused states counts as an interaction.
+    pub(super) fn report(
+        &mut self,
+        state: PlayerState,
+        elapsed: f64,
+        finished: bool,
+    ) -> Vec<String> {
+        use PlayerState::{Paused, Playing};
+        let interaction = if finished {
+            if self.last_state.take().is_none() {
+                return vec![];
             }
+            None
+        } else {
+            let change = match (self.last_state, state) {
+                (Some(Playing), Paused) => Some(Cue::Pause),
+                (Some(Paused), Playing) => Some(Cue::Resume),
+                (_, Playing) => None,
+                _ => return vec![],
+            };
+            self.last_state = Some(state);
+            change
+        };
+        let duration = self.duration;
+        let position = if finished {
+            duration
+        } else {
+            elapsed.min(duration)
+        };
+        let mut urls = self.take(|cue| match cue {
+            Cue::Seconds(t) => position >= t,
+            Cue::Fraction(f) => position >= f * duration,
+            _ => false,
+        });
+        if let Some(event) = interaction {
+            urls.extend(
+                self.events
+                    .iter()
+                    .filter(|(cue, _)| *cue == event)
+                    .map(|(_, url)| url.clone()),
+            );
         }
         if finished {
-            urls.extend(self.take("complete"));
+            urls.extend(self.take(|cue| cue == Cue::Complete));
         }
         urls
     }
@@ -468,25 +528,66 @@ mod tests {
     fn tracking_follows_playback_once_even_with_sparse_reports() {
         let mut t = Tracking {
             duration: 12.,
-            events: [
-                "start",
-                "firstQuartile",
-                "midpoint",
-                "thirdQuartile",
-                "complete",
-            ]
-            .into_iter()
-            .map(|name| (name.to_owned(), name.to_owned()))
-            .collect(),
+            events: vec![
+                (Cue::Seconds(0.), "start".into()),
+                (Cue::Fraction(0.25), "firstQuartile".into()),
+                (Cue::Fraction(0.5), "midpoint".into()),
+                (Cue::Fraction(0.75), "thirdQuartile".into()),
+                (Cue::Complete, "complete".into()),
+            ],
             ..Default::default()
         };
-        assert!(t.progress(0., true).is_empty());
-        assert_eq!(t.progress(0., false), ["start"]);
-        assert!(t.progress(2., false).is_empty());
-        assert_eq!(t.progress(8., false), ["firstQuartile", "midpoint"]);
-        assert!(t.progress(8., false).is_empty());
-        assert_eq!(t.progress(9., true), ["thirdQuartile", "complete"]);
-        assert!(t.progress(12., true).is_empty());
+        assert!(t.report(PlayerState::Idle, 0., true).is_empty());
+        assert_eq!(t.report(PlayerState::Playing, 0., false), ["start"]);
+        assert!(t.report(PlayerState::Playing, 2., false).is_empty());
+        assert_eq!(
+            t.report(PlayerState::Playing, 8., false),
+            ["firstQuartile", "midpoint"]
+        );
+        assert!(t.report(PlayerState::Playing, 8., false).is_empty());
+        assert_eq!(
+            t.report(PlayerState::Idle, 9., true),
+            ["thirdQuartile", "complete"]
+        );
+        assert!(t.report(PlayerState::Idle, 12., true).is_empty());
+    }
+
+    #[test]
+    fn tracking_resolves_wrapper_offsets_and_repeated_pause_cycles() {
+        let xml = r#"<Linear><TrackingEvents>
+            <Tracking event="progress" offset="00:00:01.250">https://example.org/time</Tracking>
+            <Tracking event="progress" offset="60%">https://example.org/percent</Tracking>
+            <Tracking event="progress" offset="101%">https://example.org/invalid</Tracking>
+            <Tracking event="progress">https://example.org/missing</Tracking>
+            <Tracking event="pause">https://example.org/pause</Tracking>
+            <Tracking event="resume">https://example.org/resume</Tracking>
+        </TrackingEvents></Linear>"#;
+        let doc = parse(xml).unwrap();
+        let mut t = Tracking::default();
+        t.collect(doc.root_element(), Some(doc.root_element()));
+        t.duration = 10.;
+        assert!(t.report(PlayerState::Paused, 1.25, false).is_empty());
+        assert!(t.report(PlayerState::Playing, 1., false).is_empty());
+
+        for i in 0..2 {
+            let mut expected = vec!["https://example.org/pause"];
+            if i == 0 {
+                expected.insert(0, "https://example.org/time");
+            }
+            assert_eq!(t.report(PlayerState::Paused, 1.25, false), expected);
+            assert!(t.report(PlayerState::Buffering, 1.25, false).is_empty());
+            assert!(t.report(PlayerState::Paused, 1.25, false).is_empty());
+            assert_eq!(
+                t.report(PlayerState::Playing, 1.25, false),
+                ["https://example.org/resume"]
+            );
+            assert!(t.report(PlayerState::Playing, 1.25, false).is_empty());
+        }
+        assert_eq!(
+            t.report(PlayerState::Playing, 6., false),
+            ["https://example.org/percent"]
+        );
+        assert!(t.report(PlayerState::Idle, 10., true).is_empty());
     }
 
     #[tokio::test]

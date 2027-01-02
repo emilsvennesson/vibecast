@@ -499,18 +499,27 @@ titles, durations and skip thresholds.
 The generated media URL stays private. The two-sender `test vast` fixture
 has passed on Chrome and Kodi with both receiver paths.
 
-The host collects impressions and linear start, quartile, skip and completion
-tracking URLs from inline ads and wrappers. Each URL fires at most once per
-registration per playback. Player progress drives these events. Tracking is
-best effort and runs outside the hub. Downloaded receivers can inspect
-creative IDs with `getCreativeInfoByClipId` and rewrite or suppress requests
-with an asynchronous `setVastTrackingInterceptor`. The fixture checks local
-HTTP requests for a skipped pre-roll and a naturally completed mid-roll. It also checks that tracking URLs stay out of status.
+The host collects impressions and linear tracking URLs from inline ads
+and wrappers. Start, quartile, skip, completion and [VAST progress
+offsets](https://iabtechlab.com/wp-content/uploads/2022/09/VAST_4.3.pdf#page=70)
+fire once per registration per playback. Offsets can use a clock with
+fractional seconds or a percentage of the selected creative's duration.
+Sparse player reports trigger all crossed thresholds. A skip leaves
+future thresholds unreported. Pause and resume repeat on confirmed
+transitions between playing and paused. Buffering and duplicate reports
+do not count. Player reports cannot distinguish a user pause from an
+automatic pause.
+
+Tracking is best effort and runs outside the hub. Downloaded receivers
+can inspect creative IDs with `getCreativeInfoByClipId` and rewrite or
+suppress requests with an asynchronous `setVastTrackingInterceptor`.
+The two-sender fixture checks local HTTP requests for a paused, resumed
+and skipped pre-roll and a naturally completed mid-roll. It also checks
+that tracking URLs stay out of status.
 
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
-- Implement detailed error events, VAST error reporting, tracking macros,
-  offset-based progress events and pause/resume tracking.
+- Implement detailed error events, VAST error reporting and tracking macros.
 - Handle mixed wrapper pods, fallback creatives, recurring VMAP breaks,
   percentages with initially unknown duration and codec level constraints.
 

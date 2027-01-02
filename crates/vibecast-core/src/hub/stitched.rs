@@ -136,7 +136,7 @@ impl Session {
             .as_mut()
             .and_then(|s| s.active_tracking.as_mut())
         {
-            let urls = t.take("skip");
+            let urls = t.skip();
             if !urls.is_empty() {
                 let _ = self.jobs.try_send(AppJob::Tracking(urls));
             }
@@ -553,11 +553,11 @@ impl DeviceHub {
         let finished = idle_reason == Some(IdleReason::Finished);
         if player_state == PlayerState::Playing || finished {
             stitched.retry = None;
-            if let Some(t) = &mut stitched.active_tracking {
-                let urls = t.progress(elapsed, finished);
-                if !urls.is_empty() {
-                    let _ = session.jobs.try_send(AppJob::Tracking(urls));
-                }
+        }
+        if let Some(t) = &mut stitched.active_tracking {
+            let urls = t.report(player_state, elapsed, finished);
+            if !urls.is_empty() {
+                let _ = session.jobs.try_send(AppJob::Tracking(urls));
             }
         }
         ad.current_break_clip_time = elapsed;
