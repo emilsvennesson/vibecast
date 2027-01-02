@@ -274,6 +274,27 @@ Cast command would produce incorrect behavior.
 | Missing interaction and focus handling | CUSTOM_COMMAND, USER_ACTION, DISPLAY_STATUS, FOCUS_STATE |
 | Missing transfer and cloud paths | STORE_SESSION, SESSION_STATE, RESUME_SESSION, CLOUD_STATUS |
 
+### Entity playback since the audit
+
+Dynamic receivers with a LOAD, LOAD_BY_ENTITY or SET_CREDENTIALS interceptor
+or a media URL resolver advertise `urn:x-cast:com.google.cast.cac`. The host
+handles this JSON channel separately from custom namespaces. A connected
+sender can supply [credentials](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.SetCredentialsRequestData)
+and request [playback by entity](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.LoadByEntityRequestData).
+The receiver gets the request event and its asynchronous interceptor before
+the ordinary LOAD event, interceptor and URL resolver. Load options and
+shuffle hints reach the receiver. The entity itself never serves as a URL.
+
+The command reply goes only to the requesting sender. SUCCESS acknowledges
+submission to the player. Follow MEDIA_STATUS for actual playback. Credentials
+are untrusted input scoped to one sender connection. Empty credentials clear
+them. The sender fixture tests local Cast messages, including a rejected
+update and a second sender. Google Assistant account linking and credential
+refresh remain unverified. A QueueBase result with items currently returns
+APP_ERROR on this channel. Regular LOAD supports receiver-managed queues.
+
+### Remaining audit checks
+
 A custom namespace handler does not implement CUSTOM_COMMAND. A media entity
 field alone does not implement LOAD_BY_ENTITY. For each missing path establish
 the origin, recipient, callback, status changes and error reply before

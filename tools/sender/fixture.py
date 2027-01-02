@@ -2013,7 +2013,32 @@ def exercise_cloud(cast, cast_port, origin, player):
         else:
             mc.stop()
             wait_for("stop", lambda: mc.status.player_state == "IDLE")
-    print("PASS receiver queue, asynchronous pages, stable IDs and two senders")
+
+        def command(client, kind, error=None, **fields):
+            payload = {"type": kind, **fields}
+            channel = send(client, "urn:x-cast:com.google.cast.cac", payload)
+            wait_for(kind, lambda: channel.replies)
+            expected = {"type": "SUCCESS", "requestId": payload["requestId"]}
+            if error:
+                expected.update(type="ERROR", code=error)
+            assert channel.replies == {expected["type"]: expected}
+
+        command(cast, "LOAD_BY_ENTITY", "INVALID_REQUEST", entity="")
+        command(cast, "LOAD_BY_ENTITY", "NOT_AUTHORIZED", entity="blocked")
+        command(cast, "SET_CREDENTIALS", credentials="fixture-only")
+        command(cast, "SET_CREDENTIALS", "APP_ERROR", credentials="reject")
+        command(cast, "LOAD_BY_ENTITY", entity="member", shuffle=True,
+                loadOptions={"contentFilteringMode": "FILTER_EXPLICIT"})
+        wait_for("entity playback", lambda: mc.status.title == "resolved-member"
+                 and mc.status.player_state == "PLAYING")
+        public = json.dumps(media_request(peer, "GET_STATUS"))
+        assert "fixture-only" not in public and "/audio.wav" not in public
+        command(peer, "LOAD_BY_ENTITY", entity="guest")
+        wait_for("independent peer", lambda: mc.status.title == "resolved-guest")
+        command(cast, "SET_CREDENTIALS", credentials="")
+        command(cast, "LOAD_BY_ENTITY", entity="cleared")
+        wait_for("cleared credentials", lambda: mc.status.title == "resolved-cleared")
+    print("PASS receiver queue, asynchronous pages, entity loads and isolated senders")
 
 
 def exercise(cast, name, origin, player, cast_port, dynamic):

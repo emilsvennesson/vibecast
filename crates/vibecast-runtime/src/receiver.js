@@ -481,6 +481,49 @@
     },
   };
   const senders = new Map();
+  const credentials = new Map();
+  globalThis.__handlesEntities = () => !!urlResolver ||
+    ["LOAD", "LOAD_BY_ENTITY", "SET_CREDENTIALS"].some(type => interceptors.has(type));
+
+  async function senderLoad(data, senderId, contentId) {
+    await emit(new events.RequestEvent("REQUEST_LOAD", data, senderId));
+    const prepared = await prepareLoad(data, interceptors.get("LOAD"));
+    if (prepared.data?.media) publicId = contentId;
+    return prepared;
+  }
+
+  async function command(data, senderId) {
+    const {type, requestId} = data;
+    await emit(new events.RequestEvent("REQUEST_" + type, data, senderId));
+    const intercept = interceptors.get(type);
+    const request = intercept ? await intercept(data) : data;
+    if (request instanceof ErrorData) return {receiverError:request};
+    if (!request) return {};
+    if (type === "SET_CREDENTIALS") {
+      if (typeof request.credentials !== "string") return {};
+      if (request.credentials) credentials.set(senderId, request.credentials);
+      else credentials.delete(senderId);
+      return {accepted:true};
+    }
+    if (typeof request.entity !== "string" || !request.entity.trim()) return {};
+    const load = {type:"LOAD", requestId, autoplay:true, media:{entity:request.entity},
+      loadOptions:request.loadOptions};
+    if (credentials.has(senderId)) {
+      load.credentials = credentials.get(senderId);
+      load.credentialsType = "cloud";
+    }
+    if (request.shuffle !== undefined) load.queueData = {shuffle:request.shuffle,
+      repeatMode:request.shuffle ? "REPEAT_ALL_AND_SHUFFLE" : "REPEAT_OFF"};
+    const initialized = await queue.initialize(load);
+    if (initialized.queueData?.items?.length) return {};
+    const id = "receiver-load-" + nextLoad++;
+    const prepared = await senderLoad(initialized,senderId,id);
+    // Keep an interceptor's signed contentId private, even for ID-only streams.
+    const info = prepared.data?.media;
+    if (info) prepared.data = {...prepared.data, media:{...info,
+      contentUrl:info.contentUrl ?? info.contentId, contentId:id}};
+    return prepared;
+  }
   const caps = JSON.parse(__capabilities);
   delete globalThis.__capabilities;
   let {visible = null, standby = null} = caps.display ?? {};
@@ -858,6 +901,9 @@
         GetStatusOptions: Object.freeze({NO_METADATA:1, NO_QUEUE_ITEMS:2}),
         MessageType: messageTypes, StreamType: names, MediaInformation: Empty,
         MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command,
+        LoadOptions: Empty, ContentFilteringMode:values("FILTER_EXPLICIT"),
+        LoadByEntityRequestData: class { constructor() { this.type = "LOAD_BY_ENTITY"; this.requestId = 0; } },
+        SetCredentialsRequestData: class { constructor() { this.type = "SET_CREDENTIALS"; this.requestId = 0; } },
         ErrorType: names, ErrorReason: names, ErrorData,
       },
     },
@@ -950,9 +996,9 @@
       }
       result = {matched};
     } else if (event.type === "LOAD") {
-      await emit(new events.RequestEvent("REQUEST_LOAD", event.data, event.senderId));
-      result = await prepareLoad(event.data, interceptors.get("LOAD"));
-      if (result.data?.media) publicId = event.contentId;
+      result = await senderLoad(event.data,event.senderId,event.contentId);
+    } else if (event.type === "command") {
+      result = await command(event.data,event.senderId);
     } else if (event.type === "vastCreatives") {
       ads.setCreatives(event.data);
     } else if (event.type === "vastTracking") {
@@ -1006,7 +1052,10 @@
       const change = connected ? new SenderConnectedEvent(senderId,event.userAgent)
         : new SenderDisconnectedEvent(senderId,senders.get(senderId)?.userAgent,event.reason);
       if (connected) senders.set(senderId, {id: senderId, userAgent:change.userAgent});
-      else senders.delete(senderId);
+      else {
+        credentials.delete(senderId);
+        senders.delete(senderId);
+      }
       const callback = event.type === "SENDER_CONNECTED" ? "onSenderConnected" : "onSenderDisconnected";
       await manager[callback]?.(change);
       await system.fire(event.type, change);

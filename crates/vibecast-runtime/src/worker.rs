@@ -443,8 +443,17 @@ async fn prepare(
                 return;
             };
             strings.retain(|name| names.contains(name));
+            // Only the host may speak command-and-control. Keep the reserved
+            // namespace out of the allowlist for script-generated messages.
+            let mut advertised = names.clone();
+            if context
+                .with(|ctx| ctx.eval::<bool, _>("__handlesEntities()"))
+                .unwrap_or(false)
+            {
+                advertised.push(super::COMMAND_AND_CONTROL.to_owned());
+            }
             if ready
-                .send(Ok((names.clone(), manages_queue, strings)))
+                .send(Ok((advertised, manages_queue, strings)))
                 .is_err()
             {
                 return;

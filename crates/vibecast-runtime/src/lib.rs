@@ -13,6 +13,7 @@ use vibecast_sdk::{
     PlaybackMedia, PlaybackState, PlaybackStream, StreamSource,
 };
 
+const COMMAND_AND_CONTROL: &str = "urn:x-cast:com.google.cast.cac";
 const REGISTRY: &str = "https://clients3.google.com/cast/chromecast/device/app";
 
 /// Shared browser identity. Decoder and display details come from each player
@@ -294,7 +295,38 @@ fn playback(
     Ok(result)
 }
 
+fn valid_command(data: &Value) -> bool {
+    if !data["requestId"].is_i64() {
+        return false;
+    }
+    match data["type"].as_str() {
+        Some("SET_CREDENTIALS") => data["credentials"].is_string(),
+        Some("LOAD_BY_ENTITY") => {
+            data["entity"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+                && data.get("shuffle").is_none_or(Value::is_boolean)
+                && data.get("loadOptions").is_none_or(Value::is_object)
+        }
+        _ => false,
+    }
+}
+
 impl Session {
+    async fn command(&self, ctx: &AppContext, data: &Value) -> Result<(), MediaResolveError> {
+        let event = json!({"type":"command","senderId":ctx.sender_id(),"data":data});
+        let (result, bytes) = self.dispatch_bytes(ctx, event).await?;
+        if data["type"] == "LOAD_BY_ENTITY" {
+            let resolved = media(ctx, result, None, bytes.map(inline_source), &self.0.origin)?;
+            ctx.playback_controller().load(resolved).await;
+        } else if result["accepted"] != true {
+            return Err(MediaResolveError::invalid_request(
+                "RECEIVER_REJECTED_REQUEST",
+            ));
+        }
+        Ok(())
+    }
+
     async fn dispatch(&self, ctx: &AppContext, event: Value) -> Result<Value, MediaResolveError> {
         Ok(self.dispatch_bytes(ctx, event).await?.0)
     }
@@ -755,6 +787,25 @@ impl AppSession for Session {
         namespace: &str,
         data: &Value,
     ) -> MessageDisposition {
+        if namespace == COMMAND_AND_CONTROL {
+            if ctx.sender_id().is_some() {
+                let id = data["requestId"].as_i64().unwrap_or_default();
+                let reply = if !valid_command(data) {
+                    json!({"type":"ERROR","requestId":id,"code":"INVALID_REQUEST"})
+                } else if let Err(error) = self.command(ctx, data).await {
+                    let code = error
+                        .response
+                        .as_ref()
+                        .and_then(|e| e.reason.as_deref())
+                        .unwrap_or("APP_ERROR");
+                    json!({"type":"ERROR","requestId":id,"code":code})
+                } else {
+                    json!({"type":"SUCCESS","requestId":id})
+                };
+                ctx.send_custom(namespace, reply).await;
+            }
+            return MessageDisposition::Handled;
+        }
         let event = json!({
             "type":"message", "namespace":namespace, "data":data, "senderId":ctx.sender_id()
         });
@@ -1047,6 +1098,97 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(out["type"], "SEEK");
+    }
+
+    struct Replies(&'static str, tokio::sync::mpsc::UnboundedSender<Value>);
+    #[async_trait]
+    impl vibecast_sdk::SenderChannel for Replies {
+        fn sender_id(&self) -> Option<&str> {
+            Some(self.0)
+        }
+        fn sender_user_agent(&self) -> Option<&str> {
+            Some(if self.0 == "first" {
+                "first/1"
+            } else {
+                "second/1"
+            })
+        }
+        async fn send_custom(&self, _: &str, data: Value) {
+            self.1.send(json!([self.0, data])).unwrap();
+        }
+        async fn broadcast_custom(&self, _: &str, _: Value) {
+            panic!("unexpected broadcast")
+        }
+    }
+
+    #[tokio::test]
+    async fn command_credentials_expire_on_disconnect_and_scripts_cannot_send_replies() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c = cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD", request => {
+            c.sendCustomMessage("urn:x-cast:com.google.cast.cac","first",{type:"forged"});
+            if (Boolean(request.credentials) !== (request.media.entity === "member")) throw Error();
+            request.media.contentUrl = "https://cdn.example/media";
+            return request;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(app.namespaces, [COMMAND_AND_CONTROL]);
+        let (tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
+        let ctx = AppContext::new(
+            "session",
+            "transport",
+            "ABCDEF01",
+            reqwest::Client::new(),
+            context().receiver.clone(),
+            Arc::new(Replies("first", tx)),
+        );
+        app.session.on_sender_connected(&ctx, "first").await;
+        for (i, mut request) in [
+            json!({"type":"SET_CREDENTIALS","credentials":"fixture"}),
+            json!({"type":"LOAD_BY_ENTITY","entity":"member"}),
+            json!({"type":"LOAD_BY_ENTITY","entity":"guest"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i == 2 {
+                app.session.on_sender_disconnected(&ctx, "first").await;
+                app.session.on_sender_connected(&ctx, "first").await;
+            }
+            request["requestId"] = json!(i + 1);
+            app.session
+                .on_message(&ctx, COMMAND_AND_CONTROL, &request)
+                .await;
+            assert_eq!(
+                replies.try_recv().unwrap(),
+                json!(["first",{"type":"SUCCESS","requestId":i+1}])
+            );
+            assert!(replies.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_cannot_register_a_custom_command_channel() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c = cast.framework.CastReceiverContext.getInstance();
+          c.addCustomMessageListener("urn:x-cast:com.google.cast.cac", () => {});
+          c.start();
+        "#,
+        )
+        .await;
+        assert!(resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -2845,26 +2987,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(app.namespaces, ["urn:x-cast:fixture"]);
-        struct Replies(&'static str, tokio::sync::mpsc::UnboundedSender<Value>);
-        #[async_trait]
-        impl vibecast_sdk::SenderChannel for Replies {
-            fn sender_id(&self) -> Option<&str> {
-                Some(self.0)
-            }
-            fn sender_user_agent(&self) -> Option<&str> {
-                Some(if self.0 == "first" {
-                    "first/1"
-                } else {
-                    "second/1"
-                })
-            }
-            async fn send_custom(&self, _: &str, data: Value) {
-                self.1.send(json!([self.0, data])).unwrap();
-            }
-            async fn broadcast_custom(&self, _: &str, _: Value) {
-                panic!("unexpected broadcast")
-            }
-        }
         let (tx, mut replies) = tokio::sync::mpsc::unbounded_channel();
         let client = |name| {
             AppContext::new(

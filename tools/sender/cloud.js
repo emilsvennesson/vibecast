@@ -77,7 +77,34 @@ player.setMessageInterceptor("PRELOAD", async request => {
   if (request.media.contentId === "episode-402") request.media.metadata.title = "Prepared 402";
   return request;
 });
+let entityRequest;
+player.addEventListener("REQUEST_LOAD_BY_ENTITY", event => {
+  entityRequest = event.requestData.entity;
+});
+player.setMessageInterceptor("SET_CREDENTIALS", async request => {
+  if (request.credentials === "reject") return new f.messages.ErrorData("LOAD_FAILED");
+  return request;
+});
+player.setMessageInterceptor("LOAD_BY_ENTITY", async request => {
+  if (entityRequest !== request.entity) throw Error();
+  if (request.entity === "blocked") {
+    const error = new f.messages.ErrorData("LOAD_FAILED");
+    error.reason = "NOT_AUTHORIZED";
+    return error;
+  }
+  return {...request,entity:"resolved-" + request.entity};
+});
 player.setMessageInterceptor("LOAD", request => {
+  if (request.media.entity) {
+    const authenticated = request.media.entity === "resolved-member";
+    if (authenticated) {
+      if (request.credentials !== "fixture-only" || request.credentialsType !== "cloud" ||
+          request.queueData?.repeatMode !== "REPEAT_ALL_AND_SHUFFLE" ||
+          request.loadOptions?.contentFilteringMode !== f.messages.ContentFilteringMode.FILTER_EXPLICIT)
+        throw Error();
+    } else if (request.credentials || request.credentialsType) throw Error();
+    request.media.metadata = {title:request.media.entity};
+  }
   loads++;
   request.media.contentUrl = location.origin + "/audio.wav";
   return request;
