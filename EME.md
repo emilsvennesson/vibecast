@@ -309,8 +309,13 @@ separately in `emeProfiles`.
 
 The [adapter](crates/vibecast-bridge/assets/eme.js) probes key systems
 reported by Shaka using the browser's own EME API in a secure context.
-The CENC probe offers AVC, VP9, AAC and Opus in MP4. It tries combined
-audio and video first, then audio-only and video-only configurations.
+The CENC probe offers a bounded set of AVC, HEVC, VP9, AV1, AAC and Opus
+MP4 codec strings. It filters these through `MediaSource.isTypeSupported`
+before requesting access. It tries combined audio and video first, then
+audio-only and video-only configurations. If no candidate survives, direct
+session support stays empty. Headless adapter tests exercise the registration
+logic with simulated MediaSource and CDM responses. They do not verify
+encrypted HEVC or AV1 decoding on a device.
 Only the codecs returned together by the browser are advertised.
 It requests temporary sessions
 without persistent state or distinctive identifiers. Downloaded receivers

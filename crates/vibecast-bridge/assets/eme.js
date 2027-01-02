@@ -8,19 +8,27 @@ class BrowserEme {
       initDataTypes:["cenc","keyids"], sessionTypes:["temporary"],
       distinctiveIdentifier:"not-allowed", persistentState:"not-allowed",
     };
-    const capabilities = codecs => codecs.map(contentType => ({contentType,encryptionScheme:"cenc"}));
-    const videoCapabilities = capabilities([
-      'video/mp4; codecs="avc1.4d401e"','video/mp4; codecs="avc1.640028"',
-      'video/mp4; codecs="vp09.00.10.08"','video/mp4; codecs="vp09.00.20.08"',
+    // Key system support alone does not establish that the generated
+    // DASH stream can be appended to this browser's SourceBuffers.
+    const capabilities = (kind, codecs) => codecs
+      .map(codec => ({contentType:`${kind}/mp4; codecs="${codec}"`,encryptionScheme:"cenc"}))
+      .filter(c => globalThis.MediaSource?.isTypeSupported?.(c.contentType));
+    const videoCapabilities = capabilities("video", [
+      "avc1.4d401e","avc1.640028","avc1.640029","avc1.64002a",
+      "vp09.00.10.08","vp09.00.20.08","av01.0.05M.08",
+      ...["hvc1","hev1"].flatMap(entry => ["1.6","2.4"].flatMap(profile =>
+        [93,120,150,153].map(level => `${entry}.${profile}.L${level}.B0`))),
     ]);
-    const audioCapabilities = capabilities(['audio/mp4; codecs="mp4a.40.2"','audio/mp4; codecs="opus"']);
+    const audioCapabilities = capabilities("audio", ["mp4a.40.2","opus"]);
+    const candidates = [];
+    if (videoCapabilities.length && audioCapabilities.length)
+      candidates.push({...temporary,videoCapabilities,audioCapabilities});
+    if (audioCapabilities.length) candidates.push({...temporary,audioCapabilities});
+    if (videoCapabilities.length) candidates.push({...temporary,videoCapabilities});
+    if (!candidates.length) return [];
     for (const keySystem of systems) {
       try {
-        const access = await navigator.requestMediaKeySystemAccess(keySystem,[
-          {...temporary,videoCapabilities,audioCapabilities},
-          {...temporary,audioCapabilities},
-          {...temporary,videoCapabilities},
-        ]);
+        const access = await navigator.requestMediaKeySystemAccess(keySystem,candidates);
         const configuration = access.getConfiguration();
         if (BrowserEme.temporary(configuration)) profiles.push({keySystem,configuration});
       } catch {

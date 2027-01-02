@@ -11,7 +11,7 @@ const profile = {
 };
 const target = {documentId:"doc",elementId:1,keysId:2};
 
-function fixture() {
+function fixture(MediaSource = {isTypeSupported:()=>true}) {
   const frames = [];
   const video = Object.assign(new EventTarget(),{
     mediaKeys:null,
@@ -53,7 +53,7 @@ function fixture() {
       return {getConfiguration:()=>config,createMediaKeys:async()=>nativeKeys};
     },
   };
-  const Adapter = runInNewContext(source+"\nBrowserEme",{navigator,isSecureContext:true,DOMException,atob,btoa});
+  const Adapter = runInNewContext(source+"\nBrowserEme",{navigator,MediaSource,isSecureContext:true,DOMException,atob,btoa});
   const adapter = new Adapter(video,[profile],frame=>frames.push(frame.reply));
   let id = 0;
   async function command(name,params={},origin="https://receiver.example") {
@@ -100,6 +100,25 @@ test("the browser advertises only the CENC codecs accepted together by the CDM",
       const accepted = profiles[0].configuration[kind+"Capabilities"] || [];
       assert.equal(accepted.length,kinds.includes(kind) ? 1 : 0);
     }
+  }
+});
+
+test("direct EME only offers MP4 types the player can buffer",async()=>{
+  for (const codec of ["hvc1.1.6.L120.B0","hev1.2.4.L153.B0","av01.0.05M.08","mp4a.40.2"]) {
+    const kind = codec === "mp4a.40.2" ? "audio" : "video";
+    const contentType = kind+'/mp4; codecs="'+codec+'"';
+    const {Adapter} = fixture({isTypeSupported:type=>type === contentType});
+    const [offer] = await Adapter.profiles([profile.keySystem]);
+    assert.deepEqual(JSON.parse(JSON.stringify(offer.configuration[kind+"Capabilities"])),
+      [{contentType,encryptionScheme:"cenc"}]);
+    assert.equal(offer.configuration[kind === "video" ? "audioCapabilities" : "videoCapabilities"],undefined);
+  }
+  for (const MediaSource of [null,{isTypeSupported:()=>false}]) {
+    const {Adapter,navigator} = fixture(MediaSource);
+    let probes = 0;
+    navigator.requestMediaKeySystemAccess = () => { probes++; };
+    assert.equal((await Adapter.profiles([profile.keySystem])).length,0);
+    assert.equal(probes,0);
   }
 });
 
@@ -174,7 +193,7 @@ test("native session events, rejected updates and release use the attached keys"
   assert.equal(video.mediaKeys,null);
 });
 
-async function registeredPlayer(MediaSource,drm = {[profile.keySystem]:true}) {
+async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {[profile.keySystem]:true}) {
   const {video,nativeKeys,navigator,adapter} = fixture();
   await adapter.dispose();
   Object.assign(video,{buffered:[],pause() {}});
