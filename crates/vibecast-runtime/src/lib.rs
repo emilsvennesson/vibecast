@@ -3722,6 +3722,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receiver_binds_application_data_and_promised_custom_player() {
+        let (_server,resolver) = fixture(r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          const data={}, binder=new f.ui.PlayerDataBinder(data), types=f.ui.PlayerDataEventType;
+          const seen=[], video=document.createElement("video");
+          const removed=()=>seen.push("removed");
+          binder.addEventListener(types.ANY_CHANGE,removed);
+          binder.removeEventListener(types.ANY_CHANGE,removed);
+          binder.addEventListener(types.APPLICATION_DATA_CHANGED,e=>{
+            if (e instanceof f.ui.PlayerDataChangedEvent && e.field==="applicationData" &&
+                e.value===data.applicationData) seen.push(e.value.id);
+          });
+          binder.addEventListener(types.MEDIA_CHANGED,e=>seen.push(e.value.contentId));
+          c.setLastSenderDisconnectedHandler(()=>seen.push(c.getSenders().length));
+          p.setMediaElement(new Promise(resolve=>setTimeout(()=>resolve(video),5)));
+          p.setPlayerFactory(async config=>{
+            if (seen.join()!=="ABCDEF01,0,logical" || config.url!=="logical") throw Error();
+            let listener;
+            return {
+              setEventsListener(fn){listener=fn;},
+              getCurrentTimeSec(){return 3;},
+              async load(element,autoplay){
+                if (element!==video || autoplay || globalThis.shaka || cast.player) throw Error();
+                await listener(new f.PlayerInterface.Event(f.PlayerInterface.EventType.TIME_UPDATE));
+                if (seen.at(-1)!==3) throw Error();
+                element.src="https://media.example/custom";
+              }
+            };
+          });
+          p.addEventListener("TIME_UPDATE",e=>seen.push(e.currentMediaTime));
+          c.start({skipPlayersLoad:true});
+        "#).await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        for sender in ["one", "two"] {
+            app.session.on_sender_connected(&ctx, sender).await;
+        }
+        for sender in ["one", "two"] {
+            app.session.on_sender_disconnected(&ctx, sender).await;
+        }
+        let media = app
+            .session
+            .resolve_media(&ctx, &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some("https://media.example/custom")
+        );
+    }
+
+    #[tokio::test]
+    async fn selected_media_element_receives_registered_player_progress() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance(), p=c.getPlayerManager();
+          const audio=document.createElement("audio");
+          let played=false;
+          audio.addEventListener("timeupdate",()=>{
+            played=audio.currentTime===5 && audio.duration===20 && !audio.paused;
+          });
+          p.setMediaElement(audio);
+          p.setMessageInterceptor("LOAD",r=>{
+            if(r.media.contentId==="second" && !played) throw Error();
+            r.media.contentUrl="https://media.example/audio";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        app.session
+            .resolve_media(&ctx, &load("first"))
+            .await
+            .unwrap();
+        app.session
+            .on_playback_update(
+                &ctx,
+                PlaybackState {
+                    player_state: vibecast_sdk::PlayerState::Playing,
+                    current_time: 5.,
+                    duration: Some(20.),
+                    idle_reason: None,
+                },
+            )
+            .await;
+        app.session
+            .resolve_media(&ctx, &load("second"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn receiver_readiness_and_namespaces_follow_the_application_lifecycle() {
         let (_server, resolver) = fixture(r#"
           const f=cast.framework, c=f.CastReceiverContext.getInstance(), s=f.system;

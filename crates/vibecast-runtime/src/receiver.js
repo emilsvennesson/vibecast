@@ -73,6 +73,30 @@
       this.namespaces = [];
     }
   }
+  class PlayerDataChangedEvent {
+    constructor(type, field, value) { Object.assign(this,{type,field,value}); }
+  }
+  const bindings = new Set();
+  const playerData = {};
+  class PlayerDataBinder {
+    constructor(target) {
+      this.target = Object.assign(target,playerData);
+      this.listeners = new Listeners();
+      bindings.add(this);
+    }
+    addEventListener(type, listener) { this.listeners.add(type,listener); }
+    removeEventListener(type, listener) { this.listeners.remove(type,listener); }
+  }
+  function bindField(type,field,value) {
+    if (playerData[field] === value) return;
+    playerData[field] = value;
+    for (const {target,listeners} of [...bindings]) {
+      target[field] = value;
+      const event = new PlayerDataChangedEvent(type,field,value);
+      void listeners.fire(type,event,noop);
+      void listeners.fire("ANY_CHANGE",event,noop);
+    }
+  }
   class ReadyEvent extends SystemEvent {
     constructor(applicationData) {
       super("READY");
@@ -201,6 +225,7 @@
           loading = false;
           tracks.reset(); liveRange = null;
           media = publicId = null;
+          bindField("MEDIA_CHANGED","media",null);
         }
       }
     }
@@ -308,6 +333,7 @@
     } else {
       ads.reset(); tracks.reset(); liveRange = null;
       media = data.media;
+      bindField("MEDIA_CHANGED","media",media);
       stats.begin();
       loading = true;
       await emit(new events.LoadEvent("PLAYER_LOADING",media));
@@ -495,6 +521,55 @@
   const ads = globalThis.__breaks(() => media, (...args) => player.setMediaInformation(...args), emit, events, enqueue);
   const stats = __playbackStats;
   delete globalThis.__playbackStats;
+  // The receiver may supply its own player. Its media element still uses
+  // the normal direct URL / MSE path to reach the registered decoder.
+  let selectedElement, playerFactory, customPlayer;
+  const PlayerInterface = {
+    Event:events.Event,
+    EventType:values("TIME_UPDATE DURATION_CHANGED STATE_CHANGED CLIP_ENDED ERROR"),
+  };
+  async function unloadCustom() {
+    const old = customPlayer;
+    customPlayer = null;
+    await old?.unload?.();
+  }
+  async function bindPlayer(prepared) {
+    const {media:info,autoplay} = prepared.data;
+    const element = await selectedElement;
+    if (selectedElement && !(element instanceof HTMLMediaElement))
+      throw TypeError("expected media element");
+    if (customPlayer) await unloadCustom();
+    const url = info.contentUrl ?? info.contentId;
+    const custom = await playerFactory?.({url,mimeType:info.contentType,media:info,
+      startTime:prepared.data.currentTime ?? 0});
+    if (custom) {
+      customPlayer = custom;
+      custom.setEventsListener?.(event => {
+        if (customPlayer !== custom) return;
+        const time = player.getCurrentTimeSec();
+        if (event.type === "CLIP_ENDED") return emit(new events.MediaFinishedEvent(time,"END_OF_STREAM"));
+        if (event.type === "ERROR") return emit(new events.ErrorEvent(
+          event.detailedErrorCode ?? events.DetailedErrorCode.MEDIA_UNKNOWN,event.error));
+        const type = {TIME_UPDATE:"TIME_UPDATE",DURATION_CHANGED:"DURATION_CHANGE",
+          STATE_CHANGED:player.getPlayerState()}[event.type];
+        if (type) return emit(new events.MediaElementEvent(type,time));
+      });
+      const target = element ?? document.createElement("video");
+      const previous = target.src;
+      try { await custom.load(target,autoplay !== false); }
+      catch (error) { await unloadCustom(); throw error; }
+      if (target.src && target.src !== previous && /^https?:/.test(target.src)) {
+        info.contentUrl = target.src;
+        activeElement = target;
+        target.currentSrc = target.src;
+      }
+    } else if (element) {
+      activeElement = element;
+      element.currentSrc = url;
+      element.readyState = 0;
+      element.ended = false;
+    }
+  }
   const player = {
     getStats: stats.snapshot,
     broadcastStatus(includeMedia = false, requestId = 0, customData = null, includeQueueItems = false) {
@@ -515,6 +590,8 @@
     removeSupportedMediaCommands: (mask, broadcast) => setCommands(supported & ~mask, broadcast),
     setPlaybackConfig(options) { config = options ?? {}; },
     getPlaybackConfig: () => config,
+    setMediaElement(element) { selectedElement = element; },
+    setPlayerFactory(factory) { playerFactory = factory; },
     setMediaPlaybackInfoHandler(handler) { playbackInfoHandler = handler; },
     setMediaUrlResolver(resolver) { urlResolver = resolver; },
     addEventListener: listeners.add.bind(listeners),
@@ -531,6 +608,7 @@
       const binding = presentations.get(activeElement);
       if (binding && binding.info === media) binding.info = elementMedia = info;
       media = info;
+      bindField("MEDIA_CHANGED","media",media);
       void emit(new events.MediaInformationChangedEvent(info));
       if (publicId) enqueue({type:"information", broadcast,
         data:{...info, contentId:publicId, contentUrl:undefined}});
@@ -548,22 +626,27 @@
     getStartAbsoluteTime: absoluteStart,
     getAbsoluteTimeForMediaTime: time => absoluteStart() == null ? null : time + absoluteStart(),
     getMediaTimeForAbsoluteTime: time => absoluteStart() == null ? null : time - absoluteStart(),
-    getCurrentTimeSec: () => state.currentTime ?? 0,
+    getCurrentTimeSec: () => customPlayer?.getCurrentTimeSec?.() ?? state.currentTime ?? 0,
     getRawCurrentTimeSec: () => state.rawCurrentTime ?? 0,
-    getDurationSec: () => state.duration ?? 0,
-    getPlayerState: () => state.playerState ?? "IDLE",
+    getDurationSec: () => customPlayer?.getDurationSec?.() ?? state.duration ?? 0,
+    getPlayerState: () => customPlayer?.getPlayerState?.() ?? state.playerState ?? "IDLE",
     load: async data => {
       const prepared = await prepareLoad(data);
       if (!prepared.data?.media) throw Error("load cancelled");
       if (!prepared.data.media.contentId || prepared.data.media.contentId.startsWith("blob:"))
         prepared.data.media.contentId = "receiver-load-" + nextLoad++;
       publicId = prepared.data.media.contentId;
+      if (data.media !== elementMedia) {
+        await bindPlayer(prepared);
+        if (customPlayer) return;
+      }
       enqueue({type: "load", data: prepared});
     },
-    play: () => enqueue({type: "play"}),
-    pause: () => enqueue({type: "pause"}),
-    stop: () => enqueue({type: "stop"}),
+    play: () => customPlayer ? customPlayer.play() : enqueue({type: "play"}),
+    pause: () => customPlayer ? customPlayer.pause() : enqueue({type: "pause"}),
+    stop: () => customPlayer ? unloadCustom() : enqueue({type: "stop"}),
     seek(data) {
+      if (customPlayer) return customPlayer.seek(data);
       const message = {type:"SEEK",currentTime:data};
       const current = media;
       const send = breaks => {
@@ -612,7 +695,10 @@
   async function senderLoad(data, senderId, contentId) {
     await emit(new events.RequestEvent("REQUEST_LOAD", data, senderId));
     const prepared = await prepareLoad(data, interceptors.get("LOAD"));
-    if (prepared.data?.media) publicId = contentId;
+    if (prepared.data?.media) {
+      publicId = contentId;
+      await bindPlayer(prepared);
+    }
     return prepared;
   }
 
@@ -799,13 +885,13 @@
   };
   proto.play = async function() {
     if (this.error) throw new DOMException("Media unavailable","NotSupportedError");
-    const playback = mediaSource.play(this,player.play);
+    const playback = mediaSource.play(this,() => enqueue({type:"play"}));
     if (playback) return playback === true ? undefined : playback;
     const source = this.querySelector("source");
     const url = this.getAttribute("src") ? this.src : source?.src;
     if (!url || !/^(https?|blob):/.test(url)) throw Error("media URL required");
     if (activeElement === this && this.currentSrc === url) {
-      if (this.paused) player.play();
+      if (this.paused) enqueue({type:"play"});
     } else {
       activeElement = this;
       this.currentSrc = url;
@@ -823,7 +909,7 @@
   };
   proto.pause = function() {
     mediaSource.pause(this);
-    if (activeElement === this && !this.paused) player.pause();
+    if (activeElement === this && !this.paused) enqueue({type:"pause"});
     this.paused = true;
   };
   function reportMedia(previous) {
@@ -890,7 +976,10 @@
     const minutes = status === "IDLE" ? 5 : status === "PAUSED" ? 20 : 0;
     idleDeadline = !disableIdleTimeout && minutes ? Date.now() + minutes * 60_000 : null;
   }
+  let lastSenderDisconnectedHandler, feedbackHandler;
   const context = {
+    setLastSenderDisconnectedHandler(handler) { lastSenderDisconnectedHandler = handler; },
+    setFeedbackHandler(handler) { feedbackHandler = handler; },
     setInactivityTimeout(seconds) {
       if (Number.isFinite(seconds)) maxInactivity = Math.max(5,seconds);
     },
@@ -934,6 +1023,8 @@
       enqueue({type: "send", namespace, data, senderId: id, broadcast: id == null});
     },
     start(options = {}) {
+      // skipPlayersLoad is already satisfied: no CAF MPL/Shaka libraries
+      // are injected into the document. The external decoder remains available.
       disableIdleTimeout = options?.disableIdleTimeout === true;
       context.setInactivityTimeout(options?.maxInactivity ?? 10);
       queue.start(options?.queue);
@@ -1038,7 +1129,7 @@
     },
     debug: {CastDebugLogger: singleton(logger)},
     framework: {
-      CastReceiverContext: singleton(context),
+      CastReceiverContext: singleton(context), PlayerInterface,
       common: {CloseReason:{APP_REQUEST:6, APP_CUSTOM_STOP:13, APP_PLAYBACK_FINISHED:14, APP_ERROR:15}},
       ContentProtection: {WIDEVINE: "com.widevine.alpha", PLAYREADY: "com.microsoft.playready",
                           CLEARKEY: "org.w3.clearkey"},
@@ -1058,7 +1149,7 @@
         DisconnectReason:values("REQUESTED_BY_SENDER ERROR UNKNOWN APPLICATION_STOP ABRUPT_SHUTDOWN NO_SENDERS TRANSPORT_CLOSED TRANSPORT_ABORTED TRANSPORT_TOO_LONG_INACTIVE CLOSED_BY_SELF"),
         DeviceCapabilities:capabilities, DeviceInformation:information,
       },
-      ui: {PlayerData: Empty, PlayerDataBinder: class {addEventListener() {}},
+      ui: {PlayerData: Empty, PlayerDataBinder, PlayerDataChangedEvent,
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
       messages: {
@@ -1103,6 +1194,7 @@
     if (!started || ready || stopping) return;
     ready = true;
     resetIdleTimeout("IDLE");
+    bindField("APPLICATION_DATA_CHANGED","applicationData",context.getApplicationData());
     await system.fire("READY", new ReadyEvent(context.getApplicationData()));
   };
   globalThis.__started = () => started;
@@ -1146,7 +1238,10 @@
       if (shutdown) return;
       stopping = shutdown = true;
       ready = false;
-      try { await manager.onShutdown?.(new ShutdownEvent()); }
+      try {
+        await unloadCustom();
+        await manager.onShutdown?.(new ShutdownEvent());
+      }
       finally { await system.fire("SHUTDOWN",new ShutdownEvent()); }
     } else if (stopping) {
       return;
@@ -1170,6 +1265,7 @@
         if (event.activate) {
           ads.reset(); tracks.reset(); liveRange = null;
           media = next.media;
+          bindField("MEDIA_CHANGED","media",media);
           publicId = next.publicId;
           config = next.config;
           activeNetwork = next.network;
@@ -1249,6 +1345,7 @@
       const callback = event.type === "SENDER_CONNECTED" ? "onSenderConnected" : "onSenderDisconnected";
       await manager[callback]?.(change);
       await system.fire(event.type, change);
+      if (!connected && !senders.size) await lastSenderDisconnectedHandler?.();
     } else if (event.type === "seek" || event.type === "state") {
       // A decoder may acknowledge a load after another element requested playback.
       // Route identified reports to the attachment that issued that load.
@@ -1269,6 +1366,7 @@
       if (event.type === "seek") return mediaSource.seek(activeElement,event.position,event.refill);
       const previous = state;
       state = event.data;
+      bindField("MEDIA_CHANGED","media",media);
       stats.observe(state,activeElement,event.metrics);
       if ((previous.playerState ?? "IDLE") !== state.playerState) resetIdleTimeout(state.playerState);
       const previousMedia = media;
