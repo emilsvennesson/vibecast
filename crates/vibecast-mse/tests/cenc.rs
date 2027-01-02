@@ -9,6 +9,7 @@ fn clip(kind: &str) -> Vec<u8> {
     let name = match kind {
         "audio" => "audio_aac-lc_128k_enc_dashinit.mp4",
         "video" => "video_512x288_h264-360k_enc_dashinit.mp4",
+        "rotating" => "video_512x288_h264-360k_enc_2keys_2sess.mp4",
         _ => unreachable!(),
     };
     let root = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap());
@@ -17,6 +18,36 @@ fn clip(kind: &str) -> Vec<u8> {
 
 fn offset(bytes: &[u8], tag: &[u8; 4]) -> usize {
     bytes.windows(4).position(|w| w == tag).unwrap() - 4
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn fragment_local_key_rotation_survives_dash_packaging() {
+    let input = clip("rotating");
+    let source = Presentation::default();
+    source
+        .append("video", &input)
+        .expect("append rotating video");
+    source.end().unwrap();
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let template = doc
+        .descendants()
+        .find(|n| n.has_tag_name("SegmentTemplate"))
+        .unwrap();
+    let mut output = source
+        .read(template.attribute("initialization").unwrap())
+        .unwrap()
+        .0
+        .to_vec();
+    for s in template.descendants().filter(|n| n.has_tag_name("S")) {
+        let path = template
+            .attribute("media")
+            .unwrap()
+            .replace("$Time$", s.attribute("t").unwrap());
+        output.extend_from_slice(&source.read(&path).unwrap().0);
+    }
+    assert!(input == output);
 }
 
 #[test]

@@ -50,7 +50,7 @@ impl Player {
             .is_some_and(|tx| tx.capacity() < tx.max_capacity())
     }
 
-    pub fn waiting(&self, attachment: &Value) -> Option<()> {
+    pub fn waiting(&self, attachment: &Value, has_current_data: bool) -> Option<()> {
         let [element_id, keys_id]: [u32; 2] = serde_json::from_value(attachment.clone()).ok()?;
         let state = self.state.lock().unwrap();
         if state.attachments.get(&element_id) != Some(&keys_id) {
@@ -65,7 +65,7 @@ impl Player {
                 result: Outcome::Event(SessionEvent::WaitingForKey {
                     element_id,
                     keys_id,
-                    has_current_data: false,
+                    has_current_data,
                 }),
             })
             .ok()
@@ -266,15 +266,25 @@ impl Connection for Port {
             }
             _ => Outcome::Error(Failure::NotSupportedError),
         };
-        self.tx.try_send(Reply { request_id, result }).is_ok()
-            && event.is_none_or(|event| {
-                self.tx
-                    .try_send(Reply {
-                        request_id: 0,
-                        result: Outcome::Event(event),
-                    })
-                    .is_ok()
-            })
+        let reply = Reply { request_id, result };
+        let Some(event) = event else {
+            return self.tx.try_send(reply).is_ok();
+        };
+        // The key status map is observable as soon as update() resolves.
+        // Session creation must resolve before its first message.
+        let first = matches!(event, SessionEvent::Statuses { .. });
+        let event = Reply {
+            request_id: 0,
+            result: Outcome::Event(event),
+        };
+        let ordered = if first {
+            [event, reply]
+        } else {
+            [reply, event]
+        };
+        ordered
+            .into_iter()
+            .all(|item| self.tx.try_send(item).is_ok())
     }
 
     async fn next(&self) -> Option<Reply> {

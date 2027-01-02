@@ -53,9 +53,14 @@
       if (event.name === "waitingForKey") {
         if (!element || elements.get(element) !== event.elementId ||
             handles.get(attachments.get(element)) !== event.keysId) return;
+        const stalled = !element.paused && element.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
         element.readyState = event.hasCurrentData ?
           HTMLMediaElement.HAVE_CURRENT_DATA : HTMLMediaElement.HAVE_METADATA;
         fire(element,new Event("waitingforkey"));
+        if (stalled) {
+          fire(element,new Event("timeupdate"));
+          fire(element,new Event("waiting"));
+        }
       } else sessions.event(event);
     } else finish(reply.requestId,reply.result);
   };

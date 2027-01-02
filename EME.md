@@ -77,9 +77,16 @@ answers a `keyids` or Common PSSH request with a public fixture license.
 Before decoding each representation, the test player checks the element,
 its current MediaKeys attachment and the DASH key ID. If the key is missing
 it reports `waitingforkey` and gives the page a chance to supply it.
-Only decoded frame timestamps advance playback. This covers initial key
-acquisition and source replacement. It cannot verify rotation within a
-fragment or hardware output protection.
+Only decoded frame timestamps advance playback. The [headless tests](tools/wpt/README.md)
+cover initial key acquisition, source replacement, distinct audio and video
+keys and sequential key changes across DASH periods. During a key stall
+the receiver signals the drop in readiness and holds the last decoded
+position. The browser adapter sends the current key status map before
+acknowledging a successful update, even if the native change event is delayed.
+
+The CENC tests verify byte preservation for rotation within a fragment.
+Decoding that fixture remains incomplete. Hardware output protection also
+remains unverified.
 
 ## Direct MediaKeys transport
 

@@ -61,22 +61,31 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
     if player.is_some() {
         settle(page, player)?;
     }
-    let resolve = |id| {
+    let resolve = |id, current: Option<f64>| {
         let player = player?;
         let attachment = &load["eme"];
         if let Some(key) = player.key(attachment, id) {
             return Some(key);
         }
-        // A missing key stalls the decoder before its first frame. Deliver
-        // the player event even if no session has been created yet.
-        player.waiting(attachment)?;
+        // Hold the playhead at the last decoded frame during key acquisition.
+        if let Some(time) = current {
+            let input = serde_json::json!({"type":"state","data":{
+                "playerState":"BUFFERING","currentTime":time
+            }});
+            page.dispatch(input.to_string(), None).ok()?;
+        }
+        player.waiting(attachment, current.is_some())?;
         let (event, body) = host.handle.block_on(host.next_event());
         page.dispatch(event, body).ok()?;
         settle(page, Some(player)).ok()?;
         player.key(attachment, id)
     };
-    let decode = |source: &Presentation, position| decode(source, position, &resolve);
-    let Some((mut times, mut duration, mut sealed)) = decode(&source, start) else {
+    let decode = |position, current| {
+        decode(&source, position, player.is_some(), &|id| {
+            resolve(id, current)
+        })
+    };
+    let Some((mut times, mut duration, mut sealed, mut next_period)) = decode(start, None) else {
         return Ok(None);
     };
     // A player report starts a new worker dispatch with its own request
@@ -102,6 +111,15 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
         let data = if let Some(&time) = times.get(index) {
             index += 1;
             serde_json::json!({"playerState":"PLAYING","currentTime":time,"duration":sealed.then_some(duration)})
+        } else if let Some(start) = next_period {
+            let Some(snapshot) = decode(start, times.last().copied()) else {
+                break;
+            };
+            (times, duration, sealed, next_period) = snapshot;
+            count += times.len();
+            times.sort_by(f64::total_cmp);
+            index = 0;
+            continue;
         } else if sealed {
             serde_json::json!({"playerState":"IDLE","idleReason":"FINISHED","currentTime":duration,"duration":duration})
         } else {
@@ -125,10 +143,10 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
             if refreshes >= 4 {
                 break;
             }
-            let Some(snapshot) = decode(&source, position) else {
+            let Some(snapshot) = decode(position, None) else {
                 break;
             };
-            (times, duration, sealed) = snapshot;
+            (times, duration, sealed, next_period) = snapshot;
             count += times.len();
             refreshes += 1;
             host.deadline.set(Instant::now() + TIME);
@@ -157,7 +175,7 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
                     && ranges.last().is_some_and(|r| r.end == duration)
                 {
                     // A seek handler may have sealed the presentation.
-                    if let Some((frames, end, true)) = decode(&source, position) {
+                    if let Some((frames, end, true, None)) = decode(position, None) {
                         if end != duration {
                             break;
                         }
@@ -212,8 +230,9 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
 fn decode(
     source: &Presentation,
     position: f64,
+    one_period: bool,
     resolve: &impl Fn(uuid::Uuid) -> Option<[u8; 16]>,
-) -> Option<(Vec<f64>, f64, bool)> {
+) -> Option<(Vec<f64>, f64, bool, Option<f64>)> {
     let ranges = source.buffered()?;
     // Decode preroll across gaps only when the requested start points
     // into the final continuous range. Never advance playback across holes.
@@ -229,6 +248,7 @@ fn decode(
         return None;
     }
     let mut times = Vec::new();
+    let mut next_period = None;
     for (index, rep) in doc
         .descendants()
         .filter(|n| n.has_tag_name("Representation"))
@@ -252,6 +272,20 @@ fn decode(
             .attribute("duration")
             .and_then(seconds)
             .map_or(duration, |d| start + d);
+        // An EME player must not request keys for future periods before
+        // presenting frames that are already available.
+        if one_period {
+            if next_period == Some(start) {
+                break;
+            }
+            next_period = period
+                .next_sibling_element()
+                .and_then(|next| seconds(next.attribute("start")?));
+            if next_period.is_some_and(|next| next <= position) {
+                next_period = None;
+                continue;
+            }
+        }
         let offset = template
             .attribute("presentationTimeOffset")?
             .parse::<f64>()
@@ -340,7 +374,8 @@ fn decode(
             }
         }
     }
-    (times.iter().copied().max_by(f64::total_cmp)? == last_pts).then_some((times, duration, sealed))
+    let last = times.iter().copied().max_by(f64::total_cmp)?;
+    (next_period.is_some() || last == last_pts).then_some((times, duration, sealed, next_period))
 }
 
 fn settle(page: &Page, player: Option<&eme::Player>) -> Result<()> {

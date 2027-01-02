@@ -100,6 +100,9 @@ python3 tools/wpt/mse.py --suite encrypted-media --decode \
   clearkey-mp4-playback-temporary-setMediaKeys-after-update.https.html \
   clearkey-mp4-playback-temporary-setMediaKeys-immediately.https.html \
   clearkey-mp4-playback-temporary-setMediaKeys-onencrypted.https.html \
+  clearkey-mp4-playback-temporary-multikey.https.html \
+  clearkey-mp4-playback-temporary-multikey-sequential.https.html \
+  clearkey-mp4-playback-temporary-multikey-sequential-readyState.https.html \
   clearkey-mp4-playback-temporary-waitingforkey.https.html
 ```
 
@@ -109,6 +112,23 @@ The upstream scripts supply public test keys. FFprobe reads each matching
 key from a temporary file outside the command arguments. It decodes the
 generated DASH tracks, including the clear AAC track used by attachment
 tests. FFprobe and license parsing are confined to tests.
+
+For sequential keys the test player decodes one DASH period at a time.
+When a new period needs a missing key the player holds the last decoded
+position while the page acquires the key. Both sequential tests check
+that playback resumes and the readyState case also checks the stall.
+
+One additional case remains incomplete. To reproduce it, run
+
+```sh
+python3 tools/wpt/mse.py --suite encrypted-media --decode clearkey-mp4-playback-temporary-multisession.https.html
+```
+
+This clip switches keys within a fragment using `seig` sample groups.
+The CENC integration test compares the reassembled video byte for byte
+with the fixture. The test player supplies only the representation's
+default key to FFprobe. FFprobe 8.1.2 reports video decoding errors even
+with a successful exit code, so the runner withholds playback progress.
 
 The runner uses loopback HTTP. It has no hardware CDM, external license
 service, WPT server substitutions or full permissions policy environment.

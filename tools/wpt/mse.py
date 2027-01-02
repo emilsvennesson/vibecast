@@ -38,10 +38,13 @@ def checkout(path, suite):
     # the entire WPT media collection.
     clips = ["media/white.mp4", "media/white.webm", "media/iamf_alternating_sine_waves_stereo.mp4"]
     clips += ["encrypted-media/content/audio_aac-lc_128k_enc_dashinit.mp4",
-              "encrypted-media/content/video_512x288_h264-360k_enc_dashinit.mp4"]
+              "encrypted-media/content/video_512x288_h264-360k_enc_dashinit.mp4",
+              "encrypted-media/content/video_512x288_h264-360k_enc_2keys_2sess.mp4"]
     if suite == "encrypted-media":
         clips += ["encrypted-media/content/content-metadata.js",
-                  "encrypted-media/content/audio_aac-lc_128k_dashinit.mp4"]
+                  "encrypted-media/content/audio_aac-lc_128k_dashinit.mp4",
+                  "encrypted-media/content/audio_aac-lc_128k_2keys_2sess.mp4",
+                  "encrypted-media/content/video_512x288_h264-360k_multikey_dashinit.mp4"]
     missing = [clip for clip in clips if not (path / clip).exists()]
     if missing:
         subprocess.run(["git", "checkout-index", "--ignore-skip-worktree-bits", "--", *missing],
