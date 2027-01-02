@@ -143,6 +143,13 @@ with the fixture. The test player supplies only the representation's
 default key to FFprobe. FFprobe 8.1.2 reports video decoding errors even
 with a successful exit code, so the runner withholds playback progress.
 
+A separate GPAC 26.07 experiment used the two public fixture keys and
+then ran FFprobe on the result. Of the 122 video packets overlapping
+`video_512x288_h264-360k_clear_dashinit.mp4`, 121 matched by SHA-256.
+Packet 28 (zero-based) differed and the decoder reported an H.264 error.
+This does not establish whether the discrepancy originates in the fixture
+or in the demuxer. The runner has no GPAC dependency.
+
 The runner uses loopback HTTP. It has no hardware CDM, external license
 service, WPT server substitutions or full permissions policy environment.
 The encryption scheme page permits rejection of unsupported schemes, so a
