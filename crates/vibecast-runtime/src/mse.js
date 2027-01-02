@@ -1,5 +1,7 @@
 // Object URL revocation does not detach an already attached source.
 globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, position, load, durationChanged, stop) => {
+  const mediaBytes = __mediaBytes;
+  delete globalThis.__mediaBytes;
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
@@ -301,21 +303,16 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       this.#update(()=>removeMedia(source.id,this.kind,start,end));
     }
     appendBuffer(data) {
+      const bytes = mediaBytes(data);
       this.#check();
       if (this.source.element.error) throw invalidState();
-      if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw TypeError();
       const source = this.source;
-      const incoming = pending + data.byteLength;
-      const evicted = data.byteLength <= 16*1024*1024 ? makeRoom(source.id,incoming,position(source.element)) : null;
+      const incoming = pending + bytes.byteLength;
+      const evicted = bytes.byteLength <= 16*1024*1024 ? makeRoom(source.id,incoming,position(source.element)) : null;
       if (evicted == null) {
         throw new QuotaExceededError("Insufficient space for media");
       }
       if (evicted) updateRanges(source);
-      // Detached BufferSources contribute zero bytes. Constructing a view
-      // over a detached buffer would throw before the update can run.
-      const bytes = !data.byteLength ? new Uint8Array() :
-        data instanceof ArrayBuffer ? new Uint8Array(data) :
-        new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
       const encoded = bytes.toBase64();
       this.#pending = bytes.byteLength;
       pending += bytes.byteLength;

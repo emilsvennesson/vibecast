@@ -1219,6 +1219,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mse_rejects_shared_and_resizable_buffer_sources_before_updating() {
+        let script = r#"
+          function check(source) {
+            const buffer=source.addSourceBuffer("audio/mp4");
+            const shared=new SharedArrayBuffer(8);
+            const flexible=new ArrayBuffer(8,{maxByteLength:16});
+            for (const backing of [shared,flexible]) {
+              for (const data of [backing,new Uint8Array(backing,1,3),new DataView(backing)]) {
+                let rejected=false;
+                try { buffer.appendBuffer(data); }
+                catch (e) { rejected=e instanceof TypeError; }
+                if (!rejected || buffer.updating) throw Error();
+              }
+            }
+            const detached=new DataView(new ArrayBuffer(8));
+            detached.buffer.transfer();
+            buffer.appendBuffer(detached);
+            if (!buffer.updating) throw Error();
+            try { buffer.appendBuffer(shared); } catch(e) { if(e instanceof TypeError) return; }
+            throw Error();
+          }
+          if (typeof window==="undefined") {
+            const source=new MediaSource();
+            source.onsourceopen=()=>{check(source);postMessage("done");};
+            postMessage(source.handle,[source.handle]);
+          } else {
+            const c=cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+              const video=document.createElement("video");
+              const source=new MediaSource();
+              const opened=new Promise(resolve=>source.onsourceopen=resolve);
+              video.src=URL.createObjectURL(source);
+              await opened;
+              check(source);
+              const worker = new Worker("/worker.js");
+              await new Promise((resolve,reject)=>{
+                worker.onerror=reject;
+                worker.onmessage=({data})=>{
+                  if (data==="done") resolve();
+                  else video.srcObject=data;
+                };
+              });
+              worker.terminate();
+              r.media.contentUrl="https://cdn.example/ok";
+              return r;
+            });
+            c.start();
+          }
+        "#;
+        let (server, resolver) = fixture(script).await;
+        Mock::given(path("/worker.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(script))
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url(),
+            Some("https://cdn.example/ok")
+        );
+    }
+
+    #[tokio::test]
     async fn blob_worker_keeps_script_after_revocation_and_transfers_media() {
         let (_server, resolver) = fixture(
             r#"

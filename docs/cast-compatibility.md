@@ -603,8 +603,13 @@ the downstream player's decoder buffer. Same-window `postMessage` supports
 origin checks, asynchronous delivery and ArrayBuffer transfer. It snapshots
 plain records, arrays, maps, sets, dates, regular expressions and binary
 views. Message ports and full structured cloning of platform objects
-remain unsupported. Appending a detached buffer or typed array runs a
-zero-byte MSE update.
+remain unsupported. In both windows and dedicated workers, appending a
+detached buffer, typed array or DataView runs a zero-byte MSE update.
+Following the [Web IDL buffer source rules](https://webidl.spec.whatwg.org/#es-buffer-source-types),
+`appendBuffer()` rejects shared and resizable buffers and views over them
+before changing the SourceBuffer state. The runtime regression test uses
+QuickJS shared buffers directly. The upstream shared-buffer page still
+requires WebAssembly.Memory, which this runtime does not implement.
 
 Classic same-origin dedicated workers have separate QuickJS globals.
 They run cooperatively on the receiver thread and share the session's

@@ -1,6 +1,8 @@
 // Both realms use the same presentation. Keep the Window element, native
 // bindings and event targets private to the realm that owns them.
 globalThis.__installWorkerMedia = (host,messages,invoke) => {
+  const mediaBytes = __mediaBytes;
+  delete globalThis.__mediaBytes;
   const links = new WeakMap(), wrappers = new WeakMap();
   const owner = {active:new Set(),closed:false};
   const internal = Symbol();
@@ -59,9 +61,7 @@ globalThis.__installWorkerMedia = (host,messages,invoke) => {
     changeType(type) { call(()=>links.get(this).changeType(type)); }
     remove(start,end) { call(()=>links.get(this).remove(start,end)); }
     appendBuffer(data) {
-      if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data))) throw TypeError();
-      const bytes = !data.byteLength ? new Uint8Array() : data instanceof ArrayBuffer ?
-        new Uint8Array(data) : new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
+      const bytes = mediaBytes(data);
       call(()=>links.get(this).appendBuffer(new host.destination.Uint8Array(bytes)));
     }
   }
