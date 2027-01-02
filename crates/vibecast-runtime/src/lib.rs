@@ -1149,6 +1149,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_worker_ports_queue_transfers_and_share_only_matching_realms() {
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const first = new SharedWorker("shared.js","cast").port;
+            const second = new SharedWorker("shared.js",{name:"cast"}).port;
+            const other = new SharedWorker("shared.js","other").port;
+            const bytes = new Uint8Array([5]);
+            first.postMessage(bytes,[bytes.buffer]);
+            if (bytes.length || !(first instanceof MessagePort)) throw Error("transfer");
+            const reply = port=>new Promise(resolve=>port.onmessage=e=>resolve(e.data));
+            const b = reply(second), c = reply(other);
+            second.postMessage(new Uint8Array([5]));
+            other.postMessage(new Uint8Array([5]));
+            const response = await b;
+            if (!(response instanceof Uint8Array) || (await c)[0] !== 6) throw Error("isolation");
+            const a = new Promise(resolve=>first.addEventListener("message",e=>resolve(e.data)));
+            first.start();
+            if ((await a)[0] !== 6) throw Error("queue");
+            first.close();
+            first.postMessage("closed");
+            r.media.contentUrl="https://cdn.example/"+response[0];
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        Mock::given(path("/shared.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"
+              if (!(self instanceof SharedWorkerGlobalScope) || typeof MediaSource !== "undefined" ||
+                  typeof MediaSourceHandle !== "undefined") throw Error("wrong realm");
+              let count = 0;
+              onconnect = e => {
+                const port = e.ports[0], index = ++count;
+                port.onmessage = ({data})=>{
+                  if (!(data instanceof Uint8Array)) throw Error("type");
+                  data[0] += index;
+                  port.postMessage(data,[data.buffer]);
+                };
+              };
+            "#))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/7"
+        );
+    }
+
+    #[tokio::test]
     async fn dedicated_worker_imports_fetches_and_transfers_across_isolated_globals() {
         let (server, resolver) = fixture(
             r#"

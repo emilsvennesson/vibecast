@@ -14,78 +14,122 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
       return __decodeUtf8(bytes.toBase64());
     } catch { return null; }
   }
+  // One scheduler and quota for all classic worker types. Keep access to
+  // the other realm private, including when a client posts before startup.
+  function launch(script, options, kind, client) {
+    const url = new URL(script,location.href);
+    if (url.origin !== location.origin) throw new DOMException("Worker origin","SecurityError");
+    if (options.type && options.type !== "classic")
+      throw new DOMException("Classic workers only","NotSupportedError");
+    const name = String(options.name ?? "");
+    const source = url.protocol === "blob:" ? blobScript(url.href) : undefined;
+    if (receivers.size - 1 + launches.size >= 32 || started + launches.size >= 64)
+      throw new QuotaExceededError("Worker limit");
+    let scope, terminated = false;
+    const pending = [];
+    function stop() {
+      pending.length = 0;
+      launches.delete(agent);
+      if (!scope) return;
+      receivers.delete(scope.index);
+      scope.stop();
+      scope = null;
+      client.closed?.();
+    }
+    function ready(task) {
+      if (scope) task(scope);
+      else if (launches.has(agent)) pending.push(task);
+    }
+    const agent = {
+      ready,
+      terminate() { terminated = true; stop(); },
+      post(data,options,receive) {
+        if (!scope && !launches.has(agent)) return;
+        const transfer = Array.isArray(options) ? options : options.transfer ?? [];
+        // Snapshot synchronously so transferables detach before returning.
+        // Never reconstruct a MediaSourceHandle in a different agent cluster.
+        const handles = [];
+        const direct = scope && kind === "dedicated";
+        const copy = messages.snapshot(data,transfer,direct ? scope.realm : messages.realm,handles);
+        const failed = kind !== "dedicated" && handles.length > 0;
+        ready(target=>{
+          const value = failed ? null : direct ? copy : messages.snapshot(copy,handles,target.realm);
+          enqueue(()=>{if (scope) receive(target,value,failed);});
+        });
+      },
+    };
+    launches.set(agent,()=>{
+      const script = source === undefined ? read(url.href) : source;
+      if (script == null) {
+        stop();
+        client.error();
+        return;
+      }
+      const factory = available;
+      available = null;
+      started++;
+      const deliver = task => enqueue(()=>{if (!terminated) task();});
+      scope = factory(url.href,name,{
+        kind,enqueue:deliver,destination:messages.realm,media,MediaSource,ManagedMediaSource,
+        send:data=>deliver(()=>client.send(data)),error:()=>deliver(client.error),
+        close:stop,setTimeout,setInterval,clearTimeout
+      });
+      receivers.set(scope.index,scope.xhr);
+      scope.start(script);
+      for (const task of pending.splice(0)) if (scope) task(scope);
+    });
+    return agent;
+  }
   globalThis.Worker = class Worker extends EventTarget {
-    #terminated = false;
-    #scope;
-    #pending = [];
-    constructor(script, options={}) {
+    #agent;
+    constructor(script,options={}) {
       super();
       if (!arguments.length) throw TypeError();
-      const url = new URL(script,location.href);
-      if (url.origin !== location.origin) throw new DOMException("Worker origin","SecurityError");
-      if (options.type && options.type !== "classic")
-        throw new DOMException("Classic workers only","NotSupportedError");
-      const name = String(options.name ?? "");
-      // Resolve before returning. A creator may revoke the URL immediately.
-      const source = url.protocol === "blob:" ? blobScript(url.href) : undefined;
-      if (receivers.size - 1 + launches.size >= 32 || started + launches.size >= 64)
-        throw new QuotaExceededError("Worker limit");
-      launches.set(this,()=>{
-        const script = source === undefined ? read(url.href) : source;
-        if (script == null) {
-          this.#stop();
-          messages.dispatch(this,new Event("error"));
-          return;
-        }
-        // Once code runs this realm must never be given to another worker.
-        const factory = available;
-        available = null;
-        started++;
-        // close() stops future worker tasks. Already posted messages belong
-        // to the window queue unless the parent explicitly terminates us.
-        const deliver = task => enqueue(()=>{if (!this.#terminated) task();});
-        const scope = factory(url.href,name,{
-          destination:messages.realm,media,MediaSource,ManagedMediaSource,
-          send:data=>deliver(()=>messages.dispatch(this,new MessageEvent("message",{data}))),
-          error:()=>deliver(()=>messages.dispatch(this,new Event("error"))),
-          close:()=>this.#stop(), setTimeout, setInterval, clearTimeout
-        });
-        this.#scope = scope;
-        receivers.set(scope.index,scope.xhr);
-        scope.start(script);
-        for (const {data,handles} of this.#pending)
-          this.#deliver(messages.snapshot(data,handles,scope.realm));
-        this.#pending = [];
+      this.#agent = launch(script,options,"dedicated",{
+        send:data=>messages.dispatch(this,new MessageEvent("message",{data})),
+        error:()=>messages.dispatch(this,new Event("error")),
       });
     }
     postMessage(data,options=[]) {
       if (!arguments.length) throw TypeError();
-      if (!this.#scope && !launches.has(this)) return;
-      const transfer = Array.isArray(options) ? options : options.transfer ?? [];
-      if (this.#scope) {
-        this.#deliver(messages.snapshot(data,transfer,this.#scope.realm));
-      } else {
-        // Detach transfers now, then construct the receiving prototypes at startup.
-        const handles = [];
-        const copy = messages.snapshot(data,transfer,messages.realm,handles);
-        this.#pending.push({data:copy,handles});
+      this.#agent.post(data,options,(scope,value)=>scope.receive(value));
+    }
+    terminate() { this.#agent.terminate(); }
+  };
+  const shared = new Map();
+  globalThis.SharedWorker = class SharedWorker extends EventTarget {
+    constructor(script,options={}) {
+      super();
+      if (!arguments.length) throw TypeError();
+      if (typeof options === "string") options = {name:options};
+      const url = new URL(script,location.href);
+      url.hash = "";
+      const key = JSON.stringify([url.href,String(options.name ?? "")]);
+      let entry = shared.get(key);
+      if (!entry) {
+        const clients = new Set();
+        const agent = launch(url.href,options,"shared",{
+          error() {
+            shared.delete(key);
+            for (const client of clients) messages.dispatch(client,new Event("error"));
+          },
+          closed:()=>shared.delete(key),
+        });
+        shared.set(key,entry={agent,clients});
       }
-    }
-    #deliver(copy) {
-      enqueue(()=>this.#scope?.receive(copy));
-    }
-    terminate() {
-      this.#terminated = true;
-      this.#stop();
-    }
-    #stop() {
-      this.#pending = [];
-      launches.delete(this);
-      const scope = this.#scope;
-      if (!scope) return;
-      this.#scope = null;
-      receivers.delete(scope.index);
-      scope.stop();
+      const {agent,clients} = entry;
+      clients.add(this);
+      let remote;
+      const local = messages.port((data,options)=>
+        agent.post(data,options,(_,value,failed)=>remote?.receive(value,failed)),()=>{
+          clients.delete(this);
+          remote?.port.close();
+          remote = null;
+        });
+      this.port = local.port;
+      agent.ready(scope=>{
+        if (clients.has(this)) remote = scope.connect(local.receive);
+      });
     }
   };
   // Private handoff between the window scheduler and the QuickJS host.

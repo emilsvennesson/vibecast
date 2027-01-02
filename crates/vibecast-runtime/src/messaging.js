@@ -26,7 +26,7 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
       this.data = "data" in init ? init.data : null;
       this.origin = init.origin ?? "";
       this.source = init.source ?? null;
-      this.ports = [];
+      this.ports = init.ports ?? [];
       this.lastEventId = "";
     }
   }
@@ -100,7 +100,49 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
       });
     } catch { throw new DOMException("Cannot serialize frame message","DataCloneError"); }
   }
-  const messaging = {snapshot,realm,dispatch,handles,json};
+  // Ports queue incoming events until start() or assignment to onmessage.
+  const ports = new WeakMap();
+  class MessagePort extends EventTarget {
+    constructor() { throw TypeError("Illegal constructor"); }
+    get onmessage() { return ports.get(this).handler; }
+    set onmessage(fn) {
+      ports.get(this).handler = typeof fn === "function" ? fn : null;
+      this.start();
+    }
+    start() {
+      const state = ports.get(this);
+      if (!state.pending) return;
+      const events = state.pending;
+      state.pending = null;
+      for (const event of events) state.receive(event);
+    }
+    close() {
+      const state = ports.get(this);
+      if (!state.send) return;
+      state.pending = null;
+      state.send = null;
+      state.closed?.();
+      state.closed = null;
+    }
+    postMessage(data,options=[]) {
+      if (!arguments.length) throw TypeError();
+      ports.get(this).send?.(data,options);
+    }
+  }
+  globalThis.MessagePort = MessagePort;
+  function port(send,closed) {
+    const port = Object.create(MessagePort.prototype);
+    const state = {send,closed,handler:null,pending:[],receive(event) {
+      if (!state.send) return;
+      if (state.pending) state.pending.push(event);
+      else enqueue(()=>{if (state.send) dispatch(port,event);});
+    }};
+    ports.set(port,state);
+    return {port,receive:(data,failed)=>state.receive(new MessageEvent(
+      failed ? "messageerror" : "message",{data}
+    ))};
+  }
+  const messaging = {snapshot,realm,dispatch,handles,json,port};
   if (globalThis.__workerIndex) return messaging;
   globalThis.postMessage = function(message, target="/", transfer=[]) {
     if (!arguments.length) throw TypeError();
