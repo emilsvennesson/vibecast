@@ -757,3 +757,47 @@ def inspect_window(origin):
             assert error.code == 404
         assert read(lines[1 + 15 - sequence]) == origin.fragments[f"chunk-stream{i}-00016.m4s"]
         assert read(f"{track}.mp4") == origin.fragments[f"init-stream{i}.m4s"]
+
+
+def encrypted_clips():
+    import os
+    if not os.getenv("WPT_ROOT"):
+        raise SystemExit("Set WPT_ROOT to the checkout prepared by tools/wpt/mse.py")
+    clips = Path(os.environ["WPT_ROOT"]) / "encrypted-media/content"
+    return {"video": (clips / "video_512x288_h264-360k_enc_dashinit.mp4").read_bytes(),
+            "audio": (clips / "audio_aac-lc_128k_enc_dashinit.mp4").read_bytes()}
+
+
+def exercise_cenc(cast, origin):
+    """Check encrypted delivery and a rejected synthetic request, without a CDM."""
+    from urllib.request import Request
+    launch(cast, IDS["default"])
+    channel = send(cast, "urn:x-cast:test.fragments", {"type": "start"})
+    try:
+        wait_for("encrypted load", lambda: hasattr(origin, "stream"))
+        stream = origin.stream
+        with urlopen(stream["url"], timeout=5) as response:
+            mpd = ElementTree.fromstring(response.read())
+        seen = set()
+        for track in mpd.findall(".//{*}AdaptationSet"):
+            kind = track.attrib["contentType"]
+            assert track.find("{*}ContentProtection").attrib["value"] == "cenc"
+            data = bytearray()
+            for path in segment_urls(track.find(".//{*}SegmentTemplate")):
+                with urlopen(urljoin(stream["url"], path), timeout=5) as response:
+                    data.extend(response.read())
+            if data != origin.fragments[kind]:
+                raise AssertionError(f"encrypted {kind} changed in transit")
+            seen.add(kind)
+        assert seen == {"video", "audio"}
+        drm = stream.get("drm")
+        assert drm and drm["system"] == "com.widevine.alpha", "missing MSE license configuration"
+        assert drm["licenseUrl"].startswith("http://127.0.0.1:")
+        expect_error(Request(drm["licenseUrl"], data=bytes([0, 255])), 502)
+        wait_for("challenge hook", lambda: "challenge" in channel.received)
+        media_request(cast, "STOP")
+        expect_error(stream["url"], 404)
+        expect_error(Request(drm["licenseUrl"], data=bytes([0, 255])), 404)
+    finally:
+        cast.unregister_handler(channel)
+    print("PASS encrypted DASH delivery and synthetic license rejection (no CDM)")

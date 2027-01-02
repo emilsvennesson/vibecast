@@ -511,10 +511,17 @@
       updateTextTracks(this);
     },
   });
+  // A directly attached MediaSource has no sender LOAD. Use only explicit
+  // receiver defaults, never license credentials from a previous item.
+  let presentationLicense;
+  function loadPresentation(el, presentation, refill) {
+    const data = {media,currentTime:el.currentTime,autoplay:refill == null || !el.paused};
+    enqueue({type:"load",presentation,refill,data:{data,...presentationLicense}});
+  }
   const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,caps.width,caps.height,hevcProfiles,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
     if (refill != null) {
-      enqueue({type:"load",presentation:id,refill,data:{data:{media,currentTime:el.currentTime,autoplay:!el.paused}}});
+      if (el === activeElement) loadPresentation(el,id,refill);
       return;
     }
     activeElement = el;
@@ -525,7 +532,10 @@
       contentType:"application/dash+xml",streamType:"BUFFERED",
       metadata:{title:el.title || el.getAttribute("title")}};
     loading = true;
-    enqueue({type:"load",presentation:id,data:{data:{media,currentTime:el.currentTime,autoplay:true}}});
+    const {licenseUrl,protectionSystem,licenseRequestHandler,licenseHandler} = defaults;
+    presentationLicense = licenseUrl ? {licenseUrl,protectionSystem,
+      network:bindNetwork({licenseRequestHandler,licenseHandler},false)} : undefined;
+    loadPresentation(el,id);
   }, (el,duration) => {
     if (el === activeElement && media && media.duration !== duration) {
       player.setMediaInformation({...media,duration});

@@ -126,7 +126,7 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse"):
+        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse", "/mse-cenc"):
             mime = "text/html"
             body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
         elif self.path == "/broken":
@@ -349,6 +349,10 @@ def respond(ws, origin):
     for frame in ws:
         cmd = json.loads(frame)
         action = cmd["type"]
+        if origin.page == "/mse-cenc":
+            if action == "load":
+                origin.stream = cmd["media"]["streams"][0]
+            continue
         if action == "load":
             url = cmd["media"]["streams"][0]["url"]
             if url == root + "/ad-error.wav":
@@ -1706,6 +1710,8 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_load(cast, origin, cast_port)
     if name in MSE_SCENARIOS:
         import mse
+        if name == "mse-cenc":
+            return mse.exercise_cenc(cast, origin)
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
         return exercise_blob(cast, origin)
@@ -1946,7 +1952,13 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name in MSE_SCENARIOS:
+        if name == "mse-cenc":
+            if chrome or kodi or android:
+                raise SystemExit("mse-cenc requires the headless test player")
+            import mse
+            origin.page = "/mse-cenc"
+            origin.fragments = mse.encrypted_clips()
+        elif name in MSE_SCENARIOS:
             import mse
             origin.page = "/mse"
             mse.generate(stack, origin, name in ("mse-window", "mse-seek"),

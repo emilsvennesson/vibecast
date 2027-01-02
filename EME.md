@@ -27,6 +27,13 @@ Tests combine two WPT tracks with separate media data boxes and reappend
 both generated streams independently. Invalid offsets on either track
 prevent publication of the entire fragment.
 
+The [headless sender test](tools/sender/README.md#encrypted-delivery)
+exercises a directly attached MediaSource with a receiver-wide CAF
+`playbackConfig`. Generated DASH loads carry the configured license route
+and hooks through the player bridge. The test compares encrypted bytes
+and verifies rejection of an insecure license URL from the request hook.
+It cannot verify CDM behavior or successful license installation.
+
 Other encryption schemes, key rotation and CDM playback still need work.
 
 ## Decision

@@ -29,6 +29,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test cloud` | Receiver starts from a collection ID. Two senders exercise async paging, replacement during a slow fetch, queue manager edits, range queries, custom shuffle order, automatic continuation, preload activation and failure recovery. |
 | `test queue` | Two senders editing a playlist, filtering status, paging items, repeat, invalid requests, clipped playback, auto-advance and stop |
 | `test live` | Simulate a live edge, explicit zero start, expired pause, DVR bounds, live completion, a non-seekable window and preloaded queue jumps. Add `--dynamic` for receiver clock conversions and live events. With `--chrome "$chrome"` or `--kodi /Applications/Kodi.app`, ffmpeg generates local HLS streams. The sender pauses until its current segment expires and checks that playback resumes in the new window. It also exercises an EVENT playlist directly and through a two-resolution master. The sender pauses through ENDLIST, replays the tail and waits for FINISHED. |
+| `test mse-cenc` | Read protected AAC and AVC through the local DASH bridge, compare all delivered bytes and verify a synthetic challenge reaches the receiver license hook. Requires `WPT_ROOT` and the headless fixture. See [encrypted delivery](#encrypted-delivery). |
 | `test mse-seek` | After three evictions, rewind to four seconds. The app responds to `seeking` by fetching the missing fragments. Verify the new decoder input, event order and stable Cast session on the simulated player, Shaka or desktop Kodi. |
 | `test mse-window` | Generate 40 seconds at 24 Mb/s with FFmpeg to force three evictions. The simulated player checks managed streaming and eviction notifications, that the Cast duration remains 40 seconds without a live range, retired URLs return 404 and retained segments remain byte-identical. With `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app`, check the player clock, a backward seek in the final window, elapsed time and natural completion. |
 | `test mse-switch` | Switch from 320×180 at 24 fps to 640×360 at 30 fps with a new MP4 timescale at six seconds. Check both resolutions during playback on Chrome and Kodi. The simulated player verifies two DASH periods, all decoded video timestamps and that every AAC packet occurs once across the boundary. |
@@ -359,6 +360,7 @@ can edit manifest text or transform segment and license bytes. Binary callbacks
 use Uint8Array views with a 16 MiB limit per input and output, subject to the
 realm's heap limit. License callbacks require HTTPS and do not follow redirects.
 The license tests use synthetic bytes and do not verify protected playback.
+
 The runtime does not supply Shaka-specific request objects. Browser rendering,
 persistent account storage and native receiver apps
 remain outside the supported subset.
@@ -371,6 +373,25 @@ the supplied `relayUrl` once for that candidate. Kodi and older players use the
 initial route. A generic player error cannot identify a CORS failure. Proxy
 targets are registered per load, support byte ranges, and discard sensitive
 headers on cross-origin redirects. License handling stays separate.
+
+### Encrypted delivery
+
+Run from the repository root. The first command prepares the [pinned WPT
+fixtures](../wpt/README.md) and runs one MSE test.
+
+```sh
+python3 tools/wpt/mse.py --no-decode URL-createObjectURL.html
+cargo build --locked -p vibecast-platform --example sender_fixture
+export WPT_ROOT="$PWD/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd"
+cd tools/sender
+uv run --locked sender.py test mse-cenc
+```
+
+The simulated player checks both encrypted tracks and posts a synthetic
+challenge to the bridge. The receiver hook changes the destination to HTTP.
+The proxy must reject the downgrade. After STOP, both the manifest and
+license URLs must return HTTP 404. The fixture never reports playback or
+supplies a key.
 
 ### Generate a reviewable exception
 
