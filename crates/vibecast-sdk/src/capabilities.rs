@@ -121,6 +121,10 @@ pub struct PlayerCapabilities {
     pub max_avc_level_idc: Option<u8>,
     /// Highest HEVC general_level_idc, for example 153 for level 5.1.
     pub max_hevc_level_idc: Option<u8>,
+    /// Highest VP9 vpcC level, for example 41 for level 4.1.
+    pub max_vp9_level: Option<u8>,
+    /// Highest AV1 seq_level_idx_0, for example 9 for level 4.1.
+    pub max_av1_level_idx: Option<u8>,
     /// Video codecs the player can decode (neutral tokens). Players reporting
     /// `hevc` may specify supported profiles with `hevc-main` and `hevc-main10`.
     pub video_codecs: Vec<String>,
@@ -179,6 +183,8 @@ impl Default for PlayerCapabilities {
             drm: Vec::new(),
             max_avc_level_idc: None,
             max_hevc_level_idc: None,
+            max_vp9_level: None,
+            max_av1_level_idx: None,
             video_codecs: vec!["h264".to_string(), "hevc".to_string()],
             audio_codecs: vec!["aac".to_string()],
             max_resolution: Resolution::hd_1080(),

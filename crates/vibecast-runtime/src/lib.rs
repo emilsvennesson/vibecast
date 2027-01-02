@@ -4533,12 +4533,16 @@ mod tests {
           const c=cast.framework.CastReceiverContext.getInstance();
           const video=document.createElement("video");
           c.getPlayerManager().setMessageInterceptor("LOAD",r=>{
-            const probes=["avc1.640029","avc3.64002A","hvc1.1.6.L120","hev1.1.6.L123","hvc1.1.6.L153"];
+            const probes=["avc1.640029","avc3.64002A","hvc1.1.6.L120","hev1.1.6.L123","hvc1.1.6.L153",
+              "vp09.00.41.08","vp09.02.50.10.01.09.16.09.00","av01.0.09M.08","av01.0.12M.10"];
             const result=probes.map(codec=>{
               const type='video/mp4; codecs="'+codec+'"';
               const allowed=c.canDisplayType("video/mp4",codec);
               if(MediaSource.isTypeSupported(type)!==allowed || !!video.canPlayType(type)!==allowed)
                 throw Error("inconsistent decoder limits");
+              if (codec.startsWith("vp09.") &&
+                  MediaSource.isTypeSupported(type.replace("mp4","webm"))!==allowed)
+                throw Error("inconsistent WebM limit");
               return Number(allowed);
             });
             r.media.contentUrl="https://media.example/"+result.join("");
@@ -4546,14 +4550,17 @@ mod tests {
           });
           c.start();
         "#).await;
-        for (size, avc, hevc, expected) in [
-            ([3840, 2160], 41, 120, "10100"),
-            ([1920, 1080], 42, 153, "11111"),
+        for (size, avc, hevc, vp9, av1, expected) in [
+            ([3840, 2160], 41, 120, 41, 9, "101001010"),
+            ([1920, 1080], 42, 153, 50, 12, "111111111"),
         ] {
             let player = vibecast_sdk::PlayerCapabilities {
                 max_resolution: vibecast_sdk::Resolution::new(size[0], size[1]),
                 max_avc_level_idc: Some(avc),
                 max_hevc_level_idc: Some(hevc),
+                max_vp9_level: Some(vp9),
+                max_av1_level_idx: Some(av1),
+                video_codecs: vec!["h264".into(), "hevc".into(), "vp9".into(), "av1".into()],
                 ..Default::default()
             };
             let session = resolver.prepare("ABCDEF01", &player).await.unwrap().session;

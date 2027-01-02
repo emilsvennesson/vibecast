@@ -47,7 +47,7 @@ Under **Player**, you can change the platform, maximum resolution, codecs,
 HDR support, Widevine security level and HDMI HDCP level that Kodi reports
 to vibecast. These settings help vibecast select a compatible stream.
 
-**Maximum H.264 level** and **Maximum HEVC level** are optional. If you know
+Maximum levels for H.264, HEVC, VP9 and AV1 are optional. If you know
 the decoder limits, choose the levels shown in the device specifications,
 for example 4.1 and 5.1. Leave an unknown level at **Unspecified**. Kodi
 sends the configured limit only for an enabled codec. Restart the add-on

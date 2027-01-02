@@ -246,6 +246,8 @@ class ServiceConfig:
     hdcp_level: str | None
     max_avc_level_idc: int | None = None
     max_hevc_level_idc: int | None = None
+    max_vp9_level: int | None = None
+    max_av1_level_idx: int | None = None
 
     @classmethod
     def from_addon(cls, addon: xbmcaddon.Addon) -> ServiceConfig:
@@ -290,7 +292,7 @@ class ServiceConfig:
         )
 
         def decoder_limit(key: str, levels: tuple[int, ...]) -> int | None:
-            value = _parse_int(_setting_string(addon, key, ""), 0)
+            value = _parse_int(_setting_string(addon, key, ""), -1)
             return value if value in levels else None
 
         return cls(
@@ -321,6 +323,12 @@ class ServiceConfig:
             ),
             max_hevc_level_idc=decoder_limit(
                 "max_hevc_level_idc", (90, 93, 120, 123, 150, 153, 156, 180, 183, 186)
+            ),
+            max_vp9_level=decoder_limit(
+                "max_vp9_level", (10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 52, 60, 61, 62)
+            ),
+            max_av1_level_idx=decoder_limit(
+                "max_av1_level_idx", (0, 1, 4, 5, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19)
             ),
         )
 
@@ -533,6 +541,10 @@ class VibecastService:
             capabilities["maxAvcLevelIdc"] = cfg.max_avc_level_idc
         if cfg.max_hevc_level_idc is not None and "hevc" in cfg.video_codecs:
             capabilities["maxHevcLevelIdc"] = cfg.max_hevc_level_idc
+        if cfg.max_vp9_level is not None and "vp9" in cfg.video_codecs:
+            capabilities["maxVp9Level"] = cfg.max_vp9_level
+        if cfg.max_av1_level_idx is not None and "av1" in cfg.video_codecs:
+            capabilities["maxAv1LevelIdx"] = cfg.max_av1_level_idx
         if cfg.hdcp_level:
             capabilities["hdcpLevel"] = cfg.hdcp_level
         return registration_message(

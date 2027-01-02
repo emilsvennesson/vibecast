@@ -500,6 +500,12 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     const tokens = match[2] ?? match[3];
     if (!tokens && !allowUnspecified) return null;
     const requested = tokens ? tokens.split(",").map(c=>c.trim()) : [];
+    // The WebM reader needs the family, but first check the advertised VP9 level.
+    for (const [i, codec] of requested.entries()) {
+      if (!codec.startsWith("vp09.")) continue;
+      if (!canDisplayType("video/webm",codec)) return null;
+      requested[i] = "vp9";
+    }
     const video = tokens ? requested.some(c=>/^vp[89]$/.test(c)) : match[1] === "video";
     const audio = tokens ? requested.some(c=>c === "opus" || c === "vorbis") : !video;
     if ((video && match[1] !== "video") ||

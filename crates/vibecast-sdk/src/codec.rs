@@ -37,9 +37,14 @@ impl PlayerCapabilities {
             }
             "h265" => "hevc",
             "vp08" => "vp8",
-            "vp09" => "vp9",
+            "vp09" => {
+                if codec.contains('.') && !vp9_params(params, self.max_vp9_level) {
+                    return false;
+                }
+                "vp9"
+            }
             "av01" => {
-                if codec.contains('.') && !av1_params(params) {
+                if codec.contains('.') && !av1_params(params, self.max_av1_level_idx) {
                     return false;
                 }
                 "av1"
@@ -101,12 +106,23 @@ impl PlayerCapabilities {
     }
 }
 
-fn av1_params(params: &str) -> bool {
+fn vp9_params(params: &str, max_level: Option<u8>) -> bool {
+    static VP9: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?-u)^0[0-3]\.(00|[1-4][01]|[56][0-2])\.(08|10|12)(?:\.0[0-3]\.\d{2}\.\d{2}\.\d{2}\.0[01])?$").unwrap()
+    });
+    VP9.captures(params)
+        .is_some_and(|p| max_level.is_none_or(|max| p[1].parse::<u8>().unwrap() <= max))
+}
+
+fn av1_params(params: &str, max_level: Option<u8>) -> bool {
     static AV1: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?-u)^([0-2])\.(0\d|1\d|2[0-3]|31)([mh])\.(08|10|12)(?:\.[01]\.(?:000|100|11[0-2])\.\d{2}\.\d{2}\.\d{2}\.[01])?$").unwrap()
     });
     AV1.captures(params).is_some_and(|p| {
-        (&p[3] != "h" || p[2].parse::<u8>().unwrap() >= 8) && (&p[4] != "12" || &p[1] == "2")
+        let level = p[2].parse::<u8>().unwrap();
+        max_level.is_none_or(|max| level <= max)
+            && (&p[3] != "h" || level >= 8)
+            && (&p[4] != "12" || &p[1] == "2")
     })
 }
 
@@ -114,6 +130,37 @@ fn av1_params(params: &str) -> bool {
 mod tests {
     use super::*;
     use crate::Resolution;
+
+    #[test]
+    fn vp9_and_av1_use_distinct_level_numbering() {
+        let mut player = PlayerCapabilities {
+            video_codecs: vec!["vp9".into(), "av1".into()],
+            ..Default::default()
+        };
+        for codec in ["vp09.02.62.10", "av01.0.31M.08"] {
+            assert!(player.supports_media_codec(codec, true));
+        }
+        player.max_vp9_level = Some(41);
+        player.max_av1_level_idx = Some(0);
+        for codec in [
+            "vp9",
+            "vp09",
+            "vp09.00.00.08",
+            "vp09.00.41.08",
+            "av01.0.00M.08",
+        ] {
+            assert!(player.supports_media_codec(codec, true), "{codec}");
+        }
+        for codec in [
+            "vp09.00.50.08",
+            "vp09.00.32.08",
+            "vp09.0.4.08",
+            "av01.0.01M.08",
+            "av01.0.31M.08",
+        ] {
+            assert!(!player.supports_media_codec(codec, true), "{codec}");
+        }
+    }
 
     #[test]
     fn level_probes_and_hevc_compatibility_use_the_same_output_profile() {

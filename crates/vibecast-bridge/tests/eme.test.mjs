@@ -261,6 +261,9 @@ test("forced text and regular subtitles retain distinct Cast IDs",async()=>{
 test("registration reflects bounded codec probes and available key systems",async()=>{
   const {caps} = await registeredPlayer({
     isTypeSupported(type) {
+      if (type.includes('"vp9"')) return true;
+      if (type.includes("vp09.")) return Number(type.split(".")[2]) <= 41;
+      if (type.includes("av01.")) return parseInt(type.split(".")[2],10) <= 9;
       if (type.includes("avc1.")) return parseInt(type.slice(-3,-1),16) <= 41;
       if (type.includes("hvc1.")) return Number(/L([0-9]+)/.exec(type)[1]) <= 153;
       return false;
@@ -268,6 +271,8 @@ test("registration reflects bounded codec probes and available key systems",asyn
   },{"com.widevine.alpha":null,"org.w3.clearkey":{persistentState:false}});
   assert.equal(caps.maxAvcLevelIdc,41);
   assert.equal(caps.maxHevcLevelIdc,153);
+  assert.equal(caps.maxVp9Level,41);
+  assert.equal(caps.maxAv1LevelIdx,9);
   assert.deepEqual(caps.drm,[{system:"org.w3.clearkey"}]);
   assert.deepEqual(caps.emeProfiles,[]);
 });
@@ -275,13 +280,16 @@ test("registration reflects bounded codec probes and available key systems",asyn
 test("inconclusive browser probes leave decoder levels unspecified",async()=>{
   for (const isTypeSupported of [
     () => true,
-    type => !type.includes("64002a") && !type.includes("L120."),
+    type => !type.includes("64002a") && !type.includes("L120.") &&
+      !type.includes("vp09.00.41") && !type.includes("av01.0.09"),
     type => !type.includes("hvc1.") || Number(/L([0-9]+)/.exec(type)[1]) <= (type.includes("hvc1.2.") ? 123 : 153),
     () => false,
   ]) {
     const {caps} = await registeredPlayer({isTypeSupported},{});
     assert.equal(caps.maxAvcLevelIdc,undefined);
     assert.equal(caps.maxHevcLevelIdc,undefined);
+    assert.equal(caps.maxVp9Level,undefined);
+    assert.equal(caps.maxAv1LevelIdx,undefined);
     assert.deepEqual(caps.drm,[]);
   }
 });

@@ -187,6 +187,12 @@ fn av1_sample_entries_survive_dash_packaging() {
     );
 }
 
+#[test]
+#[ignore = "requires ffmpeg with libvpx-vp9"]
+fn vp9_sample_entries_survive_dash_packaging() {
+    video("vp09", "yuv420p", "vp09.00.10.08", &["-c:v", "libvpx-vp9"]);
+}
+
 fn video(tag: &str, pixel_format: &str, codec: &str, encoder: &[&str]) {
     let mut cmd = std::process::Command::new("ffmpeg");
     cmd.args([
@@ -237,11 +243,13 @@ fn video(tag: &str, pixel_format: &str, codec: &str, encoder: &[&str]) {
                 hevc_profiles,
                 max_avc_level_idc: level,
                 max_hevc_level_idc: level,
+                max_vp9_level: level,
+                max_av1_level_idx: level,
                 max_width,
                 max_height: 96,
             })
         };
-        for unsupported in [player("vp09", 128, 0, None), player(tag, 127, 0, None)] {
+        for unsupported in [player("vp08", 128, 0, None), player(tag, 127, 0, None)] {
             assert!(unsupported.append(kind, &output.stdout).is_none());
             assert!(unsupported.track_info("video").is_none());
             unsupported.remove_track(kind);
@@ -257,10 +265,18 @@ fn video(tag: &str, pixel_format: &str, codec: &str, encoder: &[&str]) {
         }
         let level = match tag {
             "hev1" | "hvc1" => Some(30),
-            "avc1" | "avc3" => Some(10),
+            "avc1" | "avc3" | "vp09" => Some(10),
+            "av01" => Some(0),
             _ => None,
         };
-        if let Some(max) = level {
+        if tag == "av01" {
+            // The test encoder writes index zero. Raise only the declared level.
+            let mut higher = output.stdout.clone();
+            let pos = higher.windows(4).position(|w| w == b"av1C").unwrap();
+            higher[pos + 5] |= 1;
+            assert!(player(tag, 128, 0, Some(1)).append(kind, &higher).is_some());
+            assert!(player(tag, 128, 0, level).append(kind, &higher).is_none());
+        } else if let Some(max) = level {
             let below = player(tag, 128, 0, Some(max - 1));
             assert!(below.append(kind, &output.stdout).is_none());
             assert!(below.track_info("video").is_none());
@@ -621,6 +637,8 @@ fn iamf_preserves_descriptors_and_decoded_samples() {
             hevc_profiles: 0,
             max_avc_level_idc: None,
             max_hevc_level_idc: None,
+            max_vp9_level: None,
+            max_av1_level_idx: None,
             max_width: 0,
             max_height: 0,
         });

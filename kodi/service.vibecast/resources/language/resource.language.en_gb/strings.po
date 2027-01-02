@@ -327,3 +327,35 @@ msgstr ""
 msgctxt "#30108"
 msgid "6.2"
 msgstr ""
+
+msgctxt "#30109"
+msgid "Maximum VP9 level"
+msgstr ""
+
+msgctxt "#30110"
+msgid "Maximum AV1 level"
+msgstr ""
+
+msgctxt "#30111"
+msgid "1.0"
+msgstr ""
+
+msgctxt "#30112"
+msgid "1.1"
+msgstr ""
+
+msgctxt "#30113"
+msgid "2.0"
+msgstr ""
+
+msgctxt "#30114"
+msgid "2.1"
+msgstr ""
+
+msgctxt "#30115"
+msgid "5.3"
+msgstr ""
+
+msgctxt "#30116"
+msgid "6.3"
+msgstr ""

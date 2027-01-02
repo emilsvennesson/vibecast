@@ -79,6 +79,10 @@ pub struct Mp4Limits {
     pub max_avc_level_idc: Option<u8>,
     /// Highest HEVC general_level_idc, for example 153 for level 5.1.
     pub max_hevc_level_idc: Option<u8>,
+    /// Highest VP9 vpcC level, for example 41 for level 4.1.
+    pub max_vp9_level: Option<u8>,
+    /// Highest AV1 seq_level_idx_0, for example 9 for level 4.1.
+    pub max_av1_level_idx: Option<u8>,
     pub max_width: u32,
     pub max_height: u32,
 }
@@ -353,6 +357,10 @@ impl Init {
                 Codec::Avc3(v) => limits
                     .max_avc_level_idc
                     .is_none_or(|max| v.avcc.avc_level_indication <= max),
+                Codec::Vp09(v) => limits.max_vp9_level.is_none_or(|max| v.vpcc.level <= max),
+                Codec::Av01(v) => limits
+                    .max_av1_level_idx
+                    .is_none_or(|max| v.av1c.seq_level_idx_0 <= max),
                 Codec::Hvc1(v) => limits.supports_hevc(&v.hvcc),
                 Codec::Hev1(v) => limits.supports_hevc(&v.hvcc),
                 _ => true,

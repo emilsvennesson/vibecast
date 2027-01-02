@@ -134,6 +134,8 @@ class Origin(BaseHTTPRequestHandler):
                     <Creatives><Creative><Linear><Duration>00:00:02</Duration><MediaFiles>
                       <MediaFile type="video/mp4" codec="avc1.64002A" bitrate="6000">{root}/terminal-error.wav</MediaFile>
                       <MediaFile type="video/mp4" codec="hev1.1.6.L123.B0" bitrate="7000">{root}/terminal-error.wav</MediaFile>
+                      <MediaFile type="video/mp4" codec="vp09.00.50.08" bitrate="9000">{root}/terminal-error.wav</MediaFile>
+                      <MediaFile type="video/mp4" codec="av01.0.12M.08" bitrate="10000">{root}/terminal-error.wav</MediaFile>
                       <MediaFile type="video/mp4" codec="avc1.640033" bitrate="8000">{root}/terminal-error.wav</MediaFile>
                       <MediaFile type="audio/wav" bitrate="320">{root}/ad-error.wav</MediaFile>
                       <MediaFile type="audio/wav" bitrate="160">{root}/terminal-error.wav</MediaFile>
@@ -2779,7 +2781,9 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                             **({"audioCodecs": codecs} if origin and hasattr(origin, "fragments") else {}),
                             **({"videoCodecs": video} if origin and hasattr(origin, "fragments") else {}),
                             **({"gaplessAudio": True, "preload": True} if queue_audio else {}),
-                            **({"maxAvcLevelIdc": 41, "maxHevcLevelIdc": 120}
+                            **({"videoCodecs": ["h264", "hevc", "vp9", "av1"],
+                                "maxAvcLevelIdc": 41, "maxHevcLevelIdc": 120,
+                                "maxVp9Level": 41, "maxAv1LevelIdx": 9}
                                if origin and origin.page == "/vast" else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],

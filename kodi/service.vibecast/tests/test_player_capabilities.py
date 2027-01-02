@@ -392,6 +392,22 @@ class ResolutionAndCodecTests(unittest.TestCase):
         self.assertEqual(caps["maxAvcLevelIdc"], 41)
         self.assertEqual(caps["maxHevcLevelIdc"], 153)
 
+    def test_vp9_and_av1_levels_use_codec_specific_values(self):
+        for vp9, av1, expected in [
+            ("41", "9", (41, 9)), ("10", "0", (10, 0)),
+            ("none", "none", (None, None)), ("42", "41", (None, None)),
+        ]:
+            config = config_with({
+                "video_vp9": "true", "video_av1": "true",
+                "max_vp9_level": vp9, "max_av1_level_idx": av1,
+            })
+            caps = register_frame_for(config)["player"]["capabilities"]
+            self.assertEqual((caps.get("maxVp9Level"), caps.get("maxAv1LevelIdx")), expected)
+        disabled = config_with({"max_vp9_level": "41", "max_av1_level_idx": "9"})
+        caps = register_frame_for(disabled)["player"]["capabilities"]
+        self.assertNotIn("maxVp9Level", caps)
+        self.assertNotIn("maxAv1LevelIdx", caps)
+
     def test_disabled_codec_does_not_report_level(self):
         config = config_with({
             "video_hevc": "false", "max_avc_level_idc": "42", "max_hevc_level_idc": "120",

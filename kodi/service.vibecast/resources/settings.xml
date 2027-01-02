@@ -146,10 +146,62 @@
           <default>false</default>
           <control type="toggle"/>
         </setting>
+        <setting id="max_vp9_level" type="string" label="30109">
+          <level>1</level>
+          <default>none</default>
+          <constraints>
+            <options>
+              <option label="30096">none</option>
+              <option label="30111">10</option>
+              <option label="30112">11</option>
+              <option label="30113">20</option>
+              <option label="30114">21</option>
+              <option label="30097">30</option>
+              <option label="30098">31</option>
+              <option label="30100">40</option>
+              <option label="30101">41</option>
+              <option label="30103">50</option>
+              <option label="30104">51</option>
+              <option label="30105">52</option>
+              <option label="30106">60</option>
+              <option label="30107">61</option>
+              <option label="30108">62</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
+            <heading>30109</heading>
+          </control>
+        </setting>
         <setting id="video_av1" type="boolean" label="30075">
           <level>0</level>
           <default>false</default>
           <control type="toggle"/>
+        </setting>
+        <setting id="max_av1_level_idx" type="string" label="30110">
+          <level>1</level>
+          <default>none</default>
+          <constraints>
+            <options>
+              <option label="30096">none</option>
+              <option label="30113">0</option>
+              <option label="30114">1</option>
+              <option label="30097">4</option>
+              <option label="30098">5</option>
+              <option label="30100">8</option>
+              <option label="30101">9</option>
+              <option label="30103">12</option>
+              <option label="30104">13</option>
+              <option label="30105">14</option>
+              <option label="30115">15</option>
+              <option label="30106">16</option>
+              <option label="30107">17</option>
+              <option label="30108">18</option>
+              <option label="30116">19</option>
+            </options>
+          </constraints>
+          <control type="list" format="string">
+            <heading>30110</heading>
+          </control>
         </setting>
       </group>
       <group id="3" label="30076">

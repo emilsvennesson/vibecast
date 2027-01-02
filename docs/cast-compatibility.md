@@ -667,14 +667,27 @@ AVC level 5.1 and HEVC level 5 or higher even when dimensions are absent.
 HEVC Main and Main 10 refinements constrain profile compatibility. Audio
 identifiers distinguish AAC-LC, HE-AAC, MPEG-2 AAC, MP3, AC-3 and E-AC-3.
 Players may register independent decoder ceilings using the optional
-`maxAvcLevelIdc` and `maxHevcLevelIdc` integers in `capabilities`. Use the
-values encoded in the bitstream. For example, 41 means AVC level 4.1 and
-153 means HEVC level 5.1. See Google's [codec examples](https://developers.google.com/cast/docs/media).
-Each reported ceiling supersedes the size heuristic for its codec. Explicit
-resolution checks still apply. A missing codec cannot be checked before opening the media.
+integers in `capabilities`. Use the values encoded in the bitstream.
+
+| Registration field | Example | Level |
+| --- | --- | --- |
+| `maxAvcLevelIdc` | 41 | 4.1 |
+| `maxHevcLevelIdc` | 153 | 5.1 |
+| `maxVp9Level` | 41 | 4.1 |
+| `maxAv1LevelIdx` | 9 | 4.1 |
+
+See Google's [codec examples](https://developers.google.com/cast/docs/media),
+the [VP9 level table](https://www.webmproject.org/vp9/mp4/) and the
+[AV1 codec specification](https://aomediacodec.github.io/av1-isobmff/#codecsparam).
+VP9 level zero is undefined. AV1 index zero means level 2.0. Vibecast
+conservatively rejects AV1 index 31 (maximum parameters) when a lower
+decoder ceiling is explicit. With no ceiling, VP9 and AV1 have no
+screen-based level restriction. Each explicit AVC or HEVC ceiling
+supersedes the corresponding size heuristic. Resolution checks still apply.
+Bare codec names carry no level information.
 
 The browser uses [MediaSource.isTypeSupported](https://developer.mozilla.org/en-US/docs/Web/API/MediaSource/isTypeSupported_static)
-for AVC High and HEVC Main and Main 10. It reports a ceiling only if the
+for AVC High, HEVC Main and Main 10, VP9 profile 0 and AV1 Main. It reports a ceiling only if the
 probe accepts lower levels and consistently rejects higher ones. If the
 browser accepts every probe, reports inconsistent answers or has different
 limits for the two supported HEVC profiles, that ceiling stays unset.
@@ -683,11 +696,13 @@ The [Kodi add-on](../kodi/service.vibecast/README.md) offers optional
 per-codec level settings. It leaves limits unspecified by default because
 screen size and the codec of a playing file do not identify decoder limits.
 
-For MP4 MSE, the parser also checks explicit ceilings in the actual `avcC`
-and `hvcC` records, including when a receiver creates a SourceBuffer without
+For MP4 MSE, the parser also checks explicit ceilings in the actual `avcC`,
+`hvcC`, `vpcC` and `av1C` records, including when a receiver creates a SourceBuffer without
 a codec string. The FFmpeg integration test checks the exact boundary,
 rejection above it, and decoded frame equality after DASH packaging for
-`avc1`, `avc3`, `hvc1` and `hev1`.
+`avc1`, `avc3`, `hvc1`, `hev1`, `vp09` and `av01`. For WebM, the runtime checks
+a fully qualified VP9 codec string before passing the codec family to the
+WebM reader. It does not derive an undeclared VP9 level from frame data.
 
 If a rendition fails to open, the host tries up to seven alternatives
 with fresh load IDs before advancing to the next ad.
@@ -757,7 +772,6 @@ produces no extra receiver error.
 Remaining [ad support](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Add more tracking macros.
-- Check VP9 and AV1 level constraints when players can report them.
 
 ### Tracks and live media
 

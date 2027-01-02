@@ -254,6 +254,14 @@
     }
     // A single registration field cannot represent different profile limits.
     if (hevc.length && hevc.every(level => level === hevc[0])) limits.maxHevcLevelIdc = hevc[0];
+    if (codecs.includes("vp9")) {
+      limits.maxVp9Level = ceiling([10,11,20,21,30,31,40,41,50,51,52,60,61,62],
+        level => `vp09.00.${level}.08`);
+    }
+    if (codecs.includes("av1")) {
+      limits.maxAv1LevelIdx = ceiling([0,1,4,5,8,9,12,13,14,15,16,17,18,19],
+        level => `av01.0.${String(level).padStart(2,"0")}M.08`);
+    }
     return limits;
   }
 

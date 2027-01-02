@@ -323,6 +323,8 @@ fn player_capabilities(payload: PlayerCapabilitiesPayload) -> PlayerCapabilities
             .collect(),
         max_avc_level_idc: payload.max_avc_level_idc,
         max_hevc_level_idc: payload.max_hevc_level_idc,
+        max_vp9_level: payload.max_vp9_level,
+        max_av1_level_idx: payload.max_av1_level_idx,
         video_codecs: non_empty_or(payload.video_codecs, default.video_codecs),
         audio_codecs: non_empty_or(payload.audio_codecs, default.audio_codecs),
         max_resolution: payload
