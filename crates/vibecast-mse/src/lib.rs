@@ -1,8 +1,8 @@
-//! fMP4, WebM and ADTS audio SourceBuffers, exposed to players as a growing DASH presentation.
+//! fMP4, WebM and MPEG audio SourceBuffers, exposed to players as a growing DASH presentation.
 #![forbid(unsafe_code)]
 
-mod adts;
 mod dash;
+mod mpeg_audio;
 mod mux;
 mod remux;
 mod timing;
@@ -18,7 +18,7 @@ pub use webm::WebmCodecs;
 enum InputFormat {
     Mp4,
     Webm(WebmCodecs),
-    Adts,
+    MpegAudio(mpeg_audio::Format),
 }
 
 /// A retained interval in presentation seconds.
@@ -47,7 +47,7 @@ struct State {
 
 #[derive(Clone, Default)]
 struct Track {
-    adts: adts::Input,
+    mpeg_audio: mpeg_audio::Input,
     webm: Option<webm::Input>,
     disabled: bool,
     decode_bias: i64,
@@ -146,12 +146,12 @@ impl Init {
             }
             ("audio", [Codec::Mp4a(a)]) => {
                 let config = &a.esds.es_desc.dec_config;
-                if config.object_type_indication != 0x40
-                    || config.dec_specific.as_ref()?.profile != 2
-                {
-                    return None;
+                match config.object_type_indication {
+                    0x40 if config.dec_specific.as_ref()?.profile == 2 => "mp4a.40.2".into(),
+                    0x69 => "mp4a.69".into(),
+                    0x6b => "mp4a.6B".into(),
+                    _ => return None,
                 }
-                "mp4a.40.2".into()
             }
             ("video", [Codec::Vp08(v)]) => {
                 dimensions = Some((v.visual.width, v.visual.height));
@@ -494,7 +494,7 @@ impl Track {
         self.scanned = 0;
         self.fragment = None;
         std::mem::take(&mut self.pending).len()
-            + self.adts.abort()
+            + self.mpeg_audio.abort()
             + self.webm.as_mut().map_or(0, webm::Input::abort)
     }
 
@@ -756,7 +756,22 @@ impl Presentation {
 
     /// Append ADTS-framed AAC-LC and generate timestamps in sequence mode.
     pub fn append_adts(&self, data: &[u8], window: TimeRange) -> Option<()> {
-        self.append_input("audio", data, window, InputFormat::Adts)
+        self.append_input(
+            "audio",
+            data,
+            window,
+            InputFormat::MpegAudio(mpeg_audio::Format::Adts),
+        )
+    }
+
+    /// Append MPEG Layer III frames with generated presentation timestamps.
+    pub fn append_mp3(&self, data: &[u8], window: TimeRange) -> Option<()> {
+        self.append_input(
+            "audio",
+            data,
+            window,
+            InputFormat::MpegAudio(mpeg_audio::Format::Mp3),
+        )
     }
 
     fn append_input(
@@ -812,7 +827,9 @@ impl Presentation {
         let result = match format {
             InputFormat::Mp4 => track.append(kind, data, window, timeline, used),
             InputFormat::Webm(codec) => track.append_webm(codec, data, window, timeline, used),
-            InputFormat::Adts => track.append_adts(data, window, timeline, used),
+            InputFormat::MpegAudio(format) => {
+                track.append_mpeg_audio(format, data, window, timeline, used)
+            }
         };
         track.last_growth = track.segments.len().saturating_sub(before);
         if result.is_none() {
@@ -846,7 +863,7 @@ impl Presentation {
             if kind == "mux" && state.mux.is_some() {
                 *state = State::default();
             } else if let Some(track) = state.tracks.remove(kind) {
-                state.used -= track.adts.len()
+                state.used -= track.mpeg_audio.len()
                     + track.webm.as_ref().map_or(0, webm::Input::len)
                     + track.pending.len()
                     + track.init.map_or(0, |i| i.bytes.len())
@@ -902,7 +919,7 @@ impl Presentation {
             } else if let Some(track) = state.tracks.get_mut(kind) {
                 let mut released = track.abort();
                 if change_type {
-                    track.adts = adts::Input::default();
+                    track.mpeg_audio = mpeg_audio::Input::default();
                     released += track.webm.take().map_or(0, |input| input.len());
                 }
                 state.used -= released;

@@ -287,6 +287,21 @@ context.addCustomMessageListener(namespace,async event=>{
       if (replacement.buffered.length !== 1 || replacement.buffered.start(0) !== 0.5 ||
           replacement.buffered.end(0) !== 1.524 || replacement.timestampOffset !== 1.524)
         throw Error("ADTS clock");
+      if (event.data.expectMp3 !== undefined &&
+          MediaSource.isTypeSupported("audio/mpeg") !== event.data.expectMp3)
+        throw Error("MP3 capability");
+      if (event.data.expectMp3) {
+        step = "MPEG audio";
+        replacement.changeType("audio/mpeg");
+        expectError("TypeError",()=>{replacement.mode = "segments";});
+        const start = replacement.timestampOffset;
+        const mp3 = new Uint8Array(await (await fetch("/audio.mp3")).arrayBuffer());
+        for (let pos = 0; pos < mp3.length; pos += 521)
+          await append(replacement,mp3.subarray(pos,pos+521));
+        if (replacement.buffered.length !== 1 ||
+            Math.abs(replacement.buffered.end(0) - start - event.data.mp3Packets*1152/44100) > 1/44100)
+          throw Error("MP3 clock");
+      }
       replacement.changeType("audio/mp4");
       if (replacement.mode !== "sequence") throw Error("lost sequence mode");
       replacement.mode = "segments";

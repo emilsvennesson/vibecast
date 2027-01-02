@@ -233,8 +233,11 @@
           trackControl: true,
           drm: [{ system: "com.widevine.alpha" }, { system: "org.w3.clearkey" }],
           videoCodecs: detectVideoCodecs(),
-          audioCodecs: window.MediaSource?.isTypeSupported?.('audio/webm; codecs="vorbis"')
-            ? ["aac", "opus", "vorbis"] : ["aac", "opus"],
+          audioCodecs: ["aac", "opus",
+            ...(window.MediaSource?.isTypeSupported?.('audio/webm; codecs="vorbis"') ? ["vorbis"] : []),
+            ...(["69", "6B"].every(id => window.MediaSource?.isTypeSupported?.(
+              `audio/mp4; codecs="mp4a.${id}"`)) ? ["mp3"] : []),
+          ],
           maxResolution: {
             width: screen.width || 1920,
             height: screen.height || 1080,

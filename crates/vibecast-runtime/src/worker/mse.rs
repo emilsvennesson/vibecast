@@ -202,6 +202,8 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                 let window = vibecast_mse::TimeRange { start, end };
                 if input.as_deref() == Some("adts") {
                     source.append_adts(&bytes, window)?;
+                } else if input.as_deref() == Some("mp3") {
+                    source.append_mp3(&bytes, window)?;
                 } else if let Some(codec) = input {
                     let codec = vibecast_mse::WebmCodecs::from_tokens(&codec)?;
                     source.append_webm_to(&kind, codec, &bytes, window)?;

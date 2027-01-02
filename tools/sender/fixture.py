@@ -2082,6 +2082,11 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
         ws = stack.enter_context(
             websocket(f"ws://127.0.0.1:{bridge}/player", proxy=None)
         )
+        codecs = ["aac", "opus"]
+        if origin and origin.webm:
+            codecs.append("vorbis")
+        if origin and origin.rate_switch:
+            codecs.append("mp3")
         ws.send(
             json.dumps(
                 {
@@ -2091,7 +2096,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                         "name": "Fixture",
                         "capabilities": {
                             "platform": "android",
-                            **({"audioCodecs": ["aac", "opus"] + (["vorbis"] if origin.webm else [])} if origin and hasattr(origin, "fragments") else {}),
+                            **({"audioCodecs": codecs} if origin and hasattr(origin, "fragments") else {}),
                             **({"videoCodecs": ["h264", "vp9"]} if origin and origin.vp9 else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],

@@ -225,7 +225,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     set mode(value) {
       if (!(#mode in this)) throw TypeError();
       const mode = `${value}`;
-      if (mode === "segments" && this.#input === "adts") throw TypeError();
+      if (mode === "segments" && (this.#input === "adts" || this.#input === "mp3")) throw TypeError();
       if (mode !== "segments" && mode !== "sequence") return;
       this.#check();
       this.#reopen();
@@ -267,8 +267,9 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
       this.#setInput(type);
     }
     #setInput(type) {
-      this.#input = type.trim().toLowerCase() === "audio/aac" ? "adts" : webmCodec(type);
-      if (this.#input === "adts") {
+      const mime = type.trim().toLowerCase();
+      this.#input = mime === "audio/aac" ? "adts" : mime === "audio/mpeg" ? "mp3" : webmCodec(type);
+      if (this.#input === "adts" || this.#input === "mp3") {
         timing(this.source.id,this.kind,true,null);
         this.#mode = "sequence";
       }
@@ -433,6 +434,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     const mime = type.trim().toLowerCase();
     const webm = webmCodec(type, allowUnspecified);
     if (webm) return !webm.startsWith("vp") ? "audio" : /opus|vorbis/.test(webm) ? "mux" : "video";
+    if (mime === "audio/mpeg") return canDisplayType(mime,"mp3") ? "audio" : undefined;
     if (mime === "audio/aac") return canDisplayType(mime,"aac") ? "audio" : undefined;
     if (mime === "audio/mp4") return canDisplayType(mime,"mp4a.40.2") ? "audio" : undefined;
     if (mime === "video/mp4") {

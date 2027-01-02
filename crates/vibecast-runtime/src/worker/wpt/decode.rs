@@ -9,7 +9,7 @@ pub(super) fn play(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     ctx.drain_jobs().map_err(|_| Error::Script)?;
     let mut total = 0;
     // Allow replay and subsequent loads, bounding work for looping pages.
-    for _ in 0..16 {
+    for _ in 0..32 {
         if !ctx.eval::<bool, _>("!!globalThis.wptReport && !wptReport.complete")? {
             break;
         }

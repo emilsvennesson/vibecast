@@ -245,8 +245,10 @@ impl Track {
             } else {
                 (start * scale).round() as u64
             };
-            // WebM can discard a partial tail packet at a Vorbis splice.
-            let keep_prefix = init.dimensions.is_some() || init.codec == "vorbis";
+            // Retain a packet prefix when the container can signal the
+            // shortened duration. AAC-LC uses a silence frame instead.
+            let keep_prefix = init.dimensions.is_some()
+                || matches!(init.codec.as_str(), "vorbis" | "mp4a.69" | "mp4a.6B");
             let original = init.fragment_from(&moof, f.start, |sample| {
                 let t = sample.timestamp as f64 / scale;
                 if replacing

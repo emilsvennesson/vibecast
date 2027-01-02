@@ -523,7 +523,12 @@ For [MPEG audio byte streams](https://www.w3.org/TR/mse-byte-stream-format-mpeg-
 `audio/aac` accepts mono or stereo AAC-LC in ADTS with one access unit per
 frame, sample rates up to 48 kHz and no codecs parameter. It generates
 timestamps in sequence mode, skips ID3 and Icecast metadata and uses the
-same fMP4 DASH output. MPEG Layer I/II/III input remains unsupported.
+same fMP4 DASH output. On players advertising MP3, `audio/mpeg` accepts
+Layer III with generated timestamps and variable bitrates. Symphonia
+identifies packet sizes and sample clocks. DASH carries the compressed
+packets in MP4 with `mp4a.6B` or `mp4a.69`. Layer I, Layer II and free-format
+bitrates remain unsupported. Xing metadata does not advance the timeline.
+Encoder priming and padding remain in the MP3 audio sample count.
 
 WebM accepts VP8 or VP9 video with Vorbis or mono or stereo Opus. A multiplexed
 SourceBuffer requires an explicit codec pair, for example

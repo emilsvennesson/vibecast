@@ -34,6 +34,14 @@ as negative. The test does not substitute for the WPT playback result.
 WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
 ```
 
+Run the elementary audio tests with FFmpeg and libmp3lame. They check
+decoded samples across packet boundaries, variable bitrates, metadata
+and overlapping appends.
+
+```sh
+WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test adts --test mp3 -- --include-ignored
+```
+
 To compare the original WebM samples with the receiver's DASH segments,
 run the following after fetching the checkout. FFprobe compares compressed
 packet hashes, timestamps, frame dimensions and keyframe flags. FFmpeg with libopus
@@ -65,7 +73,7 @@ Keep these results separate from the default concurrent run.
 
 The default mode uses FFprobe on PATH to drive pending playback tests.
 Use `--no-decode` to stop after receiver startup. The runner follows up
-to sixteen consecutive loads, including replays. For each autoplay load with
+to 32 consecutive loads, including replays. For each autoplay load with
 a start in the last continuous buffered range, the test player reads the
 generated initialization and media segments for each DASH representation.
 FFprobe decodes each track from a temporary file. The runner checks frame

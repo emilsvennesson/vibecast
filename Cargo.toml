@@ -51,6 +51,7 @@ tokio-util = { version = "0.7", features = ["codec"] }
 bytes = "1"
 quick-xml = "0.43"
 time = { version = "0.3", features = ["formatting"] }
+symphonia-bundle-mp3 = { version = "0.6.1", default-features = false, features = ["mp3"] }
 symphonia-common = "0.6.1"
 symphonia-codec-vorbis = "0.6.1"
 symphonia-core = "0.6.1"

@@ -449,6 +449,7 @@
         (caps.frameRates.length && fps > Math.max(...caps.frameRates))) return false;
     const mime = type.toLowerCase().split(";")[0].trim();
     if (!device.display_supported && mime.startsWith("video/")) return false;
+    if (mime === "audio/mpeg") return caps.audio.includes("mp3") && !/;\s*codecs\s*=/.test(type.toLowerCase()) && (!codec || codec === "mp3");
     if (mime === "audio/aac") return caps.audio.includes("aac") && !/;\s*codecs\s*=/.test(type.toLowerCase()) && (!codec || codec === "aac");
     if (!/^(video|audio)\/(mp4|webm|mpeg)$/.test(mime)) return false;
     const requested = codec || /codecs\s*=\s*["']?([^"';]+)/i.exec(type)?.[1];
@@ -456,6 +457,7 @@
     return requested.split(",").every(c => {
       const parts = c.trim().toLowerCase().split(".");
       let token = parts[0];
+      if (token === "mp4a" && ["69","6b"].includes(parts[1])) token = "mp3";
       if (token === "mp4a" && parts[1] === "a5") token = "ac-3";
       if (token === "mp4a" && parts[1] === "a6") token = "ec-3";
       // Level-only probes omit dimensions. AVC level 5.1 and HEVC level 5

@@ -72,6 +72,10 @@ def generate(stack, origin, rolling, muxed, switch):
             command[command.index("-g") + 1] = "60"
         if origin.rate_switch:
             command.extend(["-ar", "32000", "-ac", "2"])
+            origin.fragments["audio.mp3"] = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100",
+                "-frames:a", "40", "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1",
+            ], timeout=20)
         if origin.vp9:
             command = command[:command.index("-c:v")] + [
                 "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
@@ -178,6 +182,13 @@ def exercise(cast, origin, player, recover):
         request["vp9"] = origin.vp9
         if not player:
             request["expectVp9"] = origin.vp9
+            request["expectMp3"] = origin.rate_switch
+            if origin.rate_switch:
+                # A flushed encoder can emit an additional packet.
+                request["mp3Packets"] = int(subprocess.check_output([
+                    "ffprobe", "-v", "error", "-f", "mp3", "-count_packets",
+                    "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", "pipe:0",
+                ], input=origin.fragments["audio.mp3"], timeout=10))
         request["managed"] = origin.rolling and not player and not recover
         request["replace"] = not origin.rolling and start == 0
         request["clipEnd"] = clip_end
