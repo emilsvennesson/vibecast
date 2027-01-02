@@ -854,8 +854,15 @@ audio switches to a 160 kbps AAC encode. The simulated player compares the
 served initialization and media bytes with the two FFmpeg encodes.
 The decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
-limits are 16 MiB per append, 64 MiB shared across attached presentations and 4,096
-fragments per track. When an append needs more space, the runtime evicts
+limits are 32 attached presentations, 16 MiB per append, 64 MiB shared
+across presentations and 4,096 fragments per track. Explicit detachment
+releases a presentation immediately. If an app drops its references without
+detaching, QuickJS collection releases the native presentation. Before
+rejecting an attachment or append for lack of space, the runtime checks
+for unreachable presentations and retries if it reclaimed any. A revoked
+object URL alone leaves a live attachment intact.
+
+When an append needs more space, the runtime evicts
 complete fragments behind playback. Both tracks use the longest target
 duration as the safety margin behind the reported position, keeping at
 least three target durations in each playlist.

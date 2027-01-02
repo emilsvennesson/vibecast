@@ -41,6 +41,24 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
   }
   const last = r => r.end(r.length-1);
   const attached = new WeakMap();
+  const collect = __collectMedia;
+  delete globalThis.__collectMedia;
+  // Revoking an object URL must not release an attached presentation.
+  // Keep the native data until the attachment itself becomes unreachable.
+  const presentations = new Map();
+  function releasePresentation(id) {
+    if (presentations.delete(id)) end(id,true);
+  }
+  const abandoned = new FinalizationRegistry(releasePresentation);
+  function reclaim() {
+    // Cleanup callbacks run later. Under quota pressure, collect cycles
+    // and reclaim unreachable presentations before retrying synchronously.
+    const before = presentations.size;
+    collect();
+    for (const [id,ref] of presentations)
+      if (!ref.deref()) releasePresentation(id);
+    return presentations.size < before;
+  }
   const sizes = new WeakMap();
   const queuedSeeks = new WeakSet();
   const awaitingSeek = new WeakSet();
@@ -307,7 +325,11 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       if (this.source.element.error) throw invalidState();
       const source = this.source;
       const incoming = pending + bytes.byteLength;
-      const evicted = bytes.byteLength <= 16*1024*1024 ? makeRoom(source.id,incoming,position(source.element)) : null;
+      if (bytes.byteLength > 16*1024*1024) throw new QuotaExceededError("Append too large");
+      const time = position(source.element);
+      let evicted = makeRoom(source.id,incoming,time);
+      if (evicted == null && presentations.size > 1 && reclaim())
+        evicted = makeRoom(source.id,incoming,time);
       if (evicted == null) {
         throw new QuotaExceededError("Insufficient space for media");
       }
@@ -596,7 +618,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       }
       changeList(old.activeSourceBuffers,0,old.activeSourceBuffers.length);
       changeList(old.sourceBuffers,0,old.sourceBuffers.length);
-      end(old.id,true);
+      abandoned.unregister(presentations.get(old.id));
+      releasePresentation(old.id);
       old.element = null;
       el.currentSrc = "";
       el.paused = true;
@@ -653,12 +676,17 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       return;
     }
     if (!(source instanceof MediaSource)) return;
-    const id = open();
+    let id = open();
+    if (!id && reclaim()) id = open();
     if (!id) throw new QuotaExceededError("Too many attached sources");
     if (provider) {
       source.resource = provider.resource;
       source.resource.owner.active.add(source.resource);
     }
+    const ref = new WeakRef(source);
+    presentations.set(id,ref);
+    // QuickJS retains the unregister token, so use the weak reference.
+    abandoned.register(source,id,ref);
     attached.set(el, source);
     source.id = id;
     source.element = el;

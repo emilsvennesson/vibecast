@@ -1318,6 +1318,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mse_reclaims_abandoned_presentations_but_preserves_live_attachments() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          async function attach() {
+            const video=document.createElement("video"), source=new MediaSource();
+            const opened=new Promise(resolve=>source.onsourceopen=resolve);
+            video.src=URL.createObjectURL(source);
+            URL.revokeObjectURL(video.src);
+            await opened;
+            const buffer=source.addSourceBuffer("audio/mp4");
+            return {video,buffer};
+          }
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const held=[];
+            for(let i=0;i<32;i++) held.push(await attach());
+            try { await attach(); throw Error("missing quota"); }
+            catch(e) { if(e.name!=="QuotaExceededError") throw e; }
+            held.length=1;
+            for(let i=0;i<64;i++) await attach();
+            const {video,buffer}=held[0];
+            await new Promise((resolve,reject)=>{
+              buffer.onupdate=resolve;
+              buffer.onerror=reject;
+              buffer.appendBuffer(new Uint8Array([0,0,0,24]));
+            });
+            if (video.error || !video.currentSrc) throw Error("lost live source");
+            video.removeAttribute("src");
+            r.media.contentUrl="https://cdn.example/ok";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/ok"
+        );
+    }
+
+    #[tokio::test]
     async fn mse_rejects_shared_and_resizable_buffer_sources_before_updating() {
         let script = r#"
           function check(source) {
