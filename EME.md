@@ -172,7 +172,9 @@ use `requestId` zero and result type `event`. Session events carry a `handle` an
 
 Failures carry an enumerated error name. Failed attachment leaves the
 previous mapping intact. The runtime allows 32 outstanding requests per
-document with a five-second timeout. Players must release all document
+document with a five-second timeout. The browser adapter limits each
+document to 32 MediaKeys instances, including pending creations. Rejected
+requests free their slots. Players must release all document
 handles on `emeRelease` or socket loss. A document can request keys before
 Cast launch completes, so replies travel independently of playback reports.
 

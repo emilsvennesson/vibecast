@@ -166,12 +166,20 @@ class BrowserEme {
     const unsupported = () => new DOMException("Unsupported operation","NotSupportedError");
     switch (op.name) {
       case "createMediaKeys": {
-        if (keys || !this.systems.has(op.keySystem) || !BrowserEme.temporary(op.configuration)) throw unsupported();
+        if (doc.keys.has(keysId) || !this.systems.has(op.keySystem) || !BrowserEme.temporary(op.configuration)) throw unsupported();
         if (doc.keys.size >= 32) throw new DOMException("MediaKeys limit","QuotaExceededError");
-        const access = await navigator.requestMediaKeySystemAccess(op.keySystem,[op.configuration]);
-        if (!BrowserEme.temporary(access.getConfiguration())) throw unsupported();
-        const native = await access.createMediaKeys();
-        if (!doc.released) doc.keys.set(keysId,native);
+        // Reserve before yielding. Pending handles cannot be attached or used.
+        doc.keys.set(keysId,null);
+        try {
+          const access = await navigator.requestMediaKeySystemAccess(op.keySystem,[op.configuration]);
+          if (doc.released) throw invalid();
+          if (!BrowserEme.temporary(access.getConfiguration())) throw unsupported();
+          const native = await access.createMediaKeys();
+          if (!doc.released) doc.keys.set(keysId,native);
+        } catch (error) {
+          doc.keys.delete(keysId);
+          throw error;
+        }
         break;
       }
       case "setMediaKeys":

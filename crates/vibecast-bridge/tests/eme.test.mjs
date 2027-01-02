@@ -241,3 +241,34 @@ test("release during native attachment detaches and suppresses late replies",asy
   assert.equal(video.mediaKeys,null);
   assert.equal(frames.length,1);
 });
+
+test("pending MediaKeys count toward the document limit and rejection frees a slot",async()=>{
+  const {command,navigator} = fixture();
+  const create = keysId => command("createMediaKeys",{...profile,keysId});
+  for (let id=1; id<32; id++) assert.equal((await create(id)).type,"done");
+  const access = navigator.requestMediaKeySystemAccess;
+  const gate = Promise.withResolvers();
+  navigator.requestMediaKeySystemAccess = () => gate.promise;
+  const pending = create(32);
+  navigator.requestMediaKeySystemAccess = access;
+  assert.equal((await create(33)).value,"QuotaExceededError");
+  gate.reject(new DOMException("Unavailable","NotSupportedError"));
+  assert.equal((await pending).value,"NotSupportedError");
+  assert.equal((await create(34)).type,"done");
+});
+
+test("release during key system negotiation prevents late MediaKeys creation",async()=>{
+  const {command,navigator,adapter,frames} = fixture();
+  const gate = Promise.withResolvers();
+  navigator.requestMediaKeySystemAccess = () => gate.promise;
+  const pending = command("createMediaKeys",{...profile,keysId:2});
+  await adapter.release("doc");
+  let creations = 0;
+  gate.resolve({
+    getConfiguration:()=>profile.configuration,
+    async createMediaKeys() { creations++; return {}; },
+  });
+  await pending;
+  assert.equal(creations,0);
+  assert.equal(frames.length,0);
+});
