@@ -693,12 +693,7 @@ impl DeviceHub {
 impl Handler for DeviceHub {
     type Input = Input;
     fn supports(&self, id: &str) -> bool {
-        self.registry.get(id).is_some()
-            || self
-                .registry
-                .resolver
-                .as_ref()
-                .is_some_and(|r| r.supports(id))
+        self.registry.supports(id)
     }
     fn prepare_launch(
         &self,

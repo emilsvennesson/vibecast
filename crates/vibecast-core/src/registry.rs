@@ -126,6 +126,12 @@ impl AppRegistry {
         self.resolver = Some(resolver);
     }
 
+    /// Whether a bundled provider or the configured resolver accepts this ID.
+    #[must_use]
+    pub fn supports(&self, id: &str) -> bool {
+        self.by_id.contains_key(id) || self.resolver.as_ref().is_some_and(|r| r.supports(id))
+    }
+
     /// Look up the registered app for a Cast application id.
     #[must_use]
     pub fn get(&self, app_id: &str) -> Option<Arc<RegisteredApp>> {

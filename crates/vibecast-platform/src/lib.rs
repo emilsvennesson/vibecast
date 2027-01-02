@@ -20,6 +20,7 @@
 mod config;
 mod manager;
 pub mod setup;
+mod subtypes;
 
 use std::collections::BTreeMap;
 use std::io::Write;

@@ -86,6 +86,8 @@ http-cache-semantics = { version = "3", default-features = false }
 
 # Discovery: mDNS advertisement + eureka HTTP/HTTPS
 mdns-sd = "0.21"
+hickory-proto = { version = "0.26.4", features = ["mdns"] }
+socket2 = { version = "0.6", features = ["all"] }
 axum = "0.8"
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 

@@ -29,6 +29,30 @@ They do not measure physical HDMI output. For VP9 without a signaled WebM
 level the remuxer estimates the minimum from [picture size limits](https://www.webmproject.org/vp9/levels/).
 Bitrate and frame rate can require a higher level.
 
+### Cast application discovery
+
+Some senders browse for an application using a [DNS-SD subtype](https://developers.google.com/cast/docs/reference/ios/interface_g_c_k_discovery_criteria)
+before asking for availability over CastV2. On the Shield, the original
+Kodi receiver and the official receiver both advertised audio output and
+answered APP_AVAILABLE. Only the official receiver answered subtype queries
+for Spotify and YouTube.
+
+The platform now answers IPv4 multicast PTR queries for eight-hex-digit
+application IDs accepted by the registry. It points each result to the
+existing player service, whose regular advertiser supplies TXT, SRV and
+address records. Dynamic resolution accepts candidate IDs before consulting
+the remote catalog, so discovery alone cannot establish that an app launches.
+
+The macOS CLI with a temporary registered player passed subtype discovery
+for Spotify, YouTube and a synthetic ID. The sender then launched the
+production Spotify receiver and got a successful getInfo response. Phone
+picker visibility, authenticated playback and Android deployment remain
+unverified. The receiver can use document WebSockets, application and media
+data bindings, a promised media element and a custom player factory.
+Vibecast never injects MPL or Shaka into the receiver document, satisfying
+[skipPlayersLoad](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverOptions#skipPlayersLoad).
+The registered player remains responsible for decoding.
+
 ### Pinned Web Platform Tests
 
 The last full [headless runs](../tools/wpt/README.md) are a separate baseline

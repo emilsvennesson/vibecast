@@ -122,8 +122,33 @@ impl PlayerManager {
         let mut ticker = tokio::time::interval(period);
         ticker.tick().await; // consume the immediate first tick
 
+        let mut subtypes = None;
+        let mut packet = vec![0; 9000];
+        if self.config.advertise_mdns || cfg!(target_os = "android") {
+            if let Ok(ip) = self.config.local_ip.parse::<std::net::Ipv4Addr>() {
+                if !ip.is_loopback() {
+                    match crate::subtypes::listen(ip) {
+                        Ok(socket) => subtypes = Some(socket),
+                        Err(error) => tracing::warn!(%error,"Cast subtype discovery unavailable"),
+                    }
+                }
+            }
+        }
         loop {
             tokio::select! {
+                question = crate::subtypes::receive(&subtypes,&mut packet) => match question {
+                    Ok(n) if n>0 && !self.receivers.is_empty() => {
+                        if let Some(socket) = &subtypes {
+                            let instances = self.receivers.values().map(|r| r.receiver.instance_name.as_str());
+                            crate::subtypes::respond(socket,&packet[..n],instances,|id| self.config.registry.supports(id));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%error,"Cast subtype discovery stopped");
+                        subtypes = None;
+                    }
+                },
                 () = shutdown.cancelled() => break,
                 _ = ticker.tick() => self.rotate_certificates().await,
                 event = events.recv() => match event {

@@ -233,9 +233,8 @@ pub struct MdnsResponder {
 
 #[cfg(feature = "mdns")]
 impl MdnsResponder {
-    /// Start advertising the base `_googlecast._tcp` service. One instance, one
-    /// daemon — matching how a real Chromecast advertises (senders resolve app
-    /// availability over CastV2, not via mDNS subtypes).
+    /// Start advertising the base `_googlecast._tcp` service. The host can
+    /// answer application subtype queries using its own registry.
     pub fn start(advertisement: &CastAdvertisement) -> Result<Self, DiscoveryError> {
         use mdns_sd::ServiceDaemon;
 
