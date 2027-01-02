@@ -134,6 +134,8 @@ pub struct PlayerCapabilities {
     pub max_resolution: Resolution,
     /// HDR formats the player can output; empty means SDR only.
     pub hdr_formats: Vec<String>,
+    /// Optional per-HDR-format restriction to codec sample entries (e.g. hvc1).
+    pub hdr_video_codecs: std::collections::BTreeMap<String, Vec<String>>,
     /// Frame rates (fps) the player can output.
     pub frame_rates: Vec<u32>,
     /// Subtitle/timed-text formats the player can render (neutral tokens).
@@ -189,6 +191,7 @@ impl Default for PlayerCapabilities {
             audio_codecs: vec!["aac".to_string()],
             max_resolution: Resolution::hd_1080(),
             hdr_formats: Vec::new(),
+            hdr_video_codecs: Default::default(),
             frame_rates: vec![24, 25, 30, 50, 60],
             subtitle_formats: Vec::new(),
             hdcp_level: None,

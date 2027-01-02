@@ -1583,12 +1583,28 @@ rate limits or sustained bitrate. A positive answer cannot prove playback
 performance. Encrypted queries require a window. Encoding and WebRTC
 remain unsupported.
 
+[Browser registration](../crates/vibecast-bridge/assets/player.js) estimates
+output pixels from screen dimensions and the device pixel ratio. Browser
+zoom can affect this estimate. The player checks the video plane with
+[`video-dynamic-range`](https://www.w3.org/TR/mediaqueries-5/#video-dynamic-range)
+and falls back to `dynamic-range` when the video query is unavailable.
+On a high-range output it probes HDR10 and HLG separately using ten-bit
+HEVC, VP9 and AV1 at 1080p30. Each combination requires both MSE support
+and a positive browser decoding query that reads the transfer function.
+A failed probe omits that combination. Registration falls back to SDR if
+the queries have not completed after 750 ms.
+
+Players can restrict individual `hdrFormats` using `hdrVideoCodecs`, for
+example `{"hdr10":["hvc1","hev1"],"hlg":["vp09"]}`. The runtime applies
+these per-format lists to explicit HDR decoding queries in windows and
+workers. A missing list retains the older format-only behavior. These
+probes do not verify active output mode, Dolby Vision, HDR10+ or the
+maximum sustainable frame rate. The browser still reports a fixed frame
+rate list.
+
 - Align discovery, user agent, screen, device information, canDisplayType,
   canPlayType and MSE type checks. Check codec profile, level, bit depth,
   frame rate, HDR format, multichannel audio, DRM and HDCP as a combination.
-  The [browser registration](../crates/vibecast-bridge/assets/player.js)
-  uses screen dimensions, fixed frame rates, audio and DRM probes, and no
-  HDR formats. CSS dimensions can differ from output pixels.
 - Check DASH periods, BaseURL inheritance, segment templates, lists and
   timelines, encryption and refresh. Check HLS master and child playlists,
   alternate audio, subtitles, keys, maps, ranges, discontinuities and live

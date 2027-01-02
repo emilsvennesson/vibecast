@@ -333,6 +333,7 @@ fn player_capabilities(payload: PlayerCapabilitiesPayload) -> PlayerCapabilities
                 Resolution::new(resolution.width, resolution.height)
             }),
         hdr_formats: payload.hdr_formats,
+        hdr_video_codecs: payload.hdr_video_codecs,
         frame_rates: non_empty_or(payload.frame_rates, default.frame_rates),
         subtitle_formats: payload.subtitle_formats,
         hdcp_level: payload.hdcp_level,

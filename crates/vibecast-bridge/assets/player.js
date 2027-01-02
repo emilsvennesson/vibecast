@@ -283,8 +283,53 @@
     return codecs;
   }
 
-  function buildRegisterFrame() {
-    const screen = window.screen || {};
+  function screenResolution() {
+    const screen = window.screen;
+    if (!screen?.width || !screen.height) return {width:1920,height:1080};
+    // Screen dimensions use CSS pixels. Prefer the screen-specific ratio
+    // when available because the window ratio also includes page zoom.
+    const ratio = screen.devicePixelRatio || window.devicePixelRatio || 1;
+    return {width:Math.round(screen.width * ratio),height:Math.round(screen.height * ratio)};
+  }
+
+  async function detectHdr() {
+    const media = navigator.mediaCapabilities;
+    if (!window.matchMedia || !media?.decodingInfo) return {};
+    const matches = query => window.matchMedia(query).matches;
+    if (!matches("(video-dynamic-range: high)") &&
+        (matches("(video-dynamic-range: standard)") || !matches("(dynamic-range: high)"))) return {};
+
+    const codecs = ["hvc1.2.4.L120.B0","hev1.2.4.L120.B0","vp09.02.40.10","av01.0.08M.10"]
+      .filter(codec=>window.MediaSource?.isTypeSupported?.(`video/mp4; codecs="${codec}"`));
+    const formats = [["hdr10","pq"],["hlg","hlg"]];
+    async function probe(codec,transfer) {
+      // Older MediaCapabilities implementations silently ignore HDR members.
+      let checked = false;
+      const video = {contentType:`video/mp4; codecs="${codec}"`,width:1920,height:1080,
+        bitrate:6000000,framerate:30,colorGamut:"rec2020",
+        get transferFunction() { checked = true; return transfer; }};
+      if (transfer === "pq") video.hdrMetadataType = "smpteSt2086";
+      try {
+        const result = await media.decodingInfo({type:"media-source",video});
+        return checked && result.supported;
+      } catch {
+        return false;
+      }
+    }
+    const checks = formats.map(async ([name,transfer]) => {
+      const results = await Promise.all(codecs.map(codec=>probe(codec,transfer)));
+      return [name,codecs.filter((_,i)=>results[i]).map(codec=>codec.split(".")[0])];
+    });
+    // Registration must still proceed if the browser leaves a query pending.
+    let timer;
+    try {
+      const results = await Promise.race([Promise.all(checks),
+        new Promise(resolve=>{ timer = setTimeout(()=>resolve([]),750); })]);
+      return Object.fromEntries(results.filter(([,entries])=>entries.length));
+    } finally { clearTimeout(timer); }
+  }
+
+  function buildRegisterFrame(hdrVideoCodecs) {
     const videoCodecs = detectVideoCodecs();
     return {
       type: "register",
@@ -302,11 +347,9 @@
           videoCodecs,
           ...detectVideoLevels(videoCodecs),
           audioCodecs: detectAudioCodecs(),
-          maxResolution: {
-            width: screen.width || 1920,
-            height: screen.height || 1080,
-          },
-          hdrFormats: [],
+          maxResolution: screenResolution(),
+          hdrFormats: Object.keys(hdrVideoCodecs),
+          hdrVideoCodecs,
           frameRates: [24, 25, 30, 50, 60],
           subtitleFormats: ["vtt", "ttml"],
         },
@@ -1671,7 +1714,8 @@
   // WebSocket connection
   // ---------------------------------------------------------------------------
 
-  function connectWebSocket() {
+  async function connectWebSocket() {
+    const hdrVideoCodecs = await detectHdr().catch(()=>({}));
     const url = wsUrl();
     const socket = new WebSocket(url);
     app.ws = socket;
@@ -1689,7 +1733,7 @@
     socket.addEventListener("open", () => {
       pushLog("info", "WebSocket connected: " + url);
       try {
-        socket.send(JSON.stringify(buildRegisterFrame()));
+        socket.send(JSON.stringify(buildRegisterFrame(hdrVideoCodecs)));
         reportDisplay();
         document.addEventListener("visibilitychange", reportDisplay);
       } catch (err) {

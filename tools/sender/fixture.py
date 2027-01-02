@@ -901,10 +901,14 @@ def exercise_live(cast, origin, dynamic, cast_port, player):
                     and current["currentTime"] == position)
         wait_for(f"live position {position} in window starting at {start}", matches)
 
-    media_request(cast, "LOAD", media=media)
+    first = dict(media, customData={"probeHdr": True}) if dynamic else media
+    media_request(cast, "LOAD", media=first)
     at(120, 0)
     initial = media_request(cast, "GET_STATUS", options=3)["status"][0]
     assert initial["videoInfo"] == dict(width=1280, height=720, hdrType="sdr")
+    if dynamic:
+        info = media_request(cast, "GET_STATUS")["status"][0]["media"]
+        assert info["metadata"]["title"] == "hvc1.2.4.L120 pq, vp09.02.40.10 hlg"
     media_request(cast, "LOAD", media=media, currentTime=0)
     at(0, 0)
     media_request(cast, "PAUSE")
@@ -2910,6 +2914,10 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                                 "maxAvcLevelIdc": 41, "maxHevcLevelIdc": 120,
                                 "maxVp9Level": 41, "maxAv1LevelIdx": 9}
                                if origin and origin.page == "/vast" else {}),
+                            **({"videoCodecs": ["h264", "hevc", "vp9", "av1"],
+                                "hdrFormats": ["hdr10", "hlg"],
+                                "hdrVideoCodecs": {"hdr10": ["hvc1"], "hlg": ["vp09"]}}
+                               if origin and origin.page == "/live" else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],
                         },

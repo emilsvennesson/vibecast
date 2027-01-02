@@ -947,7 +947,8 @@
   });
   const decoding = {
     trackMime:__trackMime,canDisplay:canDisplayType,mse:MediaSource.isTypeSupported.bind(MediaSource),
-    output:JSON.stringify({hdr:caps.hdr,spatial:caps.audio.includes("atmos"),frameRatesKnown:caps.frameRates.length > 0}),
+    output:JSON.stringify({hdr:caps.hdr,hdrVideoCodecs:caps.hdrVideoCodecs,
+      spatial:caps.audio.includes("atmos"),frameRatesKnown:caps.frameRates.length > 0}),
   };
   __installDecodingInfo(decoding,Navigator,false);
   delete globalThis.__trackMime;

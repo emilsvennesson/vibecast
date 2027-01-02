@@ -399,6 +399,7 @@ async fn prepare(
             "muted":identity.volume.as_ref().map_or(profile.muted, |v| v.muted)},
         "audio":player.audio_codecs, "video":decoder.video_codecs,
         "width":width, "height":height, "frameRates":player.frame_rates, "hdr":player.hdr_formats,
+        "hdrVideoCodecs":player.hdr_video_codecs,
         "userAgent":profile.user_agent, "language":profile.locale, "device":device, "model":profile.model,
     }).to_string();
     std::thread::Builder::new()
@@ -1282,7 +1283,7 @@ fn initialize(host: Rc<Host>, document: ResourceData) -> Result<Page> {
 
 /// Media Capabilities describes one track per dictionary, unlike a muxed
 /// SourceBuffer. Use the same WHATWG MIME parser as EME.
-fn track_mime(content_type: String, kind: String) -> Option<String> {
+fn track_mime(content_type: String, kind: String) -> Option<Vec<String>> {
     if content_type.trim_end().ends_with(';') {
         return None;
     }
@@ -1318,5 +1319,10 @@ fn track_mime(content_type: String, kind: String) -> Option<String> {
     } else if !media.parameters.is_empty() {
         return None;
     }
-    Some(media.to_string())
+    let codec = media
+        .get_parameter("codecs")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    Some(vec![media.to_string(), codec])
 }

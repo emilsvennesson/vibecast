@@ -9,7 +9,7 @@ globalThis.__installDecodingInfo = ({trackMime,canDisplay,mse,output},NavigatorT
   }
   function track(input, kind, type) {
     const contentType = String(input.contentType);
-    const mime = trackMime(contentType,kind);
+    const [mime,codec] = trackMime(contentType,kind) ?? [];
     if (!mime) throw TypeError("Expected a single track content type");
     const config = {contentType};
     if (kind === "video") {
@@ -38,23 +38,37 @@ globalThis.__installDecodingInfo = ({trackMime,canDisplay,mse,output},NavigatorT
         config.spatialRendering = !!input.spatialRendering;
       }
     }
-    const supported = type !== "webrtc" &&
+    const supported = type !== "webrtc" && (kind !== "video" || displaySupports(config,codec)) &&
       canDisplay(mime,undefined,config.width,config.height,config.framerate) &&
       (type !== "media-source" || mse(mime));
     return {config,supported};
   }
 
-  function displaySupports(video) {
-    if (!video) return true;
+  function displaySupports(video,codec) {
+    // Older players only report output formats. When a codec list exists
+    // for a format, only the probed ten-bit profiles qualify.
+    function supports(format) {
+      if (!hdr.has(format)) return false;
+      const entries = caps.hdrVideoCodecs?.[format];
+      if (!entries) return true;
+      const [entry,profile,,depth] = codec.split(".");
+      if (!entries.includes(entry)) return false;
+      switch (entry) {
+        case "hvc1": case "hev1": return profile === "2";
+        case "vp09": return profile === "02" && depth === "10";
+        case "av01": return profile === "0" && depth === "10";
+        default: return true;
+      }
+    }
     if (!(video.width > 0 && video.height > 0) || video.hasAlphaChannel) return false;
     if (video.colorGamut && video.colorGamut !== "srgb" && !hdr.size) return false;
-    if (video.transferFunction === "hlg" && !hdr.has("hlg")) return false;
-    if (video.transferFunction === "pq" && !hdr.has("hdr10") && !hdr.has("hdr10+")) return false;
+    if (video.transferFunction === "hlg") return !video.hdrMetadataType && supports("hlg");
+    if (video.transferFunction === "srgb" && video.hdrMetadataType) return false;
     switch (video.hdrMetadataType) {
-      case "smpteSt2086": return hdr.has("hdr10") || hdr.has("hdr10+");
-      case "smpteSt2094-40": return hdr.has("hdr10+");
+      case "smpteSt2086": return supports("hdr10") || supports("hdr10+");
+      case "smpteSt2094-40": return supports("hdr10+");
       case "smpteSt2094-10": return false;
-      default: return true;
+      default: return video.transferFunction !== "pq" || supports("hdr10") || supports("hdr10+");
     }
   }
 
@@ -117,7 +131,7 @@ globalThis.__installDecodingInfo = ({trackMime,canDisplay,mse,output},NavigatorT
       }
       const {audio,video} = configuration;
       if (!audio && !video) throw TypeError("No media tracks");
-      supported &&= displaySupports(video) && (!audio?.spatialRendering || caps.spatial);
+      supported &&= !audio?.spatialRendering || caps.spatial;
       let keySystemAccess = null;
       if (input.keySystemConfiguration !== undefined) {
         const keys = configuration.keySystemConfiguration = keyConfiguration(input.keySystemConfiguration);

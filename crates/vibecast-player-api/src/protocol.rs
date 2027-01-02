@@ -378,6 +378,8 @@ pub struct PlayerCapabilitiesPayload {
     pub audio_codecs: Vec<String>,
     pub max_resolution: Option<ResolutionPayload>,
     pub hdr_formats: Vec<String>,
+    /// Codec sample entries supported for each measured HDR format.
+    pub hdr_video_codecs: BTreeMap<String, Vec<String>>,
     pub frame_rates: Vec<u32>,
     pub subtitle_formats: Vec<String>,
     pub hdcp_level: Option<String>,

@@ -4885,14 +4885,20 @@ mod tests {
           });
           c.start();
         "#).await;
-        for (size, hdr, expected) in [
-            ([1920, 1080], false, "hd"),
-            ([3840, 2160], false, "uhd"),
-            ([3840, 2160], true, "uhd-hdr"),
+        for (size, hdr, codec, expected) in [
+            ([1920, 1080], false, None, "hd"),
+            ([3840, 2160], false, None, "uhd"),
+            ([3840, 2160], true, None, "uhd-hdr"),
+            ([3840, 2160], true, Some("hvc1"), "uhd-hdr"),
+            ([3840, 2160], true, Some("vp09"), "uhd"),
         ] {
             let player = vibecast_sdk::PlayerCapabilities {
                 max_resolution: vibecast_sdk::Resolution::new(size[0], size[1]),
                 hdr_formats: if hdr { vec!["hdr10".into()] } else { vec![] },
+                hdr_video_codecs: codec
+                    .into_iter()
+                    .map(|name| ("hdr10".into(), vec![name.into()]))
+                    .collect(),
                 ..Default::default()
             };
             let session = resolver.prepare("ABCDEF01", &player).await.unwrap().session;

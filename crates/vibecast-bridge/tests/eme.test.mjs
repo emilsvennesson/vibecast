@@ -193,7 +193,7 @@ test("native session events, rejected updates and release use the attached keys"
   assert.equal(video.mediaKeys,null);
 });
 
-async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {[profile.keySystem]:true},textTracks = []) {
+async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {[profile.keySystem]:true},textTracks = [],display = {}) {
   const {video,nativeKeys,navigator,adapter} = fixture();
   await adapter.dispose();
   Object.assign(video,{buffered:[],pause() {}});
@@ -231,7 +231,8 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
   });
   const document = {getElementById:id=>id==="video" ? video : element(),
     head:element(),createElement:element,createTextNode:element,querySelectorAll:()=>[]};
-  const window = {document,MediaSource,location:new URL("https://player.example/"),navigator,WebSocket:Socket,
+  navigator.mediaCapabilities = display.mediaCapabilities;
+  const window = {...display,setTimeout,clearTimeout,document,MediaSource,location:new URL("https://player.example/"),navigator,WebSocket:Socket,
     isSecureContext:true,DOMException,atob,btoa,setInterval() {},shaka:{Player,polyfill:{installAll() {}}}};
   window.window = window;
   const player = readFileSync(new URL("../assets/player.js",import.meta.url),"utf8");
@@ -334,6 +335,55 @@ test("forced text and regular subtitles retain distinct Cast IDs",async()=>{
   assert.equal(report.tracks.length,2);
   assert.deepEqual(report.tracks.find(t=>t.trackId<0).roles,["forced-subtitle"]);
   assert.equal(report.tracks.find(t=>t.trackId===7).roles,undefined);
+});
+
+test("registration separates HDR formats and ten-bit codecs on a scaled display",async()=>{
+  const requests = [];
+  const display = {
+    screen:{width:1920,height:1080},devicePixelRatio:2,
+    matchMedia:query=>({matches:query === "(video-dynamic-range: high)"}),
+    mediaCapabilities:{async decodingInfo({type,video}) {
+      requests.push({type,video});
+      if (video.contentType.includes("av01")) throw Error("unsupported");
+      const supported = video.contentType.includes("hvc1") ? video.transferFunction === "pq" :
+        video.contentType.includes("vp09") && video.transferFunction === "hlg";
+      return {supported};
+    }},
+  };
+  const {caps} = await registeredPlayer(undefined,{},[],display);
+  assert.deepEqual(caps.maxResolution,{width:3840,height:2160});
+  assert.deepEqual(caps.hdrFormats,["hdr10","hlg"]);
+  assert.deepEqual(caps.hdrVideoCodecs,{hdr10:["hvc1"],hlg:["vp09"]});
+  assert.ok(requests.length > 0);
+  assert.ok(requests.every(({type,video})=>type==="media-source" && video.colorGamut==="rec2020"));
+});
+
+test("HDR uses graphics fallback only without video queries and respects MSE support",async()=>{
+  const {caps} = await registeredPlayer({isTypeSupported:type=>type.includes("av01")},{},[],{
+    screen:{width:1920,height:1080,devicePixelRatio:1.5},devicePixelRatio:2,
+    matchMedia:query=>({matches:query === "(dynamic-range: high)"}),
+    mediaCapabilities:{async decodingInfo({video}) {
+      return {supported:video.transferFunction==="pq" && video.hdrMetadataType==="smpteSt2086"};
+    }},
+  });
+  assert.deepEqual(caps.maxResolution,{width:2880,height:1620});
+  assert.deepEqual(caps.hdrVideoCodecs,{hdr10:["av01"]});
+});
+
+test("registration keeps SDR when the video plane or HDR decoding is unavailable",async()=>{
+  const graphicsOnly = query => ({matches:query === "(dynamic-range: high)" ||
+    query === "(video-dynamic-range: standard)"});
+  const high = () => ({matches:true});
+  for (const display of [
+    {matchMedia:graphicsOnly,mediaCapabilities:{decodingInfo:async({video})=>({supported:!!video.transferFunction})}},
+    {matchMedia:high,mediaCapabilities:{decodingInfo:async()=>({supported:true})}},
+    {matchMedia:high,mediaCapabilities:{decodingInfo:async()=>{throw Error();}}},
+    {matchMedia:high},
+  ]) {
+    const {caps} = await registeredPlayer(undefined,{},[],display);
+    assert.deepEqual(caps.hdrFormats,[]);
+    assert.deepEqual(caps.maxResolution,{width:1920,height:1080});
+  }
 });
 
 test("registration reflects bounded codec probes and available key systems",async()=>{
