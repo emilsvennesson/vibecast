@@ -706,7 +706,11 @@ impl AppSession for Session {
     }
     async fn on_sender_connected(&self, ctx: &AppContext, id: &str) {
         let _ = self
-            .dispatch(ctx, json!({"type":"SENDER_CONNECTED","senderId":id}))
+            .dispatch(
+                ctx,
+                json!({"type":"SENDER_CONNECTED","senderId":id,
+                "userAgent":ctx.sender_user_agent().unwrap_or_default()}),
+            )
             .await;
     }
 
@@ -2042,8 +2046,15 @@ mod tests {
               const manager = cast.receiver.CastReceiverManager.getInstance();
               const bus = manager.getCastMessageBus("urn:x-cast:fixture", "JSON");
               let first;
-              manager.onSenderConnected = e => { first ??= e.senderId; };
+              const context = cast.framework.CastReceiverContext.getInstance();
+              manager.onSenderConnected = e => {
+                if (e.userAgent === e.senderId + "/1") first ??= e.senderId;
+              };
               bus.onMessage = e => {
+                const senders = context.getSenders();
+                if (senders.map(s=>s.userAgent).join() !== "first/1,second/1") throw Error();
+                senders[0].userAgent = "changed";
+                if (context.getSender(first).userAgent !== "first/1") throw Error();
                 if (manager.getSenders()[0] === first)
                   Promise.resolve().then(() => 1).then(() => {
                     setTimeout(() => bus.send(first, {value: e.data.value + 1}), 10);
@@ -2063,6 +2074,13 @@ mod tests {
         impl vibecast_sdk::SenderChannel for Replies {
             fn sender_id(&self) -> Option<&str> {
                 Some(self.0)
+            }
+            fn sender_user_agent(&self) -> Option<&str> {
+                Some(if self.0 == "first" {
+                    "first/1"
+                } else {
+                    "second/1"
+                })
             }
             async fn send_custom(&self, _: &str, data: Value) {
                 self.1.send(json!([self.0, data])).unwrap();

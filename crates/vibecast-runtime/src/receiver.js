@@ -64,6 +64,13 @@
     }
   }
   class SystemEvent { constructor(type) { this.type = type; } }
+  class Sender {
+    constructor() {
+      this.id = "";
+      this.userAgent = "";
+      this.largeMessageSupported = false;
+    }
+  }
   class SenderConnectedEvent extends SystemEvent {
     constructor(senderId, userAgent = "") {
       super("SENDER_CONNECTED");
@@ -659,8 +666,8 @@
     } : null,
     addEventListener: system.add.bind(system),
     removeEventListener: system.remove.bind(system),
-    getSenders: () => [...senders.values()],
-    getSender: id => senders.get(id),
+    getSenders: () => [...senders.values()].map(sender => Object.assign(new Sender(),sender)),
+    getSender: id => senders.has(id) ? Object.assign(new Sender(),senders.get(id)) : undefined,
     getPlayerManager: () => player,
     addCustomMessageListener: messages.add.bind(messages),
     removeCustomMessageListener: messages.remove.bind(messages),
@@ -772,7 +779,7 @@
       LoggerLevel: names, events, breaks:{CreativeInformation:ads.CreativeInformation,BreakManager:ads.BreakManager,BreakSeekData:ads.BreakSeekData,
         BreakClipLoadInterceptorContext:ads.BreakClipLoadInterceptorContext},
       system: {
-        Event:SystemEvent, SenderConnectedEvent, SenderDisconnectedEvent, Message,
+        Event:SystemEvent, Sender, SenderConnectedEvent, SenderDisconnectedEvent, Message,
         EventType:values("READY SHUTDOWN SENDER_CONNECTED SENDER_DISCONNECTED ERROR SYSTEM_VOLUME_CHANGED VISIBILITY_CHANGED STANDBY_CHANGED MAX_VIDEO_RESOLUTION_CHANGED FEEDBACK_STARTED"),
         SystemState:values("NOT_STARTED STARTING_IN_BACKGROUND STARTING READY STOPPING_IN_BACKGROUND STOPPING"),
         MessageType:values("JSON STRING"), LaunchedFrom:values("UNKNOWN DIAL CAST CLOUD"),
@@ -889,11 +896,12 @@
     } else if (event.type === "SENDER_CONNECTED" || event.type === "SENDER_DISCONNECTED") {
       const senderId = event.senderId;
       const connected = event.type === "SENDER_CONNECTED";
-      const change = connected ? new SenderConnectedEvent(senderId) : new SenderDisconnectedEvent(senderId);
+      const change = connected ? new SenderConnectedEvent(senderId,event.userAgent)
+        : new SenderDisconnectedEvent(senderId,senders.get(senderId)?.userAgent);
       if (connected) senders.set(senderId, {id: senderId, userAgent:change.userAgent});
       else senders.delete(senderId);
       const callback = event.type === "SENDER_CONNECTED" ? "onSenderConnected" : "onSenderDisconnected";
-      await manager[callback]?.(event);
+      await manager[callback]?.(change);
       await system.fire(event.type, change);
     } else if (event.type === "seek") {
       mediaSource.seek(activeElement,event.position,event.refill);

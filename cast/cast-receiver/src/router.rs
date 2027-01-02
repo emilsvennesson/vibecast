@@ -7,6 +7,7 @@ use cast_transport::{namespace as ns, ConnectionHandle, ServerEvent};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
@@ -32,7 +33,13 @@ pub struct Sender {
     pub id: String,
 }
 
-type Peers = HashMap<Sender, ConnectionHandle>;
+#[derive(Clone)]
+struct Peer {
+    handle: ConnectionHandle,
+    user_agent: Option<Arc<str>>,
+}
+
+type Peers = HashMap<Sender, Peer>;
 
 type Outbox =
     std::sync::Arc<dyn Fn(Option<Sender>, Value) -> Result<(), SessionError> + Send + Sync>;
@@ -121,6 +128,11 @@ impl Channel {
         self.peers.has_changed().map_err(|_| SessionError::Closed)?;
         Ok(self.peers.borrow().clone())
     }
+    /// User agent advertised on this virtual connection. Treat as untrusted input.
+    pub fn sender_user_agent(&self, sender: &Sender) -> Option<Arc<str>> {
+        self.peers.borrow().get(sender)?.user_agent.clone()
+    }
+
     pub async fn reply<T: Serialize>(
         &self,
         to: &Sender,
@@ -133,7 +145,7 @@ impl Channel {
             return send(Some(to.clone()), data);
         }
         let peers = self.peers()?;
-        let handle = peers.get(to).ok_or(SessionError::Closed)?;
+        let handle = &peers.get(to).ok_or(SessionError::Closed)?.handle;
         handle.send(message).await?;
         Ok(())
     }
@@ -148,7 +160,7 @@ impl Channel {
             return send(None, data);
         }
         let mut sent = HashSet::new();
-        for handle in self.peers()?.into_values() {
+        for Peer { handle, .. } in self.peers()?.into_values() {
             if sent.insert(handle.id()) {
                 handle.send(message.clone()).await?;
             }
@@ -584,12 +596,14 @@ impl<H: Handler> Router<H> {
             id: message.source_id,
         };
         let event = if message.namespace == ns::CONNECTION {
-            if matches!(
-                serde_json::from_value::<ConnectionMessage>(data),
-                Ok(ConnectionMessage::Connect(_))
-            ) {
+            if let Ok(ConnectionMessage::Connect(request)) =
+                serde_json::from_value::<ConnectionMessage>(data)
+            {
                 session.peers.send_modify(|p| {
-                    p.insert(sender.clone(), handle.clone());
+                    p.entry(sender.clone()).or_insert_with(|| Peer {
+                        handle: handle.clone(),
+                        user_agent: request.user_agent.map(Arc::from),
+                    });
                 });
                 Event::Connected(sender)
             } else {

@@ -32,6 +32,7 @@ struct HubSender {
     channel: Channel,
     bound: Option<Sender>,
     alias: Option<String>,
+    user_agent: Option<Arc<str>>,
 }
 #[async_trait]
 impl SenderChannel for HubSender {
@@ -39,6 +40,9 @@ impl SenderChannel for HubSender {
         self.alias
             .as_deref()
             .or_else(|| self.bound.as_ref().map(|sender| sender.id.as_str()))
+    }
+    fn sender_user_agent(&self) -> Option<&str> {
+        self.user_agent.as_deref()
     }
     async fn send_custom(&self, namespace: &str, data: Value) {
         if let Some(sender) = &self.bound {
@@ -792,6 +796,7 @@ impl Handler for DeviceHub {
             channel: channel.clone(),
             bound: None,
             alias: None,
+            user_agent: None,
         }));
         let worker = tokio::spawn(run_app_session(
             app.clone(),
@@ -2222,6 +2227,9 @@ impl DeviceHub {
     fn callback_context(session: &Session, bound: Option<Sender>) -> AppContext {
         session.ctx.clone().with_sender(Arc::new(HubSender {
             channel: session.channel.clone(),
+            user_agent: bound
+                .as_ref()
+                .and_then(|s| session.channel.sender_user_agent(s)),
             alias: bound
                 .as_ref()
                 .and_then(|s| session.sender_ids.get(s))

@@ -1515,6 +1515,8 @@ def exercise_load(cast, origin, cast_port):
             status = media_request(peer, "GET_STATUS")
             current = status["status"][0]
             assert current["media"]["contentId"] == item
+            assert current["customData"]["senderCount"] == 2
+            assert current["customData"]["disconnected"] == int(item == "second")
             if item == "first":
                 exercise_delivery(cast, peer)
                 assert current["customData"]["beforeStart"] == 0

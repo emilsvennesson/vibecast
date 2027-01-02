@@ -128,6 +128,15 @@ are a shared dependency for custom receivers and Google's default page.
   [receiver v2 migration behavior](https://developers.google.com/cast/docs/migrate_v2/receiver)
   separately from CAF.
 
+The [sender object](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system.Sender)
+now reports the user agent supplied by the sender's application CONNECT.
+Each virtual connection keeps its own value, independently of the configured
+receiver user agent. Both legacy and CAF connection and disconnection events
+use the same snapshot. An omitted user agent yields an empty string.
+Large message support remains disabled and disconnect reasons remain unknown.
+The [load fixture](../tools/sender/load.js) checks two simultaneous senders
+and the removal of one before another connects.
+
 **Proof** — A fixture waits for READY, modifies a seek, suppresses another,
 rejects a load and customizes outgoing status. Two senders must agree on
 state and see the appropriate request IDs. Stop during a delayed callback,

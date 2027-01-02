@@ -22,6 +22,10 @@ pub trait SenderChannel: Send + Sync {
     fn sender_id(&self) -> Option<&str> {
         None
     }
+    /// User agent supplied by the bound sender, if any.
+    fn sender_user_agent(&self) -> Option<&str> {
+        None
+    }
     /// Send to the sender that triggered the callback (broadcasts if unbound).
     async fn send_custom(&self, namespace: &str, data: Value);
     /// Broadcast to all senders subscribed to this transport.
@@ -198,6 +202,10 @@ impl AppContext {
     /// Sender bound to this callback, when available.
     pub fn sender_id(&self) -> Option<&str> {
         self.sender.sender_id()
+    }
+    /// Untrusted sender metadata from CONNECT, independent of the receiver profile.
+    pub fn sender_user_agent(&self) -> Option<&str> {
+        self.sender.sender_user_agent()
     }
     /// Build a context bound to the given custom-message sender channel.
     #[must_use]

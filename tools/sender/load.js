@@ -12,6 +12,18 @@ function reject(type) {
   });
 }
 let app, loadSender;
+const connected = new Set();
+let disconnected = 0;
+context.addEventListener("SENDER_CONNECTED", event => {
+  const sender = context.getSender(event.senderId);
+  if (sender instanceof cast.framework.system.Sender && sender.userAgent === "PyChromecast" &&
+      sender.userAgent === event.userAgent && sender.id === event.senderId)
+    connected.add(sender.id);
+});
+context.addEventListener("SENDER_DISCONNECTED", event => {
+  if (event.userAgent === "PyChromecast" && !context.getSender(event.senderId) &&
+      connected.delete(event.senderId)) disconnected++;
+});
 const breaks = player.getBreakManager();
 const transitions = [];
 player.addEventListener(cast.framework.events.EventType.ALL, e => {
@@ -150,6 +162,7 @@ player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
 player.setMessageInterceptor("GET_STATUS", r => r.customData?.delivery ? null : r);
 player.setMessageInterceptor("MEDIA_STATUS", status => ({
   ...status, customData:{...status.customData,seeks,beforeStart, transitions,
+    senderCount:connected.size, disconnected,
     clipTime:player.getBreakClipCurrentTimeSec(), clipDuration:player.getBreakClipDurationSec(),
     promo:!!breaks.getBreakClipById("promo"),
     configured:player.getSupportedMediaCommands(), current:player.getCurrentSupportedMediaCommands()},
