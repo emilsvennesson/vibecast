@@ -1112,7 +1112,7 @@ impl Presentation {
     }
 
     /// Append ADTS-framed AAC-LC and generate timestamps in sequence mode.
-    pub fn append_adts(&self, data: &[u8], window: TimeRange) -> Option<()> {
+    pub fn append_adts<'a>(&self, data: impl Into<Cow<'a, [u8]>>, window: TimeRange) -> Option<()> {
         self.append_input(
             "audio",
             data.into(),
@@ -1123,7 +1123,7 @@ impl Presentation {
     }
 
     /// Append MPEG Layer III frames with generated presentation timestamps.
-    pub fn append_mp3(&self, data: &[u8], window: TimeRange) -> Option<()> {
+    pub fn append_mp3<'a>(&self, data: impl Into<Cow<'a, [u8]>>, window: TimeRange) -> Option<()> {
         self.append_input(
             "audio",
             data.into(),
@@ -1198,7 +1198,7 @@ impl Presentation {
             }
             InputFormat::Webm(codec) => track.append_webm(codec, data, window, timeline, used),
             InputFormat::MpegAudio(format) => track
-                .append_mpeg_audio(format, &data, window, timeline, used)
+                .append_mpeg_audio(format, data, window, timeline, used)
                 .map(|_| Default::default()),
         };
         track.last_growth = track.segments.len().saturating_sub(before);

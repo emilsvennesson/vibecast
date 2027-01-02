@@ -335,9 +335,9 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<
                             let window = vibecast_mse::TimeRange { start, end };
                             let mut events = Vec::new();
                             if input.as_deref() == Some("adts") {
-                                source.append_adts(&bytes, window)?;
+                                source.append_adts(bytes, window)?;
                             } else if input.as_deref() == Some("mp3") {
-                                source.append_mp3(&bytes, window)?;
+                                source.append_mp3(bytes, window)?;
                             } else if let Some(codec) = input {
                                 let codec = vibecast_mse::WebmCodecs::from_tokens(&codec)?;
                                 for kid in source.append_webm_to(&kind, codec, bytes, window)? {

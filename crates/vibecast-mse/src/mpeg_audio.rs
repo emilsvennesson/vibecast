@@ -306,12 +306,12 @@ impl Track {
     pub(super) fn append_mpeg_audio(
         &mut self,
         format: Format,
-        data: &[u8],
+        data: std::borrow::Cow<'_, [u8]>,
         window: TimeRange,
         timeline: &mut Timeline,
         used: &mut usize,
     ) -> Option<()> {
-        self.mpeg_audio.pending.extend_from_slice(data);
+        super::enqueue(&mut self.mpeg_audio.pending, data);
         loop {
             let before = self.mpeg_audio.len();
             let next = self.mpeg_audio.next(format);
