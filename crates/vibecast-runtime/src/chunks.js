@@ -1,6 +1,6 @@
 // WebCodecs chunk objects own immutable snapshots. Keep the payload private
 // until it is copied into a caller-provided view or queued for MSE.
-globalThis.__installChunks = bytes => {
+globalThis.__installChunks = (bytes,supportsOpusHeader) => {
   const values = new WeakMap();
   function integer(value) {
     const n = Math.trunc(+value);
@@ -85,19 +85,32 @@ globalThis.__installChunks = bytes => {
     if ((audio === undefined) === (video === undefined)) throw TypeError("Expected one decoder configuration");
     const options = audio ?? video;
     if (typeof options?.codec !== "string" || !options.codec.trim()) throw TypeError("Missing codec");
-    if (audio && (!(audio.sampleRate > 0) || !(audio.numberOfChannels > 0))) throw TypeError("Invalid audio config");
     const codec = options.codec.toLowerCase();
     const vp9 = /^vp09\.00\.(\d{2})\.08$/.exec(codec);
-    if ((options.encryptionScheme != null && options.encryptionScheme !== "cenc") || options.description != null ||
-        (audio ? codec !== "opus" || audio.sampleRate !== 48000 || ![1,2].includes(audio.numberOfChannels) : !vp9))
-      throw new DOMException("Unsupported decoder configuration","NotSupportedError");
+    const channels = audio?.numberOfChannels;
+    const unsupported = () => new DOMException("Unsupported decoder configuration","NotSupportedError");
+    if (audio && (!(audio.sampleRate > 0) || !(channels > 0))) throw TypeError("Invalid audio config");
+    if (options.encryptionScheme != null && options.encryptionScheme !== "cenc") throw unsupported();
+    const header = options.description;
+    let description = null;
+    if (header != null) {
+      const view = bytes(header);
+      // Version 1 OpusHead has at most eight channel mapping entries.
+      if (!audio || view.length > 29) throw unsupported();
+      description = Array.from(view);
+    }
+    if (audio) {
+      if (codec !== "opus" || audio.sampleRate !== 48000 || !Number.isInteger(channels) ||
+          channels > 8 || (description ? !supportsOpusHeader(channels,description) : channels > 2))
+        throw unsupported();
+    } else if (!vp9) throw unsupported();
     const kind = audio ? "audio" : "video";
     let dimensions = null;
     if (video && (video.codedWidth !== undefined || video.codedHeight !== undefined)) {
       dimensions = [integer(video.codedWidth),integer(video.codedHeight)];
       if (dimensions.some(n=>n<1 || n>65535)) throw TypeError("Invalid coded dimensions");
     }
-    const parameter = [audio ? audio.numberOfChannels : Number(vp9[1]),dimensions];
+    const parameter = [audio ? channels : Number(vp9[1]),dimensions,description];
     return {kind,parameter,encrypted:options.encryptionScheme === "cenc",mime:kind+'/mp4; codecs="'+codec+'"'};
   }
   return {batch,config};

@@ -298,6 +298,8 @@ the WPT Opus clip and generated stereo WebM with several frame lengths.
 The surround test uses a distinct signal per channel for all eight family 1
 layouts. It compares WebM with both remuxed and reappended MP4, checks a
 custom 5.1 channel order and rejects invalid stream counts and mappings.
+The same 7.1 fixture also supplies individual encoded packets and a separate
+OpusHead. FFmpeg verifies the samples and the single pre-skip across calls.
 The adjacent-clip test decodes each period separately and checks both
 sample counts and DASH timestamps at the join. The multiplexed test
 requires libvpx and libopus. It checks VP8 and VP9 with Opus in opposite

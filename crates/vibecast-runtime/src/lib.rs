@@ -2042,6 +2042,22 @@ mod tests {
             buffer.changeType({audioConfig:{...config.audioConfig,encryptionScheme:"cenc"}});
             await buffer.appendEncodedChunks(protectedChunk);
             if (buffer.buffered.end(buffer.buffered.length-1) !== 0.06) throw Error("CENC range");
+            source.removeSourceBuffer(buffer);
+            // Stereo OpusHead, 312 priming samples. Snapshot only the provided view.
+            const head = Uint8Array.of(0,79,112,117,115,72,101,97,100,1,2,56,1,128,187,0,0,0,0,0,0);
+            const described = {audioConfig:{...config.audioConfig,description:head.subarray(1,20)}};
+            for (const change of [{description:head.subarray(1,19)},{numberOfChannels:1}]) {
+              try { source.addSourceBuffer({audioConfig:{...described.audioConfig,...change}}); throw Error("accepted"); }
+              catch(e) { if (e.name !== "NotSupportedError") throw e; }
+            }
+            const mapped = source.addSourceBuffer(described);
+            head.fill(0);
+            await mapped.appendEncodedChunks(first);
+            await mapped.appendEncodedChunks(second);
+            if (mapped.buffered.length !== 1 || mapped.buffered.start(0) !== 0 ||
+                mapped.buffered.end(0) !== (1920-312)/48000) throw Error("Opus pre-skip");
+            try { mapped.changeType(described); throw Error("bad header"); }
+            catch(e) { if (e.name !== "NotSupportedError") throw e; }
           }
           if (typeof window==="undefined") {
             const source=new MediaSource();

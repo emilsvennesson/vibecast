@@ -301,6 +301,9 @@ fn opus_surround_keeps_channel_mapping_and_rejects_bad_tables() {
         verify_opus(&input, channels);
         let head = input.windows(8).position(|w| w == b"OpusHead").unwrap();
         assert_eq!(input[head + 18], 1);
+        if channels == 8 {
+            verify_opus_chunks(&input, &input[head..head + 21 + channels]);
+        }
         if channels == 6 {
             // A legal non-default table must survive both container paths.
             let mut swapped = input.clone();
@@ -319,6 +322,48 @@ fn opus_surround_keeps_channel_mapping_and_rejects_bad_tables() {
             assert!(source.ranges("audio").is_empty());
         }
     }
+}
+
+fn verify_opus_chunks(input: &[u8], description: &[u8]) {
+    use symphonia_core::{formats::FormatReader, io::MediaSourceStream};
+    use symphonia_format_mkv::MkvReader;
+    use vibecast_mse::{ChunkConfig, EncodedChunk};
+    let stream = MediaSourceStream::new(Box::new(std::io::Cursor::new(input)), Default::default());
+    let mut reader = MkvReader::try_new(stream, Default::default()).unwrap();
+    let source = Presentation::default();
+    let config = ChunkConfig::OpusHead {
+        channels: 8,
+        description,
+    };
+    let skip = u16::from_le_bytes([description[10], description[11]]);
+    let expected = common::pcm("webm", input);
+    let packets = (expected.len() / (8 * 4) + usize::from(skip)).div_ceil(960);
+    for i in 0..packets {
+        let packet = reader.next_packet().unwrap().unwrap();
+        let chunk = EncodedChunk {
+            key: true,
+            timestamp_us: i as u64 * 20000,
+            duration_us: 20000,
+            data: packet.data.to_vec(),
+            protection: None,
+        };
+        source
+            .append_encoded(
+                config,
+                &[chunk],
+                TimeRange {
+                    start: 0.,
+                    end: f64::INFINITY,
+                },
+            )
+            .unwrap();
+    }
+    // Individual chunks carry no WebM discard padding. Apply pre-skip once.
+    let samples = packets * 960 - usize::from(skip);
+    assert_eq!(source.end(), Some(samples as f64 / 48000.));
+    let decoded = common::pcm("mp4", &single_period(&source, "audio"));
+    assert_eq!(decoded.len(), samples * 8 * 4);
+    assert!(decoded.starts_with(&expected));
 }
 
 #[test]

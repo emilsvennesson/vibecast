@@ -75,6 +75,16 @@ def generate(stack, origin, rolling, muxed, switch):
             "-ac", "8" if origin.surround else "1",
             "-t", "1.231", "-c:a", "libopus", "-cluster_time_limit", "143", "-f", "webm", "pipe:1",
         ], timeout=20)
+        if origin.surround:
+            # Exercise the same 7.1 stream via a WebCodecs configuration.
+            webm = origin.fragments["audio.webm"]
+            start = webm.index(b"OpusHead")
+            origin.opus_head = list(webm[start:start + 29])
+            assert origin.opus_head[9] == 8 and origin.opus_head[18] == 1
+            origin.fragments["first.opus"] = subprocess.check_output([
+                "ffmpeg", "-v", "error", "-f", "webm", "-i", "pipe:0",
+                "-map", "0:a", "-frames:a", "1", "-c:a", "copy", "-f", "data", "pipe:1",
+            ], input=webm, timeout=10)
         # Vary bitrate independently of the optional decoder changes.
         high = root / "high"
         high.mkdir()
@@ -223,6 +233,8 @@ def exercise(cast, origin, player, recover):
         if not player:
             request["checkCodecs"] = True
             request["extraAudio"] = origin.rate_switch
+            if origin.surround:
+                request["opusHead"] = origin.opus_head
             if origin.rate_switch:
                 # A flushed encoder can emit an additional packet.
                 request["mp3Packets"] = int(subprocess.check_output([

@@ -1,8 +1,8 @@
 //! Shared single-track fragmented MP4 output for elementary inputs.
 use super::{trim::encode_fragment, Bytes};
 use mp4_atom::{
-    Audio, Codec, Dops, Edts, Elst, ElstEntry, Encode, Ftyp, Mfhd, Moof, Moov, Mvex, Opus, Tfdt,
-    Tfhd, Traf, Trak, Trex, Trun, TrunEntry, TrunSamples, Url,
+    Audio, Codec, Dops, Edts, Elst, ElstEntry, Encode, Ftyp, Mfhd, Moof, Moov, Mvex, Opus,
+    OpusChannelMapping, Tfdt, Tfhd, Traf, Trak, Trex, Trun, TrunEntry, TrunSamples, Url,
 };
 
 pub(super) fn initialization(
@@ -110,6 +110,34 @@ pub(super) fn movie_fragment(
             ..Default::default()
         }],
     }
+}
+
+pub(super) fn opus_head(extra: &[u8]) -> Option<Dops> {
+    use symphonia_common::xiph::audio::opus::OpusHead;
+    use symphonia_core::io::BufReader;
+
+    let head = OpusHead::read(&mut BufReader::new(extra), 1).ok()?;
+    let channels = u8::try_from(head.channels.count()).ok()?;
+    // Symphonia identifies the layout but does not expose the stream map.
+    // Preserve the actual table, including silent or repeated channels.
+    // mp4-atom validates the stream counts and indices when writing dOps.
+    let channel_mapping = match extra.get(18..)? {
+        [0, ..] => None,
+        [1, streams, coupled, table @ ..] => Some(OpusChannelMapping {
+            family: 1,
+            stream_count: *streams,
+            coupled_count: *coupled,
+            channel_mapping: table.get(..usize::from(channels))?.to_vec(),
+        }),
+        _ => return None,
+    };
+    Some(Dops {
+        output_channel_count: channels,
+        pre_skip: head.pre_skip,
+        input_sample_rate: head.original_sample_rate,
+        output_gain: head.gain,
+        channel_mapping,
+    })
 }
 
 pub(super) fn opus(dops: Dops) -> Codec {

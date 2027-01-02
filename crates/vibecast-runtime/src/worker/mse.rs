@@ -5,7 +5,7 @@ use rquickjs::{convert::List, Ctx, Function};
 use std::{rc::Rc, sync::Arc};
 use vibecast_sdk::{MediaBuffer, MediaResources};
 
-type ChunkParameters = List<(u8, Option<List<(u16, u16)>>)>;
+type ChunkParameters = List<(u8, Option<List<(u16, u16)>>, Option<Vec<u8>>)>;
 type SampleProtection = List<(Vec<u8>, Vec<u8>, Vec<List<(u16, u32)>>)>;
 type ChunkRecord = List<(bool, u64, u32, String, Option<SampleProtection>)>;
 
@@ -234,6 +234,12 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
             },
         )?,
     )?;
+    ctx.globals().set(
+        "__supportsOpusHeader",
+        Function::new(ctx.clone(), |channels: u8, description: Vec<u8>| {
+            vibecast_mse::ChunkConfig::supports_opus_header(channels, &description)
+        })?,
+    )?;
     let owner = host.clone();
     ctx.globals().set(
         "__appendChunks",
@@ -241,14 +247,20 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
             ctx.clone(),
             move |id: String,
                   kind: String,
-                  List((parameter, dimensions)): ChunkParameters,
+                  List((parameter, dimensions, description)): ChunkParameters,
                   records: Vec<ChunkRecord>,
                   start: f64,
                   end: f64| {
                 use vibecast_mse::{ChunkConfig, EncodedChunk, TimeRange};
                 let config = match kind.as_str() {
-                    "audio" => ChunkConfig::Opus {
-                        channels: parameter,
+                    "audio" => match description.as_deref() {
+                        Some(description) => ChunkConfig::OpusHead {
+                            channels: parameter,
+                            description,
+                        },
+                        None => ChunkConfig::Opus {
+                            channels: parameter,
+                        },
                     },
                     "video" => ChunkConfig::Vp9 {
                         level: parameter,

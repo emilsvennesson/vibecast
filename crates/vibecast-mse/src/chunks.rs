@@ -1,11 +1,11 @@
 //! Package WebCodecs chunks in decode order for the MP4 append path.
 //! The supported codecs have no presentation reordering in this mode.
 use super::{remux, CencSample, Presentation, TimeRange, LIMIT, MAX_SEGMENTS};
-use mp4_atom::{Codec, Dops, TrunEntry, Visual, Vp09, VpcC};
+use mp4_atom::{Codec, Dops, Encode, TrunEntry, Visual, Vp09, VpcC};
 use symphonia_core::io::{BitReaderLtr, ReadBitsLtr};
 
 #[derive(Clone, Copy)]
-pub enum ChunkConfig {
+pub enum ChunkConfig<'a> {
     Vp9 {
         level: u8,
         coded_size: Option<(u16, u16)>,
@@ -13,6 +13,19 @@ pub enum ChunkConfig {
     Opus {
         channels: u8,
     },
+    OpusHead {
+        channels: u8,
+        description: &'a [u8],
+    },
+}
+
+impl ChunkConfig<'_> {
+    /// Check the Opus identification header before creating a SourceBuffer.
+    pub fn supports_opus_header(channels: u8, description: &[u8]) -> bool {
+        remux::opus_head(description).is_some_and(|dops| {
+            dops.output_channel_count == channels && dops.encode(&mut Vec::new()).is_ok()
+        })
+    }
 }
 
 pub struct EncodedChunk {
@@ -56,7 +69,7 @@ impl Presentation {
     /// Validate and package the entire batch before publishing any part of it.
     pub fn append_encoded(
         &self,
-        config: ChunkConfig,
+        config: ChunkConfig<'_>,
         chunks: &[EncodedChunk],
         window: TimeRange,
     ) -> Option<()> {
@@ -65,7 +78,9 @@ impl Presentation {
         }
         let (kind, id, scale) = match config {
             ChunkConfig::Vp9 { .. } => ("video", 1, 1_000_000),
-            ChunkConfig::Opus { channels: 1 | 2 } => ("audio", 2, 48_000),
+            ChunkConfig::Opus { channels: 1 | 2 } | ChunkConfig::OpusHead { .. } => {
+                ("audio", 2, 48_000)
+            }
             _ => return None,
         };
         let mut state = self.0.lock().ok()?;
@@ -131,7 +146,7 @@ impl Presentation {
                         return None;
                     }
                 }
-                ChunkConfig::Opus { channels } => {
+                ChunkConfig::Opus { channels } | ChunkConfig::OpusHead { channels, .. } => {
                     // Opus code 3 carries the packet frame count in a second byte.
                     let header_visible = clear
                         .first()
@@ -144,15 +159,23 @@ impl Presentation {
                     {
                         return None;
                     }
-                    (i == 0 || identity != protection).then(|| {
-                        remux::opus(Dops {
-                            output_channel_count: channels,
-                            pre_skip: 0,
-                            input_sample_rate: scale,
-                            output_gain: 0,
-                            channel_mapping: None,
-                        })
-                    })
+                    if i == 0 || identity != protection {
+                        let dops = if let ChunkConfig::OpusHead { description, .. } = config {
+                            remux::opus_head(description)
+                                .filter(|d| d.output_channel_count == channels)?
+                        } else {
+                            Dops {
+                                output_channel_count: channels,
+                                pre_skip: 0,
+                                input_sample_rate: scale,
+                                output_gain: 0,
+                                channel_mapping: None,
+                            }
+                        };
+                        Some(remux::opus(dops))
+                    } else {
+                        None
+                    }
                 }
             };
             if let Some(codec) = codec {

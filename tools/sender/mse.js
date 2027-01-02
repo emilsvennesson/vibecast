@@ -463,6 +463,20 @@ context.addCustomMessageListener(namespace,async event=>{
       if (audio.seeking || audio.currentTime !== 1.231 || audio.readyState < audio.HAVE_CURRENT_DATA)
         throw Error("append did not complete seek");
       other.removeSourceBuffer(opus);
+      if (event.data.opusHead) {
+        step = "multichannel Opus description";
+        const description = new Uint8Array(event.data.opusHead);
+        const skip = new DataView(description.buffer).getUint16(10,true);
+        const encoded = other.addSourceBuffer({audioConfig:{
+          codec:"opus",numberOfChannels:8,sampleRate:48000,description,
+        }});
+        description.fill(0);
+        const data = await (await fetch("/first.opus")).arrayBuffer();
+        await encoded.appendEncodedChunks(new EncodedAudioChunk({type:"key",timestamp:0,duration:20000,data}));
+        if (encoded.buffered.length !== 1 || encoded.buffered.end(0) !== (960-skip)/48000)
+          throw Error("multichannel Opus pre-skip");
+        other.removeSourceBuffer(encoded);
+      }
       const picture = other.addSourceBuffer("video/mp4");
       for (const name of event.data.tracks[0].slice(0,2))
         await append(picture,await (await fetch("/"+name)).arrayBuffer());

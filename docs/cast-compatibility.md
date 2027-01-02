@@ -955,7 +955,14 @@ in microseconds, in decode order without presentation reordering.
 The runtime reads VP9 dimensions and checks Opus timing when the headers
 are clear. [CENC chunks](../EME.md#encrypted-webcodecs-chunks) with opaque
 VP9 headers require coded dimensions in the decoder configuration.
-Decoder descriptions and the general WebCodecs decoder API are unsupported.
+An [Opus decoder description](https://www.w3.org/TR/webcodecs-opus-codec-registration/)
+can supply an OpusHead identification header for up to eight channels.
+The runtime snapshots the supplied buffer or view when selecting the
+configuration. The 48 kHz packet clock includes priming. MP4 applies
+pre-skip once and retains the output gain and channel map. The first
+packet at time zero must extend past the pre-skip. Encoded chunks carry
+no WebM end padding. VP9 descriptions and the general WebCodecs decoder
+API are unsupported.
 
 WebM accepts VP8 or VP9 video with Vorbis or Opus. Both WebM and MP4 accept
 [Opus channel mapping families 0 and 1](https://www.rfc-editor.org/rfc/rfc7845.html#section-5.1.1).

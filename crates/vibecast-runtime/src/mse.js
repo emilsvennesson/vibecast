@@ -3,9 +3,10 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   const encrypted = __encryptedMedia, waitingForKeys = new WeakSet();
   delete globalThis.__encryptedMedia;
   const mediaBytes = __mediaBytes;
-  const chunks = __installChunks(mediaBytes), appendChunks = __appendChunks;
+  const chunks = __installChunks(mediaBytes,__supportsOpusHeader), appendChunks = __appendChunks;
   delete globalThis.__installChunks;
   delete globalThis.__appendChunks;
+  delete globalThis.__supportsOpusHeader;
   const lookup = __objectURL, create = __openMedia, append = __appendMedia, end = __endMedia;
   const entries = ["avc1","avc3","hvc1","hev1","vp08","vp09","av01"].filter(c=>canDisplayType("video/mp4",c));
   const iamf = audioCodecs.filter(c=>c.toLowerCase().startsWith("iamf.") && canDisplayType("audio/mp4",c));
