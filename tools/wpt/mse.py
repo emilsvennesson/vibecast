@@ -1,4 +1,4 @@
-"""Run upstream Media Source HTML tests in Vibecast's QuickJS runtime."""
+"""Run upstream Media Source and Encrypted Media HTML tests in Vibecast's QuickJS runtime."""
 import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REVISION = "2aa891eb3024f058cba64dd21b947b49320ecafd"
 
 
-def checkout(path):
+def checkout(path, suite):
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
@@ -30,6 +30,8 @@ def checkout(path):
     if head != REVISION:
         raise SystemExit(f"Expected WPT {REVISION}, found {head}")
     dependencies = ["interfaces", "service-workers/service-worker/resources", "encrypted-media/util"]
+    if suite == "encrypted-media":
+        dependencies += ["encrypted-media/scripts", "encrypted-media/resources", "encrypted-media/polyfill"]
     if any(not (path / dep).exists() for dep in dependencies):
         subprocess.run(["git", "sparse-checkout", "add", *dependencies], cwd=path, check=True)
     # A few tests use shared clips outside media-source. Avoid downloading
@@ -37,6 +39,8 @@ def checkout(path):
     clips = ["media/white.mp4", "media/white.webm", "media/iamf_alternating_sine_waves_stereo.mp4"]
     clips += ["encrypted-media/content/audio_aac-lc_128k_enc_dashinit.mp4",
               "encrypted-media/content/video_512x288_h264-360k_enc_dashinit.mp4"]
+    if suite == "encrypted-media":
+        clips.append("encrypted-media/content/content-metadata.js")
     missing = [clip for clip in clips if not (path / clip).exists()]
     if missing:
         subprocess.run(["git", "checkout-index", "--ignore-skip-worktree-bits", "--", *missing],
@@ -103,7 +107,8 @@ def main():
     parser.add_argument("--serial", action="store_true", help="Run callback-style async tests one at a time")
     parser.add_argument("--batch-size", type=int, help="Isolate groups of named callback tests on one serial page")
     parser.add_argument("--checkout", type=Path, default=ROOT / "target/wpt" / REVISION)
-    parser.add_argument("pages", nargs="*", help="HTML filenames under media-source (default all)")
+    parser.add_argument("--suite", choices=["media-source", "encrypted-media"], default="media-source")
+    parser.add_argument("pages", nargs="*", help="HTML filenames under the selected suite (default all)")
     parser.add_argument("--decode", action=argparse.BooleanOptionalAction, default=True,
                         help="decode DASH tracks with ffprobe (default on)")
     args = parser.parse_args()
@@ -111,8 +116,8 @@ def main():
         parser.error("--batch-size requires a positive size, --serial and one page")
     if args.decode and not shutil.which("ffprobe"):
         parser.error("install ffprobe or use --no-decode for startup checks")
-    checkout(args.checkout)
-    root = args.checkout / "media-source"
+    checkout(args.checkout, args.suite)
+    root = args.checkout / args.suite
     pages = [p.relative_to(root).as_posix() for p in root.rglob("*.html")
              if "testharness.js" in p.read_text()]
     wrappers = {}
@@ -138,15 +143,15 @@ def main():
                         "isShadowRealm:()=>false};\n"
                         f"importScripts({imports});\ndone();")
                 path = script.relative_to(root).with_suffix(".worker.js")
-                wrappers["/media-source/" + path.as_posix()] = code.encode()
+                wrappers[f"/{args.suite}/" + path.as_posix()] = code.encode()
                 parent = path.with_suffix(".html").as_posix()
-                wrappers["/media-source/" + parent] = (
+                wrappers[f"/{args.suite}/" + parent] = (
                     '<!DOCTYPE html><body><script src="/resources/testharness.js"></script>'
                     '<script src="/resources/testharnessreport.js"></script>'
                     f'<script>fetch_tests_from_worker(new Worker({json.dumps(worker)}));</script>'
                 ).encode()
                 pages.append(parent)
-        wrappers["/media-source/" + name] = f"<!DOCTYPE html><body>{tags}</body>".encode()
+        wrappers[f"/{args.suite}/" + name] = f"<!DOCTYPE html><body>{tags}</body>".encode()
         pages.append(name)
     pages.sort()
     if not pages or set(args.pages) - set(pages):
@@ -157,7 +162,7 @@ def main():
         server.serial = args.serial
         server.batch = None
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        env = dict(os.environ, WPT_PORT=str(server.server_port),
+        env = dict(os.environ, WPT_SUITE=args.suite, WPT_PORT=str(server.server_port),
                    WPT_DECODE=str(int(args.decode)), WPT_PAGES="\n".join(selected))
         command = ["cargo", "test", "--locked", "-p", "vibecast-runtime", "--lib",
                    "worker::wpt::media_source", "--", "--ignored", "--exact", "--nocapture"]

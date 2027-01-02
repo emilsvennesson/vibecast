@@ -9,7 +9,8 @@ mod decode;
 fn media_source() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let port: u16 = std::env::var("WPT_PORT").unwrap().parse().unwrap();
-    let base = Url::parse(&format!("http://127.0.0.1:{port}/media-source/")).unwrap();
+    let suite = std::env::var("WPT_SUITE").unwrap_or_else(|_| "media-source".into());
+    let base = Url::parse(&format!("http://127.0.0.1:{port}/{suite}/")).unwrap();
     let mut failed = 0;
     for name in std::env::var("WPT_PAGES").unwrap().lines() {
         let host = Rc::new(Host {

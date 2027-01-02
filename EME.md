@@ -2,7 +2,8 @@
 
 **Status** — The [CENC tests](crates/vibecast-mse/tests/cenc.rs) cover step 1
 for separate and multiplexed AAC and AVC from WPT through generated DASH.
-JavaScript EME sessions and licensed playback remain unverified.
+Step 3 has started with initialization data events. JavaScript EME sessions
+and licensed playback remain unverified.
 
 ## Current MP4 coverage
 
@@ -35,6 +36,22 @@ and verifies rejection of an insecure license URL from the request hook.
 It cannot verify CDM behavior or successful license installation.
 
 Other encryption schemes, key rotation and CDM playback still need work.
+
+## Initialization data events
+
+The MP4 parser collects [consecutive PSSH boxes](https://www.w3.org/TR/eme-stream-mp4/)
+in input order before splitting tracks. A repeated initialization causes a
+new event. An incomplete box waits for more bytes. Each append accepts up
+to 128 groups and 1 MiB of initialization data, with at most 32 PSSH boxes
+per movie or fragment.
+
+The runtime dispatches a trusted [encrypted event](https://www.w3.org/TR/encrypted-media-2/#initdata-encountered)
+on the attached element with `initDataType` set to `cenc` and a separate
+ArrayBuffer for each group. This path handles script-supplied MSE data.
+The sender checks the event bytes before opening the player. The
+[WPT runner](tools/wpt/README.md) also checks handler attributes and
+rejection of malformed encrypted sample entries. Event handler support
+alone does not establish that playback is waiting for a key.
 
 ## Decision
 

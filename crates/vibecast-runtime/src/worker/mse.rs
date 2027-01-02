@@ -1,7 +1,7 @@
 //! QuickJS bindings and player resource adapter for the independent MSE engine.
 use super::Host;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use rquickjs::{Ctx, Function};
+use rquickjs::{convert::List, Ctx, Function};
 use std::{rc::Rc, sync::Arc};
 use vibecast_sdk::{MediaBuffer, MediaResources};
 
@@ -216,13 +216,14 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                 let source = sources.get(&id)?;
                 let Some(data) = data else {
                     source.abort(&kind);
-                    return Some(f64::NAN);
+                    return Some(List((f64::NAN, Vec::new())));
                 };
                 if data.len() > (16 * 1024 * 1024usize).div_ceil(3) * 4 || owner.expired() {
                     return None;
                 }
                 let bytes = STANDARD.decode(data).ok()?;
                 let window = vibecast_mse::TimeRange { start, end };
+                let mut events = Vec::new();
                 if input.as_deref() == Some("adts") {
                     source.append_adts(&bytes, window)?;
                 } else if input.as_deref() == Some("mp3") {
@@ -231,9 +232,14 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                     let codec = vibecast_mse::WebmCodecs::from_tokens(&codec)?;
                     source.append_webm_to(&kind, codec, &bytes, window)?;
                 } else {
-                    source.append_window(&kind, &bytes, window)?;
+                    for group in source.append_mp4(&kind, &bytes, window)? {
+                        events.push(STANDARD.encode(group));
+                    }
                 }
-                Some(source.initial_duration(&kind).unwrap_or(f64::NAN))
+                Some(List((
+                    source.initial_duration(&kind).unwrap_or(f64::NAN),
+                    events,
+                )))
             },
         )?,
     )?;

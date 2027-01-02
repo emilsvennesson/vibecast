@@ -219,6 +219,9 @@
       return node;
     }
     appendChild(node) { return this.insertBefore(node, null); }
+    append(...nodes) {
+      for (const node of nodes) this.appendChild(node instanceof Element ? node : doc.createTextNode(node));
+    }
     prepend(node) { this.insertBefore(node, this.children[0]); }
     get lastChild() { return this.children.at(-1) ?? null; }
     removeChild(node) { if (node.parentNode !== this) throw Error("not a child"); node.remove(); return node; }
@@ -263,7 +266,23 @@
     for (const target of [MediaError,MediaError.prototype])
       Object.defineProperty(target,"MEDIA_ERR_"+name,{value:index+1,enumerable:true});
   }
+  const mediaHandlers = new Set(["onencrypted","onwaitingforkey"]);
   globalThis.HTMLMediaElement = class HTMLMediaElement extends Element {
+    constructor(name, attrs = {}) {
+      super(name,attrs);
+      for (const key of mediaHandlers) if (this.hasAttribute(key)) this.setAttribute(key,attrs[key]);
+    }
+    setAttribute(key,value) {
+      super.setAttribute(key,value);
+      if (mediaHandlers.has(key)) {
+        try { this[key] = new Function("event",this.getAttribute(key)); }
+        catch { this[key] = null; }
+      }
+    }
+    removeAttribute(key) {
+      if (mediaHandlers.has(key) && this.hasAttribute(key)) this[key] = null;
+      super.removeAttribute(key);
+    }
     error = null;
     paused = true;
     seeking = false;
@@ -278,6 +297,7 @@
     currentSrc = "";
     getVideoPlaybackQuality() { return {creationTime:performance.now(), totalVideoFrames:0, droppedVideoFrames:0}; }
   };
+  __exposeMedia(HTMLMediaElement,[...mediaHandlers].map(key=>key.slice(2)));
   for (const [value,name] of ["HAVE_NOTHING","HAVE_METADATA","HAVE_CURRENT_DATA","HAVE_FUTURE_DATA","HAVE_ENOUGH_DATA"].entries()) {
     for (const target of [HTMLMediaElement,HTMLMediaElement.prototype])
       Object.defineProperty(target,name,{value,enumerable:true});
@@ -303,6 +323,15 @@
     const element = create(name, attrs);
     if (name === "template") element.content = {textContent:text};
     nodes.push(nodes[parent].appendChild(element));
+    // Named access for parsed elements. Existing globals take precedence.
+    const id = element.id;
+    if (id && !id.startsWith("__") && !(id in globalThis)) {
+      Object.defineProperty(Window.prototype,id,{
+        configurable:true,enumerable:true,
+        get() { return doc.getElementById(id) ?? undefined; },
+        set(value) { Object.defineProperty(this,id,{value,writable:true,configurable:true,enumerable:true}); },
+      });
+    }
   }
   parsed = true;
   delete globalThis.__elements;

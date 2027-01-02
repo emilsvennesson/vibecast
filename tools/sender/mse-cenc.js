@@ -5,6 +5,12 @@ const source = new MediaSource();
 let reply;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
+  const headers = [];
+  video.onencrypted = event => {
+    if (event instanceof MediaEncryptedEvent && event.isTrusted && event.target === video &&
+        !event.bubbles && !event.cancelable && event.initDataType === "cenc" &&
+        event.initData instanceof ArrayBuffer) headers.push(new Uint8Array(event.initData));
+  };
   const opened = new Promise(resolve => source.onsourceopen = resolve);
   video.src = URL.createObjectURL(source);
   await opened;
@@ -17,7 +23,18 @@ context.addCustomMessageListener(namespace, async event => {
       buffer.onerror = reject;
       buffer.appendBuffer(bytes);
     });
+    // Each pinned movie has two adjacent PSSH boxes. Compare locally to
+    // keep the initialization data out of Cast messages.
+    const raw = new Uint8Array(bytes), view = new DataView(bytes);
+    const pos = raw.findIndex((_,j) => j+4 <= raw.length && view.getUint32(j) === 0x70737368) - 4;
+    const length = view.getUint32(pos) + view.getUint32(pos + view.getUint32(pos));
+    const header = headers.shift();
+    if (headers.length || header?.length !== length || !header.every((v,j) => v === raw[pos+j])) {
+      reply("invalidEvents");
+      return;
+    }
   }
+  reply("encrypted");
   source.endOfStream();
   video.play().catch(() => {});
 });

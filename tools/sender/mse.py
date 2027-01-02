@@ -774,6 +774,8 @@ def exercise_cenc(cast, origin):
     launch(cast, IDS["default"])
     channel = send(cast, "urn:x-cast:test.fragments", {"type": "start"})
     try:
+        wait_for("initialization data", lambda: bool(channel.received))
+        assert "encrypted" in channel.received, "missing or incorrect encrypted events"
         wait_for("encrypted load", lambda: hasattr(origin, "stream"))
         stream = origin.stream
         with urlopen(stream["url"], timeout=5) as response:

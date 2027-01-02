@@ -21,6 +21,22 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   const queue = (target,type) => Promise.resolve().then(()=>fire(target,type));
   const expose = __exposeMedia;
   delete globalThis.__exposeMedia;
+  class MediaEncryptedEvent extends Event {
+    #data;
+    #type;
+    constructor(type, init = {}) {
+      if (!arguments.length) throw TypeError();
+      super(type,init);
+      this.#type = init?.initDataType === undefined ? "" : String(init.initDataType);
+      this.#data = init?.initData ?? null;
+      if (this.#data !== null && (!(this.#data instanceof ArrayBuffer) || this.#data.resizable))
+        throw TypeError();
+    }
+    get initDataType() { return this.#type; }
+    get initData() { return this.#data; }
+    get [Symbol.toStringTag]() { return "MediaEncryptedEvent"; }
+  }
+  expose(MediaEncryptedEvent);
   const internal = Symbol(), items = Symbol();
   class SourceBufferList extends EventTarget {
     constructor(key = null) {
@@ -342,9 +358,21 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       this.#pending = bytes.byteLength;
       pending += bytes.byteLength;
       this.#update(()=>{
-        const duration = append(source.id,this.kind,encoded,this.#start,this.#end,this.#input);
+        const result = append(source.id,this.kind,encoded,this.#start,this.#end,this.#input);
+        if (!result) return false;
+        const [duration,groups] = result;
+        const element = source.element;
+        // The script supplied these bytes directly through appendBuffer.
+        for (const group of groups) {
+          const event = new MediaEncryptedEvent("encrypted",{
+            initDataType:"cenc",initData:Uint8Array.fromBase64(group).buffer,
+          });
+          Promise.resolve().then(()=>{
+            if (attached.get(element) === source) dispatch(element,event);
+          });
+        }
         if (this.#mode === "sequence") this.#offset = timing(source.id,this.kind,null,null);
-        if (duration != null && !Number.isNaN(duration) && !initialized(this)) {
+        if (!Number.isNaN(duration) && !initialized(this)) {
           if (Number.isNaN(source.duration)) setDuration(source,duration);
           tracks.add(this);
           updateActive(this);
@@ -353,7 +381,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
             queue(source.element,"loadedmetadata");
           }
         }
-        return duration != null;
+        return true;
       });
     }
     #reopen() {
