@@ -135,6 +135,8 @@
   Object.setPrototypeOf(globalThis,Window.prototype);
   globalThis.dispatchEvent = EventTarget.prototype.dispatchEvent.bind(globalThis);
   let parsed = false;
+  let frames;
+  globalThis.__bindFrames = handlers => { frames = handlers; };
   class Element extends EventTarget {
     constructor(name, attrs = {}) {
       super();
@@ -203,6 +205,7 @@
       const index = this.children.indexOf(before);
       this.children.splice(index < 0 ? this.children.length : index, 0, node);
       node.parentNode = this;
+      if (parsed && frames && doc.contains(node)) frames.connect(node);
       if (parsed && node.tagName === "SCRIPT" && node.src && !node.started) {
         node.started = true;
         Promise.resolve().then(() => {
@@ -227,6 +230,7 @@
     removeChild(node) { if (node.parentNode !== this) throw Error("not a child"); node.remove(); return node; }
     remove() {
       if (!this.parentNode) return;
+      if (frames && doc.contains(this)) frames.disconnect(this);
       const siblings = this.parentNode.children;
       siblings.splice(siblings.indexOf(this), 1);
       this.parentNode = null;

@@ -104,6 +104,23 @@ samples under the default, including after a cut. Decoding the rotating
 fixture remains incomplete. Hardware output protection also
 remains unverified.
 
+## Sandboxed document origins
+
+An [inline sandboxed frame](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-sandbox)
+without `allow-same-origin` has an opaque origin. The [runtime](crates/vibecast-runtime/src/worker/frame.rs)
+runs inline classic scripts only with `allow-scripts`. Each such document
+has a separate QuickJS heap with no receiver module loader, network bridge,
+shared storage or player connection. In a secure context the default
+[encrypted-media policy](https://www.w3.org/TR/encrypted-media-2/#requestmediakeysystemaccess)
+rejects its MediaKeys request with `SecurityError`. No CDM request leaves the frame.
+
+This supports sandboxed `srcdoc` present on insertion and JSON messages.
+Remote frame navigation, same-origin frames, permissions delegation and
+transferable objects across heaps remain unsupported. A receiver can keep
+four scripted frames active, each with a 4 MiB heap and the receiver's
+execution deadline. Source and message batches are limited to 256 KiB.
+Removing a frame or its ancestor discards its pending messages and heap.
+
 ## Direct MediaKeys transport
 
 A player opts in with 1–32 joint profiles in `capabilities.emeProfiles`

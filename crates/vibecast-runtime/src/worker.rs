@@ -1,8 +1,9 @@
-//! One isolated JS heap on a dedicated thread per web receiver. Media bytes travel
+//! Each web receiver has a dedicated thread and isolated JS runtime. Media bytes travel
 //! separately from JSON. Never propagate script messages or URLs into logs.
 mod cache;
 mod dedicated;
 mod eme;
+mod frame;
 mod mse;
 #[cfg(test)]
 mod wpt;
@@ -861,7 +862,7 @@ fn encode_utf8(ctx: Ctx<'_>, value: String) -> rquickjs::Result<rquickjs::TypedA
     rquickjs::TypedArray::new_copy(ctx, value.as_bytes())
 }
 
-fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
+fn install_primitives(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     ctx.globals().set(
         "__uuid",
         Function::new(ctx.clone(), || uuid::Uuid::new_v4().to_string())?,
@@ -917,6 +918,11 @@ fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
             )))
         })?,
     )?;
+    ctx.eval::<(), _>(include_str!("media_idl.js"))
+}
+
+fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
+    install_primitives(ctx)?;
     let xhr = host.clone();
     ctx.globals().set(
         "__xhrStart",
@@ -952,7 +958,6 @@ fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         Function::new(ctx.clone(), move |id: u32| xhr.xhr.abort(id))?,
     )?;
     ctx.eval::<(), _>(include_str!("../vendor/web-streams-polyfill/polyfill.js"))?;
-    ctx.eval::<(), _>(include_str!("media_idl.js"))?;
     let scripts = host.clone();
     ctx.globals().set(
         "__script",
@@ -1015,6 +1020,7 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("browser.js"))?;
         ctx.eval::<(), _>(include_str!("fetch.js"))?;
         ctx.eval::<(), _>(include_str!("messaging.js"))?;
+        frame::install(&ctx, host.clone())?;
         ctx.eval::<(), _>(include_str!("dedicated.js"))?;
         ctx.eval::<(), _>(include_str!("events.js"))?;
         ctx.eval::<(), _>(include_str!("tracks.js"))?;

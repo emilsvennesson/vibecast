@@ -5,6 +5,8 @@
   const launches = new Map();
   const messaging = __installMessaging(fn => mediaTasks.push(fn),__fireEvent);
   delete globalThis.__installMessaging;
+  __installFrames(fn=>mediaTasks.push(fn),messaging);
+  delete globalThis.__installFrames;
   let nextTimer = 1;
   function schedule(fn, delay, repeat, args) {
     if (typeof fn !== "function" || timers.size >= 192) throw Error("invalid timer");

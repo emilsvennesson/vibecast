@@ -1848,6 +1848,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sandboxed_srcdoc_isolates_globals_and_denies_media_keys() {
+        let (_server, resolver) = fixture(
+            r#"
+            const c=cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+              window.privateMarker = true;
+              const frame = document.createElement("iframe");
+              frame.sandbox = "allow-scripts";
+              frame.srcdoc = `<script>
+                window.onmessage = async e => {
+                  if (origin !== "null" || window.privateMarker || parent.privateMarker ||
+                      e.source !== parent || e.origin !== e.data.origin || typeof cast !== "undefined") return;
+                  try { await navigator.requestMediaKeySystemAccess("org.w3.clearkey",[{}]); }
+                  catch (error) { parent.postMessage({name:error.name,n:e.data.n},e.origin); }
+                };
+              <\/script>`;
+              const loaded = new Promise(resolve=>frame.onload=resolve);
+              document.body.appendChild(frame);
+              await loaded;
+              const message = new Promise(resolve=>addEventListener("message",resolve,{once:true}));
+              try { frame.contentWindow.postMessage(new Uint8Array(2),"*"); throw Error("binary"); }
+              catch (e) { if (e.name !== "DataCloneError") throw e; }
+              frame.contentWindow.postMessage({n:1,origin:location.origin},location.origin);
+              const data = {n:7,origin:location.origin};
+              frame.contentWindow.postMessage(data,"*");
+              data.n = 0;
+              const e = await message;
+              if (e.source !== frame.contentWindow || e.origin !== "null" || e.data.name !== "SecurityError")
+                throw Error("frame identity");
+              frame.remove();
+              if (frame.contentWindow !== null) throw Error("stale frame");
+              r.media.contentUrl="https://cdn.example/"+e.data.n;
+              return r;
+            });
+            c.start();
+            "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/7"
+        );
+    }
+
+    #[tokio::test]
+    async fn sandboxed_frames_enforce_script_policy_capacity_and_teardown() {
+        let (_server, resolver) = fixture(
+            r#"
+            const c=cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+              let container = document.createElement("section");
+              document.body.append(container);
+              const frame = async (sandbox,srcdoc) => {
+                const f = document.createElement("iframe");
+                f.setAttribute("sandbox",sandbox);
+                f.setAttribute("srcdoc",srcdoc);
+                const result = new Promise(resolve=>f.onload=f.onerror=resolve);
+                container.append(f);
+                return (await result).type;
+              };
+              const received = [];
+              addEventListener("message",e=>received.push(e.data));
+              const script = n => `<script>parent.postMessage(${n},"*")<\/script>`;
+              if (await frame("",script(1)) !== "load") throw Error("sandbox");
+              for (let i=0;i<4;i++) {
+                if (await frame("allow-scripts","") !== "load") throw Error("capacity");
+              }
+              if (await frame("allow-scripts",script(2)) !== "error") throw Error("unbounded");
+              container.lastChild.remove();
+              container.lastChild.remove();
+              if (await frame("allow-scripts",script(3)) !== "load") throw Error("release");
+              container.remove();
+              container = document.createElement("section");
+              document.body.append(container);
+              if (await frame("allow-scripts",script(7)) !== "load") throw Error("recovery");
+              await new Promise(resolve=>setTimeout(resolve,20));
+              if (received.join() !== "7") throw Error("unexpected message");
+              r.media.contentUrl="https://cdn.example/"+received[0];
+              return r;
+            });
+            c.start();
+            "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/7"
+        );
+    }
+
+    #[tokio::test]
     async fn window_messages_snapshot_data_and_transfer_buffers_before_delivery() {
         let (_server, resolver) = fixture(
             r#"

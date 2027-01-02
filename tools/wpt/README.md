@@ -79,15 +79,15 @@ To run the native MP4 checks separately, use
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
 ```
 
-Select the encrypted-media suite explicitly. The sixteen pages below exercise
+Select the encrypted-media suite explicitly. The seventeen pages below exercise
 media element event handler attributes, rejection of a protected sample
 entry missing its scheme information box, key system access syntax, configuration
 selection, encryption scheme and output policy queries, session syntax,
-calls before initialization and repeated MediaKeys attachment.
+calls before initialization, sandboxed origin isolation and repeated MediaKeys attachment.
 
 ```sh
 python3 tools/wpt/mse.py --suite encrypted-media --no-decode \
-  media-element-event-handler-attributes.html missing-sinf.html \
+  media-element-event-handler-attributes.html missing-sinf.html clearkey-mp4-unique-origin.https.html \
   clearkey-mp4-requestmediakeysystemaccess.https.html clearkey-check-encryption-scheme.https.html \
   clearkey-mp4-syntax-mediakeysystemaccess.https.html clearkey-mp4-syntax-mediakeys.https.html \
   clearkey-mp4-syntax-mediakeysession.https.html clearkey-not-callable-after-createsession.https.html \
@@ -154,8 +154,10 @@ Each video reaches its timeupdate threshold using its own decoded frames
 and key attachment. The runner services queued presentations one at a time.
 This does not measure simultaneous hardware decoding or rendering.
 
-Two Clear Key pages remain incomplete. The runner lacks sandboxed iframe
-origins (`unique-origin`). To reproduce the remaining key rotation case, run
+The `unique-origin` page creates MediaKeys in the main document and then
+runs a script in an isolated sandboxed frame. The child reports the rejected
+request back to its parent via `postMessage`. The remaining incomplete
+Clear Key page exercises key rotation within a fragment. To reproduce it, run
 
 ```sh
 python3 tools/wpt/mse.py --suite encrypted-media --decode clearkey-mp4-playback-temporary-multisession.https.html

@@ -88,7 +88,19 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
     for (const entry of moved.values()) entry.resource = null;
     return data;
   }
-  const messaging = {snapshot,realm,dispatch,handles};
+  // Separate heaps support the JSON subset. Reject unsupported values
+  // instead of silently turning binary data or maps into plain objects.
+  function json(value) {
+    try {
+      return JSON.stringify(snapshot(value,[]),(_,v)=>{
+        if (v === undefined || typeof v === "number" && !Number.isFinite(v) ||
+            v && typeof v === "object" && !Array.isArray(v) && Object.getPrototypeOf(v) !== Object.prototype)
+          throw TypeError();
+        return v;
+      });
+    } catch { throw new DOMException("Cannot serialize frame message","DataCloneError"); }
+  }
+  const messaging = {snapshot,realm,dispatch,handles,json};
   if (globalThis.__workerIndex) return messaging;
   globalThis.postMessage = function(message, target="/", transfer=[]) {
     if (!arguments.length) throw TypeError();
