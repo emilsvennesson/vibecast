@@ -21,9 +21,13 @@ the same track fragment. It checks record boundaries, 8- or 16-byte IVs,
 sample counts and subsample sizes. When both forms are present their
 offsets and sizes must agree. Inline records can be edited with either, both or
 neither auxiliary table present. Edits preserve the original choice of
-tables. Fragments with only auxiliary records pass through intact and
-cannot yet be edited. The tests verify 8-byte IVs, subsample mappings, distinct audio
-and video KIDs and rejection of corrupt metadata. See the [test command](tools/wpt/README.md).
+tables. Auxiliary-only fragments pass through intact. When a cut or track
+split requires new offsets, Vibecast copies the validated records into
+a new `senc` box and updates `saio`. That box has one subsample flag for
+the entire track fragment, so edits reject a mix of IV-only records and
+records with subsample counts in the same track. The tests verify 8-byte
+IVs, subsample mappings, distinct audio and video KIDs and rejection of
+corrupt metadata. See the [test command](tools/wpt/README.md).
 
 For supported single-track fragments, removal and append windows keep each
 sample with its IV, subsample record and `seig` group mapping. Timestamp

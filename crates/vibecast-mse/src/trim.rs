@@ -71,7 +71,7 @@ impl Track {
             need_sync = false;
             (f, bytes)
         } else {
-            let (mut moof, payload) = parse(&bytes)?;
+            let (mut moof, payload) = parse_with_protection(&bytes, init.protection.as_ref())?;
             let mut first = None;
             let mut stop = None;
             // MSE compares the sum of the two times in seconds. Rounding
@@ -173,7 +173,7 @@ impl Track {
             return None;
         }
         let init = self.config(f.init_id)?;
-        let (moof, payload) = parse(bytes)?;
+        let (moof, payload) = parse_with_protection(bytes, init.protection.as_ref())?;
         let mut first = None;
         let mut stop = None;
         init.fragment_from(&moof, f.start, |sample| {
@@ -233,7 +233,7 @@ impl Track {
             }
             let init = self.config(f.init_id)?;
             let scale = f64::from(f.scale);
-            let (moof, payload) = parse(bytes)?;
+            let (moof, payload) = parse_with_protection(bytes, init.protection.as_ref())?;
             let mut cut = None;
             let mut splice = None;
             let mut resume = None;
@@ -469,7 +469,14 @@ impl AudioSlice<'_> {
     }
 }
 
-pub(super) fn parse(mut bytes: &[u8]) -> Option<(Moof, &[u8])> {
+pub(super) fn parse(bytes: &[u8]) -> Option<(Moof, &[u8])> {
+    parse_with_protection(bytes, None)
+}
+
+fn parse_with_protection<'a>(
+    mut bytes: &'a [u8],
+    protection: Option<&cenc::Protection>,
+) -> Option<(Moof, &'a [u8])> {
     let mut moof = None;
     let mut moof_start = 0;
     while !bytes.is_empty() {
@@ -479,7 +486,11 @@ pub(super) fn parse(mut bytes: &[u8]) -> Option<(Moof, &[u8])> {
         match &<[u8; 4]>::from(h.kind) {
             b"moof" => {
                 moof_start = atom.len();
-                let parsed = Moof::decode(&mut atom).ok()?;
+                let raw = atom;
+                let mut parsed = Moof::decode(&mut atom).ok()?;
+                if let Some(protection) = protection {
+                    protection.prepare_edit(parsed.traf.first_mut()?, raw, 0)?;
+                }
                 if parsed.traf.iter().any(|t| t.senc.is_some()) {
                     cenc::editable(body)?;
                 }

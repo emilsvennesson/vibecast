@@ -283,30 +283,7 @@ impl Protection {
             (input, count, Some(senc.use_subsamples))
         } else {
             let sizes = sizes?;
-            let [offset] = offsets?.offsets.as_slice() else {
-                return None;
-            };
-            let offset = usize::try_from(*offset).ok()?;
-            let length = if sizes.default_sample_info_size == 0 {
-                sizes
-                    .sample_info_size
-                    .iter()
-                    .try_fold(0usize, |sum, &n| sum.checked_add(usize::from(n)))?
-            } else {
-                (sizes.sample_count as usize)
-                    .checked_mul(usize::from(sizes.default_sample_info_size))?
-            };
-            let records = moof.get(offset..)?.get(..length)?;
-            // Only accept records stored inside one box of this track.
-            // Never interpret box headers or adjacent tracks as IVs.
-            let mut boxes = track_box(moof, track_index)?;
-            loop {
-                let (_, body) = next(&mut boxes)?;
-                let start = body.as_ptr() as usize - moof.as_ptr() as usize;
-                if offset >= start && offset + length <= start + body.len() {
-                    break;
-                }
-            }
+            let records = auxiliary_records(traf, moof, track_index)?;
             (records, sizes.sample_count, None)
         };
         if sizes.is_some_and(|s| s.sample_count != count) {
@@ -372,6 +349,34 @@ impl Protection {
     }
 }
 
+fn auxiliary_records<'a>(traf: &Traf, moof: &'a [u8], track_index: usize) -> Option<&'a [u8]> {
+    let sizes = traf.saiz.first()?;
+    let [offset] = traf.saio.first()?.offsets.as_slice() else {
+        return None;
+    };
+    let offset = usize::try_from(*offset).ok()?;
+    let length = if sizes.default_sample_info_size == 0 {
+        sizes
+            .sample_info_size
+            .iter()
+            .try_fold(0usize, |sum, &n| sum.checked_add(usize::from(n)))?
+    } else {
+        (sizes.sample_count as usize).checked_mul(usize::from(sizes.default_sample_info_size))?
+    };
+    let records = moof.get(offset..)?.get(..length)?;
+    // Only accept records stored inside one box of this track.
+    // Never interpret box headers or adjacent tracks as IVs.
+    let mut boxes = track_box(moof, track_index)?;
+    loop {
+        let (_, body) = next(&mut boxes)?;
+        let start = body.as_ptr() as usize - moof.as_ptr() as usize;
+        if offset >= start && offset + length <= start + body.len() {
+            break;
+        }
+    }
+    Some(records)
+}
+
 // mp4-atom skips unknown boxes on re-encode. Keep such fragments intact
 // (including fragment-local PSSH) instead of silently losing metadata.
 pub(super) fn editable(mut moof: &[u8]) -> Option<()> {
@@ -434,6 +439,40 @@ fn records_offset(moof: &[u8], raw: &[u8]) -> Option<u64> {
 }
 
 impl Protection {
+    // Before rewriting a validated fragment, give auxiliary-only records
+    // a stable home. The original storage may be discarded by the encoder.
+    pub(super) fn prepare_edit(&self, traf: &mut Traf, moof: &[u8], index: usize) -> Option<()> {
+        if traf.senc.is_some() {
+            return Some(());
+        }
+        let sizes = traf.saiz.first()?;
+        let records = auxiliary_records(traf, moof, index)?;
+        // A single senc flag applies to every record. Mixed layouts cannot
+        // be moved byte-for-byte into one sample encryption box.
+        let has_pairs = |size: u8| usize::from(size) > self.iv_size;
+        let use_subsamples = if sizes.default_sample_info_size == 0 {
+            let first = has_pairs(*sizes.sample_info_size.first()?);
+            if sizes
+                .sample_info_size
+                .iter()
+                .any(|&n| has_pairs(n) != first)
+            {
+                return None;
+            }
+            first
+        } else {
+            has_pairs(sizes.default_sample_info_size)
+        };
+        let mut data = sizes.sample_count.to_be_bytes().to_vec();
+        data.extend_from_slice(records);
+        traf.senc = Some(mp4_atom::Senc {
+            use_subsamples,
+            data,
+            ..Default::default()
+        });
+        Some(())
+    }
+
     // Consume one IV and return the clear/encrypted byte-count pairs.
     fn read_record<'a>(&self, input: &mut &'a [u8], subsamples: bool) -> Option<&'a [u8]> {
         *input = input.get(self.iv_size..)?;

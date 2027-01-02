@@ -134,7 +134,7 @@ impl State {
                         && !self.timelines.get("mux").is_some_and(|t| t.pending_init) =>
                 {
                     events.encounter(&cursor[..size])?;
-                    let moof = Moof::decode(&mut &pending[pos..end]).ok()?;
+                    let mut moof = Moof::decode(&mut &pending[pos..end]).ok()?;
                     if !(1..=self.tracks.len()).contains(&moof.traf.len()) {
                         return None;
                     }
@@ -147,9 +147,13 @@ impl State {
                     let payload = Payload::new(pos, &moof, |id| {
                         Some(lookup(id)?.defaults.default_sample_size)
                     })?;
-                    if moof.traf.iter().any(|t| t.senc.is_some()) {
+                    if moof
+                        .traf
+                        .iter()
+                        .any(|t| t.senc.is_some() || !t.saio.is_empty())
+                    {
                         cenc::editable(&pending[pos + header..end])?;
-                        for (index, traf) in moof.traf.iter().enumerate() {
+                        for (index, traf) in moof.traf.iter_mut().enumerate() {
                             let init = lookup(traf.tfhd.track_id)?;
                             if let Some(protection) = &init.protection {
                                 protection.validate(
@@ -158,6 +162,7 @@ impl State {
                                     index,
                                     init.defaults.default_sample_size,
                                 )?;
+                                protection.prepare_edit(traf, &pending[pos..end], index)?;
                             }
                         }
                     }

@@ -526,12 +526,24 @@ fn multiplexed() -> (Vec<u8>, Vec<u8>) {
 #[ignore = "requires WPT_ROOT"]
 fn muxed_tracks_rebase_auxiliary_offsets_independently() {
     let (init, fragment) = multiplexed();
+    check_mux(&init, &fragment);
+    let mut auxiliary = fragment.clone();
+    let first = offset(&fragment, b"traf");
+    let second = first + box_bytes(&fragment, b"traf").len();
+    for start in [first, second] {
+        let pos = start + offset(&fragment[start..], b"senc") + 4;
+        auxiliary[pos..pos + 4].copy_from_slice(b"free");
+        check_mux(&init, &auxiliary);
+    }
+}
+
+fn check_mux(init: &[u8], fragment: &[u8]) {
     let source = Presentation::default();
     source
-        .append("mux", &init)
+        .append("mux", init)
         .expect("protected initialization");
-    let mut invalid = fragment.clone();
-    let second = offset(&fragment, b"traf") + box_bytes(&fragment, b"traf").len();
+    let mut invalid = fragment.to_vec();
+    let second = offset(fragment, b"traf") + box_bytes(fragment, b"traf").len();
     let aux = second + offset(&fragment[second..], b"saio") + 31;
     invalid[aux] ^= 1;
     assert!(source.append("mux", &invalid).is_none());
@@ -554,7 +566,7 @@ fn muxed_tracks_rebase_auxiliary_offsets_independently() {
             .read(template.attribute("initialization").unwrap())
             .unwrap()
             .0;
-        assert!(box_bytes(&single, b"pssh") == box_bytes(&init, b"pssh"));
+        assert!(box_bytes(&single, b"pssh") == box_bytes(init, b"pssh"));
         let time = template
             .descendants()
             .find(|n| n.has_tag_name("S"))
@@ -672,5 +684,28 @@ fn inline_edits_preserve_optional_tables_and_sample_records() {
                 .unwrap();
             replay.append(kind, &output).unwrap();
         }
+    }
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn auxiliary_only_edits_relocate_validated_records() {
+    for (kind, start, end, keep) in [("audio", 0.512, 1.024, 26..50), ("video", 0., 0.5, 0..12)] {
+        let input = clip(kind);
+        let samples = records(&input[offset(&input, b"moof")..]).0;
+        let mut bytes = input.clone();
+        let pos = offset(&input, b"senc");
+        bytes[pos + 4..pos + 8].copy_from_slice(b"free");
+        let source = Presentation::default();
+        source
+            .append_window(kind, &bytes, vibecast_mse::TimeRange { start, end })
+            .unwrap();
+        let output = first_segment(&source);
+        assert!(records(&output).0 == samples[keep]);
+        let replay = Presentation::default();
+        replay
+            .append(kind, &input[..offset(&input, b"sidx")])
+            .unwrap();
+        replay.append(kind, &output).unwrap();
     }
 }
