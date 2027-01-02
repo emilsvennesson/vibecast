@@ -339,6 +339,48 @@ fn reader(header: &[u8], cluster: &[u8]) -> Option<MkvReader<'static>> {
     MkvReader::try_new(input, Default::default()).ok()
 }
 
+// WebM CodecPrivate feature 2 carries the VP9 level. Without it, signal
+// the minimum level required by the coded picture instead of undefined 00,
+// which browsers can reject for MP4. Dimensions alone cannot prove bitrate
+// or sample rate conformance. https://www.webmproject.org/vp9/levels/
+fn vp9_level(width: u16, height: u16, mut private: &[u8]) -> Option<u8> {
+    while !private.is_empty() {
+        let (&id, tail) = private.split_first()?;
+        let (&len, tail) = tail.split_first()?;
+        let (value, rest) = tail.split_at_checked(len.into())?;
+        if id == 2 {
+            let &[level] = value else { return None };
+            if level != 0 {
+                return Some(level);
+            }
+        }
+        private = rest;
+    }
+    let pixels = u32::from(width) * u32::from(height);
+    [
+        (10, 36864, 512),
+        (11, 73728, 768),
+        (20, 122880, 960),
+        (21, 245760, 1344),
+        (30, 552960, 2048),
+        (31, 983040, 2752),
+        (40, 2228224, 4160),
+        (50, 8912896, 8384),
+        (60, 35651584, 16832),
+    ]
+    .into_iter()
+    .find_map(|(level, area, side)| (pixels <= area && width.max(height) <= side).then_some(level))
+}
+
+#[test]
+fn vp9_level_uses_webm_metadata_or_picture_bounds() {
+    assert_eq!(vp9_level(3840, 2160, &[1, 1, 0, 2, 1, 51]), Some(51));
+    assert_eq!(vp9_level(3840, 2026, &[]), Some(50));
+    assert_eq!(vp9_level(1920, 1080, &[]), Some(40));
+    assert_eq!(vp9_level(640, 338, &[]), Some(21));
+    assert_eq!(vp9_level(640, 338, &[2, 1]), None);
+}
+
 fn initialization(
     mkv: &MkvReader<'_>,
     track: &MkvTrack,
@@ -367,7 +409,14 @@ fn initialization(
         }),
         CODEC_ID_VP9 => Codec::Vp09(Vp09 {
             visual,
-            vpcc,
+            vpcc: VpcC {
+                level: vp9_level(
+                    params.width?,
+                    params.height?,
+                    params.extra_data.first().map_or(&[], |d| &d.data),
+                )?,
+                ..vpcc
+            },
             ..Default::default()
         }),
         _ => return None,
