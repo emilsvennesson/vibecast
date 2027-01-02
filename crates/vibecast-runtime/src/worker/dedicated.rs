@@ -30,6 +30,7 @@ impl Page {
                         .set("__runScript", Function::new(ctx.clone(), run_script)?)?;
                     ctx.eval::<(), _>(include_str!("../browser.js"))?;
                     ctx.eval::<(), _>(include_str!("../fetch.js"))?;
+                    ctx.eval::<(), _>(include_str!("../media_capabilities.js"))?;
                     ctx.eval::<(), _>(include_str!("../managed_mse.js"))?;
                     ctx.eval::<(), _>(include_str!("../chunks.js"))?;
                     ctx.eval::<(), _>(include_str!("media.js"))

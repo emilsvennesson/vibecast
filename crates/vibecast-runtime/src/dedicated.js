@@ -1,5 +1,5 @@
 // Cooperative classic workers share the session's scheduler and network quotas.
-globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) => {
+globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob, decoding) => {
   const read = __script, receivers = new Map([[0,__xhrEvent]]);
   const serviceScript = globalThis.__serviceScript;
   delete globalThis.__serviceScript;
@@ -72,7 +72,7 @@ globalThis.__installWorkers = (enqueue, launches, messages, media, lookupBlob) =
       started++;
       const deliver = task => enqueue(()=>{if (!terminated) task();});
       scope = factory(url.href,name,{
-        kind,enqueue:deliver,destination:messages.realm,media,MediaSource,ManagedMediaSource,
+        kind,enqueue:deliver,destination:messages.realm,media,decoding,MediaSource,ManagedMediaSource,
         send:data=>deliver(()=>client.send(data)),error:()=>deliver(client.error),
         close:stop,setTimeout,setInterval,clearTimeout
       });

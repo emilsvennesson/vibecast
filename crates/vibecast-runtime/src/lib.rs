@@ -4795,6 +4795,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_decoding_respects_player_limits_without_key_system_access() {
+        let (_server, resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const url=URL.createObjectURL(new Blob([`
+              (async()=>{
+                const mc=navigator.mediaCapabilities;
+                const config={type:"media-source",video:{contentType:'video/mp4; codecs="avc1.42001e"',
+                  width:640,height:360,framerate:24,bitrate:300000}};
+                if(!(mc instanceof MediaCapabilities) || !(navigator instanceof WorkerNavigator) ||
+                   !(await mc.decodingInfo(config)).supported) throw Error();
+                config.video.width=3840;
+                if((await mc.decodingInfo(config)).supported) throw Error();
+                config.keySystemConfiguration={keySystem:"org.w3.clearkey"};
+                try {await mc.decodingInfo(config);throw Error();}
+                catch(e) {postMessage(e.name);}
+              })().catch(()=>postMessage("failed"));
+            `],{type:"text/javascript"}));
+            const worker=new Worker(url);
+            const result=await new Promise((resolve,reject)=>{
+              worker.onmessage=e=>resolve(e.data);
+              worker.onerror=reject;
+            });
+            worker.terminate();
+            URL.revokeObjectURL(url);
+            r.media.contentUrl="https://media.example/"+result;
+            return r;
+          });
+          c.start();
+        "#).await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let resolved = session
+            .resolve_media(&context(), &load("id"))
+            .await
+            .unwrap();
+        assert_eq!(
+            resolved.streams[0].source.as_url().unwrap(),
+            "https://media.example/InvalidStateError"
+        );
+    }
+
+    #[tokio::test]
     async fn decoding_info_selects_only_playable_renditions() {
         let (_server, resolver) = fixture(r#"
           const c=cast.framework.CastReceiverContext.getInstance();

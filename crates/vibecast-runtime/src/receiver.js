@@ -945,10 +945,14 @@
       },
     },
   });
-  __installDecodingInfo(__trackMime,canDisplayType,caps);
+  const decoding = {
+    trackMime:__trackMime,canDisplay:canDisplayType,mse:MediaSource.isTypeSupported.bind(MediaSource),
+    output:JSON.stringify({hdr:caps.hdr,spatial:caps.audio.includes("atmos"),frameRatesKnown:caps.frameRates.length > 0}),
+  };
+  __installDecodingInfo(decoding,Navigator,false);
   delete globalThis.__trackMime;
   delete globalThis.__installDecodingInfo;
-  const provisionWorker = __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
+  const provisionWorker = __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob, decoding);
   delete globalThis.__installWorkers;
   // Browser lifecycle events used to defer initialization until scripts load.
   const lifecycle = [];

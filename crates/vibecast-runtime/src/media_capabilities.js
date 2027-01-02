@@ -1,6 +1,6 @@
-// Receiver-window decoding queries. A query never opens a decoder or CDM.
-globalThis.__installDecodingInfo = (trackMime, canDisplay, caps) => {
-  const mse = MediaSource.isTypeSupported.bind(MediaSource);
+// Shared by windows and workers. A query never opens a decoder or CDM.
+globalThis.__installDecodingInfo = ({trackMime,canDisplay,mse,output},NavigatorType,worker) => {
+  const caps = JSON.parse(output);
   const hdr = new Set(caps.hdr);
   function choice(value, options) {
     value = String(value);
@@ -91,6 +91,7 @@ globalThis.__installDecodingInfo = (trackMime, canDisplay, caps) => {
         robustness:keys[kind]?.robustness,encryptionScheme:keys[kind]?.encryptionScheme,
       }];
     }
+    if (worker) throw new DOMException("Encrypted queries require a window","InvalidStateError");
     if (!isSecureContext) throw new DOMException("Insecure context","SecurityError");
     try {
       return await navigator.requestMediaKeySystemAccess(keys.keySystem,[request]);
@@ -116,7 +117,7 @@ globalThis.__installDecodingInfo = (trackMime, canDisplay, caps) => {
       }
       const {audio,video} = configuration;
       if (!audio && !video) throw TypeError("No media tracks");
-      supported &&= displaySupports(video) && (!audio?.spatialRendering || caps.audio.includes("atmos"));
+      supported &&= displaySupports(video) && (!audio?.spatialRendering || caps.spatial);
       let keySystemAccess = null;
       if (input.keySystemConfiguration !== undefined) {
         const keys = configuration.keySystemConfiguration = keyConfiguration(input.keySystemConfiguration);
@@ -124,13 +125,13 @@ globalThis.__installDecodingInfo = (trackMime, canDisplay, caps) => {
         supported &&= !!keySystemAccess;
       }
       // The player advertises frame rates but no energy or dropped-frame forecast.
-      const smooth = supported && (!video || caps.frameRates.length > 0);
+      const smooth = supported && (!video || caps.frameRatesKnown);
       return {configuration,supported,smooth,powerEfficient:false,keySystemAccess:supported ? keySystemAccess : null};
     }
   }
   __exposeMedia(MediaCapabilities);
   const instance = Object.create(MediaCapabilities.prototype);
-  Object.defineProperty(Navigator.prototype,"mediaCapabilities",{
+  Object.defineProperty(NavigatorType.prototype,"mediaCapabilities",{
     configurable:true,enumerable:true,get() {
       if (this !== navigator) throw TypeError("Invalid Navigator receiver");
       return instance;

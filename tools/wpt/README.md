@@ -14,11 +14,13 @@ Run [Media Capabilities](https://www.w3.org/TR/media-capabilities/) decoding
 queries without starting playback.
 
 ```sh
-python3 tools/wpt/mse.py --suite media-capabilities --no-decode decodingInfo.any.html decodingInfoEncryptedMedia.http.html
+python3 tools/wpt/mse.py --suite media-capabilities --no-decode --workers decodingInfo.any.html decodingInfo.any.worker.html decodingInfoEncryptedMedia.http.html
 python3 tools/wpt/mse.py --suite media-capabilities --no-decode
 ```
 
-The first command covers 37 decoding checks and one insecure-context check.
+The first command covers 37 decoding checks in each of the window and
+dedicated worker realms plus one insecure-context check. `--workers` adds
+the dedicated worker variant for `.any.js` files without a global directive.
 For `.http.html` pages the test client resolves `insecure.test` to the same
 loopback server. This tests an actual untrusted HTTP origin without disabling
 the browser's loopback exception. The second command includes the encrypted

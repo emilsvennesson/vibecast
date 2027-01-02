@@ -136,6 +136,8 @@ def main():
     parser.add_argument("--serial", action="store_true", help="Run callback-style async tests one at a time")
     parser.add_argument("--batch-size", type=int, help="Isolate groups of named callback tests on one serial page")
     parser.add_argument("--checkout", type=Path, default=ROOT / "target/wpt" / REVISION)
+    parser.add_argument("--workers", action="store_true",
+                        help="Also run default dedicated worker variants of .any.js pages")
     parser.add_argument("--suite", choices=["media-source", "encrypted-media", "media-capabilities"], default="media-source")
     parser.add_argument("pages", nargs="*", help="HTML filenames under the selected suite (default all)")
     parser.add_argument("--decode", action=argparse.BooleanOptionalAction, default=True,
@@ -165,7 +167,7 @@ def main():
             # Only the parent window installs the result reporter.
             globals_meta = next((line.split("=", 1)[1] for line in script.read_text().splitlines()
                                  if line.startswith("// META: global=")), "")
-            if "dedicatedworker" in globals_meta.split(","):
+            if "dedicatedworker" in globals_meta.split(",") or (args.workers and not globals_meta):
                 worker = script.with_suffix(".worker.js").name
                 imports = ", ".join(json.dumps(src) for src in [sources[0], *sources[2:]])
                 code = ("self.GLOBAL = {isWindow:()=>false, isWorker:()=>true, "

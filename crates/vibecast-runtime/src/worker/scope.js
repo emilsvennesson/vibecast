@@ -55,6 +55,14 @@
     const transfer = Array.isArray(options) ? options : options.transfer ?? [];
     if (!stopped) reply(messages.snapshot(data,transfer,host.destination));
   }
+  class WorkerNavigator {
+    constructor() { throw TypeError("Illegal constructor"); }
+    get [Symbol.toStringTag]() { return "WorkerNavigator"; }
+  }
+  __exposeMedia(WorkerNavigator);
+  globalThis.navigator = Object.create(WorkerNavigator.prototype);
+  __installDecodingInfo(host.decoding,WorkerNavigator,true);
+  delete globalThis.__installDecodingInfo;
   let release = noop;
   if (dedicated) {
     globalThis.postMessage = function(data,options) {

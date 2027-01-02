@@ -1574,13 +1574,14 @@ Capability names use underscores. Audio assistant, Bluetooth and Cast Lite
 flags are optional. Registration and CBCS stay unknown. A device without a
 display does not necessarily run Cast Lite.
 
-Receiver windows can query [MediaCapabilities.decodingInfo](../crates/vibecast-runtime/src/media_capabilities.js)
+Receiver windows and workers can query [MediaCapabilities.decodingInfo](../crates/vibecast-runtime/src/media_capabilities.js)
 for individual audio and video tracks. The same app selects HD SDR, UHD SDR
 and UHD HDR10 in the runtime test. Smoothness is estimated from supported
 formats and reported frame rates. Energy efficiency defaults to false.
 The receiver has no measurements for energy use, channel layouts, sample
 rate limits or sustained bitrate. A positive answer cannot prove playback
-performance. Encoding, WebRTC and worker queries remain unsupported.
+performance. Encrypted queries require a window. Encoding and WebRTC
+remain unsupported.
 
 - Align discovery, user agent, screen, device information, canDisplayType,
   canPlayType and MSE type checks. Check codec profile, level, bit depth,

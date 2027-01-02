@@ -116,7 +116,9 @@ checks the selected player's codec, dimensions, frame rate and HDR output.
 An encrypted query submits both tracks together to the same EME selector.
 An unsupported combination returns `supported: false` and null access.
 The sender fixture uses the returned access object to create the keys for
-its playback session. A denied document receives `SecurityError`.
+its playback session. A denied document receives `SecurityError`. Workers
+can query clear playback with the same decoder and display limits. An
+encrypted query in a worker rejects with `InvalidStateError`.
 
 Players that advertise only license forwarding reject direct access with
 `NotSupportedError`. The [test player](crates/vibecast-runtime/src/worker/wpt/eme.rs)
