@@ -869,6 +869,7 @@ impl AppSession for Session {
         let data = json!({
             "rawCurrentTime":raw_time,
             "videoInfo":ctx.video_info,
+            "videoQuality":ctx.video_quality,
             "currentTime":state.current_time,
             "duration":state.duration,
             "idleReason":state.idle_reason, "playerState":state.player_state
@@ -3756,11 +3757,21 @@ mod tests {
           const mgr=cast.receiver.CastReceiverManager.getInstance();
           const bus=mgr.getCastMessageBus("urn:x-cast:remote","JSON");
           const video=document.createElement("VIDEO");
-          const sizes=[];
-          video.onresize=()=>sizes.push(video.videoWidth+"x"+video.videoHeight);
+          const sizes=[], player=cast.framework.CastReceiverContext.getInstance().getPlayerManager();
+          let snapshot;
+          video.onresize=()=>{
+            snapshot ??= video.getVideoPlaybackQuality();
+            sizes.push(video.videoWidth+"x"+video.videoHeight);
+          };
           bus.onMessage=async e=>{
             if (e.data.key==="objects") {
               if (sizes.join()!=="640x360,1280x720") throw Error("resize sequence");
+              const q = video.getVideoPlaybackQuality();
+              if (!(q instanceof VideoPlaybackQuality) || q === snapshot ||
+                  Reflect.set(q,"totalVideoFrames",0) || snapshot.totalVideoFrames!==100 ||
+                  q.totalVideoFrames!==150 || q.droppedVideoFrames!==3 ||
+                  q.corruptedVideoFrames!==1 || player.getStats().droppedFrames!==3)
+                throw Error("frame counters");
               for (const byte of [1,2]) {
                 const url=URL.createObjectURL(new Blob([new Uint8Array([byte])],{type:"audio/wav"}));
                 await new Audio(url).play();
@@ -3841,7 +3852,15 @@ mod tests {
         let content_id = media.content_id.unwrap();
         assert!(!content_id.contains("private"));
         assert_eq!(media.start_time, 4.0);
-        for (width, height) in [(640, 360), (640, 360), (1280, 720)] {
+        for (width, height, total, dropped) in
+            [(640, 360, 100, 2), (640, 360, 100, 2), (1280, 720, 150, 3)]
+        {
+            ctx.video_quality = Some(vibecast_sdk::VideoPlaybackQuality {
+                load_id: 1,
+                total_video_frames: total,
+                dropped_video_frames: dropped,
+                corrupted_video_frames: Some(1),
+            });
             ctx.video_info = Some(vibecast_sdk::VideoInformation {
                 width,
                 height,

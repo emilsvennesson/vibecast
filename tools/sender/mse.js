@@ -54,6 +54,9 @@ context.addCustomMessageListener(namespace,async event=>{
   try {
     if (event.data.direct) {
       const clip = document.createElement("video");
+      const manager = context.getPlayerManager();
+      const session = [manager.getStats().decodedFrames];
+      const first = clip.getVideoPlaybackQuality();
       const events = [];
       for (const name of ["resize","loadedmetadata","playing"]) {
         clip.addEventListener(name, e=>{
@@ -61,9 +64,20 @@ context.addCustomMessageListener(namespace,async event=>{
           if (name === "playing") clip.pause();
         });
       }
+      let paused;
       clip.onpause = () => {
+        paused = clip.getVideoPlaybackQuality();
+        const stats = manager.getStats();
+        reply({type:"paused",dimensions:[stats.width,stats.height]});
+      };
+      clip.onended = () => {
+        const current = clip.getVideoPlaybackQuality();
+        session.push(manager.getStats().decodedFrames);
         clip.removeAttribute("src");
-        reply({type:"direct",events,reset:[clip.videoWidth,clip.videoHeight,clip.readyState]});
+        const frames = [first.totalVideoFrames,paused.totalVideoFrames,current.totalVideoFrames,
+          clip.getVideoPlaybackQuality().totalVideoFrames];
+        reply({type:"direct",events,session,frames,
+          reset:[clip.videoWidth,clip.videoHeight,clip.readyState]});
       };
       clip.src = "/sample.mp4";
       await clip.play();

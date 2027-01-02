@@ -536,6 +536,7 @@ struct Session {
     preload: Option<Preload>,
     routes: Option<PlaybackRoutes>,
     clock: crate::clock::PlayerClock,
+    video_quality: Option<vibecast_sdk::VideoPlaybackQuality>,
     live_resume: Option<(i64, f64)>,
     refill: Option<Refill>,
     active_route: Option<Box<PlayerPreload>>,
@@ -990,6 +991,7 @@ impl Handler for DeviceHub {
             preload: None,
             routes: None,
             clock: Default::default(),
+            video_quality: None,
             live_resume: None,
             refill: None,
             active_route: None,
@@ -2188,6 +2190,24 @@ impl DeviceHub {
         {
             return;
         }
+        if let PlayerReport::State {
+            load_id: Some(id),
+            video_quality: Some(q),
+            ..
+        } = &report
+        {
+            if q.dropped_video_frames <= q.total_video_frames
+                && q.corrupted_video_frames
+                    .is_none_or(|n| n <= q.total_video_frames)
+            {
+                session.video_quality = Some(vibecast_sdk::VideoPlaybackQuality {
+                    load_id: *id,
+                    total_video_frames: q.total_video_frames,
+                    dropped_video_frames: q.dropped_video_frames,
+                    corrupted_video_frames: q.corrupted_video_frames,
+                });
+            }
+        }
         if session.coordinator.client_break.is_some() {
             self.clip_report(&session_id, report).await;
             return;
@@ -2569,6 +2589,9 @@ impl DeviceHub {
                 };
                 let mut ctx = Self::callback_context(session, None);
                 ctx.video_info = coordinator.video_info();
+                // EOF can advance the generation before this callback. Keep the
+                // final observation tagged with the physical load it came from.
+                ctx.video_quality = session.video_quality;
                 (session.jobs.clone(), ctx, state, coordinator.current_time)
             }
             None => return,

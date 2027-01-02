@@ -1,6 +1,7 @@
 (() => {
   const parentOrigin = __parentOrigin;
   delete globalThis.__parentOrigin;
+  delete globalThis.__videoCounts;
   const {dispatch,json} = __installMessaging(fn=>Promise.resolve().then(fn),__fireEvent);
   delete globalThis.__installMessaging;
   const outbox = [];

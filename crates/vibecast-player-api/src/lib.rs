@@ -30,6 +30,7 @@ pub use protocol::{
     PlaybackMediaPayload, PlaybackStreamPayload, PlayerCapabilitiesPayload, PlayerCommand,
     PlayerRegistration, PlayerReport, ResolutionPayload, ServerMessage, SettingOptionPayload,
     SettingPayload, SettingsSnapshotMessage, SettingsUpdateResultMessage, SettingsUpdateStatus,
+    VideoQuality,
 };
 pub use proxy::{
     LicenseHandler, LicenseRequest, LicenseResponse, ManifestHandler, ManifestProxyRequest,

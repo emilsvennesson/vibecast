@@ -504,8 +504,14 @@ def exercise(cast, origin, player, recover):
         channel = send(cast, "urn:x-cast:test.fragments", {"direct": True})
         try:
             wait_for("direct video events", lambda: bool(channel.received))
-            assert channel.received["direct"]["reset"] == [0, 0, 0]
-            events = channel.received["direct"]["events"]
+            assert channel.received["paused"]["dimensions"] == [320, 180]
+            origin.report_position("IDLE", 6, video_frames=origin.direct_frames)
+            wait_for("final frame counters", lambda: "direct" in channel.received)
+            result = channel.received["direct"]
+            assert result["reset"] == [0, 0, 0]
+            assert result["frames"] == [0, 1, origin.direct_frames, 0]
+            assert result["session"] == [origin.decoded_frames, origin.decoded_frames + origin.direct_frames]
+            events = result["events"]
             assert events == [[name, 320, 180, True] for name in ("resize", "loadedmetadata", "playing")], events
         finally:
             cast.unregister_handler(channel)
@@ -690,6 +696,7 @@ def inspect_switch(origin):
     audio = []
     audio_stream = bytearray()
     origin.video_periods = []
+    origin.decoded_frames = 0
     for i, period in enumerate(periods):
         start = i * 6
         assert float(period.attrib["start"][2:-1]) == start
@@ -741,7 +748,9 @@ def inspect_switch(origin):
             frames = decoded["frames"]
             fps = (24, 30)[i]
             assert len(frames) == 6 * fps
+            origin.decoded_frames += len(frames)
             if i == 0:
+                origin.direct_frames = len(frames)
                 origin.meter["/sample.mp4"] = ("video/mp4", bytes(data))
             first = frames[0]
             origin.video_periods.append((float(first["pts_time"]), {

@@ -1525,6 +1525,26 @@ active variant as `dv` for Dolby Vision codecs, `hdr` for PQ or HLG, and
 reported as SDR. This describes the source and does not verify HDR output
 on the display. Players without video reports omit the field.
 
+A player can include `videoQuality` alongside `loadId` in each state report.
+For example, `{"totalVideoFrames":144,"droppedVideoFrames":2}` records
+144 frame opportunities including two drops. The deprecated
+`corruptedVideoFrames` counter is optional. Send absolute counts for the
+physical load, including the final observation at EOF. The hub ignores
+quality samples without a load ID, from stale loads or with more dropped
+or corrupted frames than the total.
+
+The receiver exposes [VideoPlaybackQuality](https://w3c.github.io/media-playback-quality/)
+snapshots on video elements. A repeated player report adds no frames.
+A seek refill can start a new physical load on the same element. Detaching
+the source resets its counts. The receiver also implements the frame and
+dimension fields of [PlayerManager.getStats()](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.stats.Stats).
+Frame counters accumulate across the receiver session. Width and height
+describe the current video. As in [Shaka](https://github.com/shaka-project/shaka-player/blob/v4.16.3/lib/player.js),
+`decodedFrames` uses the browser's total video frames. A player without
+counters leaves the corresponding CAF fields undefined. The element
+returns zero until it observes data. Time, bandwidth and history statistics
+are still unavailable.
+
 - [Platform configuration](../crates/vibecast-platform/src/config.rs) and
   [receiver.js](../crates/vibecast-runtime/src/receiver.js) already influence
   model and capability probes. Add getDeviceInformation and readiness

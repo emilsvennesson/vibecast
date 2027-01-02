@@ -625,14 +625,18 @@ def respond(ws, origin):
             **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
         }
         if hasattr(origin, "video_periods"):
+            count = 1 if direct_video else origin.decoded_frames
+            report["videoQuality"] = dict(totalVideoFrames=count, droppedVideoFrames=0)
             report["videoInfo"] = next(info for start, info in reversed(origin.video_periods) if start <= position)
         if window and window["start"] != window["end"] and origin.page == "/live":
             report["videoInfo"] = (dict(width=3840, height=2160, hdrType="dv") if window["isLiveDone"]
                                    else dict(width=1920, height=1080, hdrType="hdr") if window["isMovingWindow"]
                                    else dict(width=1280, height=720, hdrType="sdr"))
         if origin.page in ("/mse", "/load") or hasattr(origin, "report_position"):
-            def report_position(status, time, base=report):
+            def report_position(status, time, base=report, *, video_frames=None):
                 data = dict(base, playerState=status, currentTime=time)
+                if video_frames is not None:
+                    data["videoQuality"] = dict(totalVideoFrames=video_frames, droppedVideoFrames=0)
                 if status == "IDLE":
                     data["idleReason"] = "FINISHED"
                 ws.send(json.dumps(data))

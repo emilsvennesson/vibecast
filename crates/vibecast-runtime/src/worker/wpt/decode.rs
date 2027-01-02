@@ -36,7 +36,7 @@ pub(super) fn play(page: &Page, player: &eme::Player) -> Result<Option<usize>> {
         loads += 1;
         // The same WPT page can issue clear and MediaKeys-bound loads.
         let attached = load["eme"].is_array().then_some(player);
-        if let Some(count) = play_load(page, attached, &load, &mut pending)? {
+        if let Some(count) = play_load(page, attached, &load, loads, &mut pending)? {
             total += count;
         }
     }
@@ -47,6 +47,7 @@ fn play_load(
     page: &Page,
     player: Option<&eme::Player>,
     load: &Value,
+    load_id: u32,
     pending: &mut VecDeque<Value>,
 ) -> Result<Option<usize>> {
     let host = &page.host;
@@ -100,8 +101,8 @@ fn play_load(
     // budget. The driver runs in-process, outside the normal worker loop.
     host.requests.replace(Default::default());
     host.deadline.set(Instant::now() + TIME);
-    times.sort_by(f64::total_cmp);
-    let mut index = times.partition_point(|&t| t < start);
+    times.sort_by(|a, b| a.pts.total_cmp(&b.pts));
+    let mut index = times.partition_point(|t| t.pts < start);
     if index == times.len() {
         return Ok(None);
     }
@@ -116,17 +117,25 @@ fn play_load(
     .to_string();
     page.dispatch(loading, None)?;
     let mut seeks = 0;
+    let mut video_frames = 0_u32;
     loop {
-        let data = if let Some(&time) = times.get(index) {
+        let data = if let Some(frame) = times.get(index) {
             index += 1;
-            serde_json::json!({"playerState":"PLAYING","currentTime":time,"duration":sealed.then_some(duration)})
+            // Count frames reached by the playhead, excluding audio, preroll
+            // and frames re-decoded only to refresh a growing MPD.
+            if frame.video {
+                video_frames += 1;
+            }
+            serde_json::json!({"playerState":"PLAYING","currentTime":frame.pts,
+                "duration":sealed.then_some(duration),
+                "videoQuality":{"loadId":load_id,"totalVideoFrames":video_frames,"droppedVideoFrames":0}})
         } else if let Some(start) = next_period {
-            let Some(snapshot) = decode(start, times.last().copied()) else {
+            let Some(snapshot) = decode(start, times.last().map(|t| t.pts)) else {
                 break;
             };
             (times, duration, sealed, next_period) = snapshot;
             count += times.len();
-            times.sort_by(f64::total_cmp);
+            times.sort_by(|a, b| a.pts.total_cmp(&b.pts));
             index = 0;
             continue;
         } else if sealed {
@@ -171,8 +180,8 @@ fn play_load(
             count += times.len();
             refreshes += 1;
             host.deadline.set(Instant::now() + TIME);
-            times.sort_by(f64::total_cmp);
-            index = times.partition_point(|&t| t <= position);
+            times.sort_by(|a, b| a.pts.total_cmp(&b.pts));
+            index = times.partition_point(|t| t.pts <= position);
         }
         let mut actions = playback_actions(page, pending)?;
         let paused = matches!(actions.as_slice(), [a] if a["type"] == "pause");
@@ -189,7 +198,7 @@ fn play_load(
             [action] if paused && action["type"] == "play" => continue,
             [action] if action["type"] == "seek" && seeks < 8 => {
                 let position = action["data"].as_f64().ok_or(Error::Invalid)?;
-                index = times.partition_point(|&t| t < position);
+                index = times.partition_point(|t| t.pts < position);
                 let ranges = source.buffered().ok_or(Error::Invalid)?;
                 if position == duration
                     && !sealed
@@ -248,13 +257,18 @@ fn play_load(
     Ok(Some(count))
 }
 
+struct FrameTime {
+    pts: f64,
+    video: bool,
+}
+
 fn decode(
     source: &Presentation,
     position: f64,
     one_period: bool,
     readback: Option<&RefCell<frames::Frames>>,
     resolve: &impl Fn(uuid::Uuid) -> Option<[u8; 16]>,
-) -> Option<(Vec<f64>, f64, bool, Option<f64>)> {
+) -> Option<(Vec<FrameTime>, f64, bool, Option<f64>)> {
     let ranges = source.buffered()?;
     // Decode preroll across gaps only when the requested start points
     // into the final continuous range. Never advance playback across holes.
@@ -397,6 +411,7 @@ fn decode(
                 .borrow_mut()
                 .track(rep.attribute("id")?, file, frames, scale)?;
         }
+        let video = rep.attribute("id")? == "video";
         for frame in frames {
             for dim in ["width", "height"] {
                 if let Some(expected) = rep.attribute(dim) {
@@ -408,11 +423,11 @@ fn decode(
             // Decode preroll, then publish only frames belonging to this period.
             let time = (frame["pts"].as_f64()? - shift) / scale;
             if time >= start && time < stop && time < duration {
-                times.push(time)
+                times.push(FrameTime { pts: time, video })
             }
         }
     }
-    let last = times.iter().copied().max_by(f64::total_cmp)?;
+    let last = times.iter().map(|t| t.pts).max_by(f64::total_cmp)?;
     (next_period.is_some() || last == last_pts).then_some((times, duration, sealed, next_period))
 }
 

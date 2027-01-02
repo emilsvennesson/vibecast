@@ -382,7 +382,6 @@
     buffered = ranges();
     seekable = ranges();
     currentSrc = "";
-    getVideoPlaybackQuality() { return {creationTime:performance.now(), totalVideoFrames:0, droppedVideoFrames:0}; }
   };
   __exposeMedia(HTMLMediaElement,[...mediaHandlers].map(key=>key.slice(2)));
   for (const [value,name] of ["HAVE_NOTHING","HAVE_METADATA","HAVE_CURRENT_DATA","HAVE_FUTURE_DATA","HAVE_ENOUGH_DATA"].entries()) {
@@ -393,7 +392,28 @@
     for (const target of [HTMLMediaElement,HTMLMediaElement.prototype])
       Object.defineProperty(target,name,{value,enumerable:true});
   }
-  globalThis.HTMLVideoElement = class extends HTMLMediaElement {};
+  const counts = new WeakMap();
+  globalThis.__videoCounts = counts;
+  class VideoPlaybackQuality {
+    #time;
+    #frames;
+    constructor(token,frames) {
+      if (token !== counts) throw TypeError("Illegal constructor");
+      this.#time = performance.now();
+      this.#frames = frames;
+    }
+    get creationTime() { return this.#time; }
+    get totalVideoFrames() { return this.#frames?.decodedFrames ?? 0; }
+    get droppedVideoFrames() { return this.#frames?.droppedFrames ?? 0; }
+    get corruptedVideoFrames() { return this.#frames?.corruptedFrames ?? 0; }
+  }
+  __exposeMedia(VideoPlaybackQuality);
+  globalThis.HTMLVideoElement = class extends HTMLMediaElement {
+    getVideoPlaybackQuality() {
+      if (!(this instanceof HTMLVideoElement)) throw TypeError("Invalid video element");
+      return new VideoPlaybackQuality(counts,counts.get(this));
+    }
+  };
   globalThis.HTMLAudioElement = class extends HTMLMediaElement {};
   const create = (name, attrs) => {
     name = name.toLowerCase();

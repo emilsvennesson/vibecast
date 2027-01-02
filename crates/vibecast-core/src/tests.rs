@@ -587,6 +587,7 @@ async fn primary_player_report_broadcasts_status() {
             buffered_until: None,
             live_seekable_range: None,
             playback_rate_range: None,
+            video_quality: None,
             video_info: None,
             load_id: None,
             session_id: transport.clone(),
@@ -1026,6 +1027,7 @@ async fn replacing_a_playing_app_stops_its_player_and_unregisters_its_routes() {
             duration: None,
             idle_reason: None,
             playback_rate_range: None,
+            video_quality: None,
             video_info: None,
             buffered_until: None,
             live_seekable_range: None,
@@ -1129,6 +1131,7 @@ async fn live_window_limits_relative_seeks_and_stale_reports_cannot_advance_a_qu
         window_relative: false,
         current_time: 108.0,
         playback_rate_range: Some([80, 150]),
+        video_quality: None,
         video_info: Some(cast_messages::VideoInformation {
             width: if id == 1 { 640 } else { 1920 },
             height: if id == 1 { 360 } else { 1080 },
@@ -1233,6 +1236,7 @@ async fn cancelling_preload_releases_only_the_speculative_route() {
             live_seekable_range: None,
             buffered_until: None,
             playback_rate_range: None,
+            video_quality: None,
             video_info: None,
         })
         .await

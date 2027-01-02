@@ -252,6 +252,15 @@ impl PlayerCommand {
     }
 }
 
+/// Absolute frame counters since the current player load started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoQuality {
+    pub total_video_frames: u32,
+    pub dropped_video_frames: u32,
+    pub corrupted_video_frames: Option<u32>,
+}
+
 /// A report sent from the primary player back to the bridge.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(
@@ -286,6 +295,8 @@ pub enum PlayerReport {
         /// Current decoded video. Omit for audio or unknown dimensions.
         #[serde(default)]
         video_info: Option<VideoInformation>,
+        #[serde(default)]
+        video_quality: Option<VideoQuality>,
         /// End of the continuous buffer containing the playback position.
         #[serde(default)]
         buffered_until: Option<f64>,
@@ -450,6 +461,8 @@ pub enum ClientMessage {
         /// Current decoded video. Omit for audio or unknown dimensions.
         #[serde(default)]
         video_info: Option<VideoInformation>,
+        #[serde(default)]
+        video_quality: Option<VideoQuality>,
         /// End of the continuous buffer containing the playback position.
         #[serde(default)]
         buffered_until: Option<f64>,
@@ -493,6 +506,7 @@ impl ClientMessage {
                 idle_reason,
                 live_seekable_range,
                 video_info,
+                video_quality,
                 buffered_until,
                 playback_rate_range,
             } => Some(PlayerReport::State {
@@ -505,6 +519,7 @@ impl ClientMessage {
                 idle_reason,
                 live_seekable_range,
                 video_info,
+                video_quality,
                 buffered_until,
                 playback_rate_range,
             }),

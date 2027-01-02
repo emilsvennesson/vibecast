@@ -268,6 +268,23 @@ test("state uses decoded dimensions and the active variant dynamic range",async(
   assert.equal(messages.at(-1).videoInfo,undefined);
 });
 
+test("quality samples include dropped frames and the last report at EOF",async()=>{
+  const {messages,video,send} = await registeredPlayer();
+  const streams = [{url:"https://player.example/film.mpd",contentType:"application/dash+xml"}];
+  await send({type:"load",sessionId:"cast",media:{loadId:9,autoplay:false,streams}});
+  assert.equal(messages.at(-1).videoQuality,undefined);
+  let total = 100;
+  Object.assign(video,{videoWidth:640,videoHeight:360,paused:true,readyState:4,
+    getVideoPlaybackQuality:()=>({creationTime:12,totalVideoFrames:total,droppedVideoFrames:2})});
+  video.dispatchEvent(new Event("resize"));
+  assert.deepEqual(messages.at(-1).videoQuality,{totalVideoFrames:100,droppedVideoFrames:2});
+  total = 115;
+  video.dispatchEvent(new Event("ended"));
+  assert.equal(messages.at(-1).idleReason,"FINISHED");
+  assert.equal(messages.at(-1).loadId,9);
+  assert.deepEqual(messages.at(-1).videoQuality,{totalVideoFrames:115,droppedVideoFrames:2});
+});
+
 test("forced text and regular subtitles retain distinct Cast IDs",async()=>{
   const text = [{id:1,language:"sv",forced:true},{id:2,language:"sv"}];
   const {messages,send} = await registeredPlayer(undefined,{},text);

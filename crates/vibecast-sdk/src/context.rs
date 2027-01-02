@@ -196,6 +196,17 @@ impl ReceiverContext {
     }
 }
 
+/// Player counters scoped to one physical load. A seek refill may change the
+/// load ID while preserving the receiver's media element.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoPlaybackQuality {
+    pub load_id: i64,
+    pub total_video_frames: u32,
+    pub dropped_video_frames: u32,
+    pub corrupted_video_frames: Option<u32>,
+}
+
 /// Context passed to app callbacks for one session.
 #[derive(Clone)]
 pub struct AppContext {
@@ -205,6 +216,8 @@ pub struct AppContext {
     pub presentation_id: Option<Arc<str>>,
     /// Observed video on this playback callback, independent of receiver limits.
     pub video_info: Option<crate::VideoInformation>,
+    /// Latest valid frame counters, which can belong to the preceding load at a transition.
+    pub video_quality: Option<VideoPlaybackQuality>,
     /// Transport id for the session.
     pub transport_id: String,
     /// Launched Cast app id.
@@ -243,6 +256,7 @@ impl AppContext {
             session_id: session_id.into(),
             presentation_id: None,
             video_info: None,
+            video_quality: None,
             transport_id: transport_id.into(),
             settings: vibecast_settings::SettingsService::empty_reader(app_id.clone()),
             app_id,

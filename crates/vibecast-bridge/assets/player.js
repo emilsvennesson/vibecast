@@ -417,7 +417,10 @@
       }
     }
     const videoInfo = playerState === "IDLE" ? undefined : currentVideoInfo();
-    const key = [sessionId, videoInfo?.width, videoInfo?.height, videoInfo?.hdrType,
+    const finishedVideo = idleReason === "FINISHED" && app.activeLoad && !audioQueue?.current && videoEl.videoWidth;
+    const quality = videoInfo || finishedVideo ? videoEl.getVideoPlaybackQuality?.() : null;
+    const key = [sessionId, quality?.totalVideoFrames, quality?.droppedVideoFrames,
+      quality?.corruptedVideoFrames, videoInfo?.width, videoInfo?.height, videoInfo?.hdrType,
       playerState, idleReason || "none", roundedTime, roundedDuration,
       bufferedUntil, live?.start, live?.end, live?.isLiveDone].join("|");
 
@@ -433,6 +436,10 @@
       videoInfo,
       bufferedUntil,
     };
+    if (quality) {
+      const {totalVideoFrames,droppedVideoFrames,corruptedVideoFrames} = quality;
+      payload.videoQuality = {totalVideoFrames,droppedVideoFrames,corruptedVideoFrames};
+    }
     if (live) payload.liveSeekableRange = live;
     else if (duration !== null) payload.duration = duration;
     if (idleReason !== null) payload.idleReason = idleReason;
