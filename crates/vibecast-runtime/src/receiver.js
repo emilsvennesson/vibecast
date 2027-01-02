@@ -334,7 +334,8 @@
     // In the absence of app policy, the host also manages queue navigation.
     // User actions are implemented by the receiver, independently of decoder capabilities.
     const actions = interceptors.has("USER_ACTION") ? supported & actionCommands : 0;
-    return configured ? (available & supported) | actions : available;
+    // The current break enables skip at its threshold, after the static mask is applied.
+    return configured ? (available & (supported | Command.SKIP_AD)) | actions : available;
   }
   function setCommands(mask, broadcast = true) {
     if (!Number.isInteger(mask) || mask < 0) throw TypeError("invalid command mask");
@@ -368,7 +369,8 @@
     }
   }
   function denied(data) {
-    return enforce && (requiredCommands(data) & ~supported) !== 0;
+    const allowed = supported | (available & Command.SKIP_AD);
+    return enforce && (requiredCommands(data) & ~allowed) !== 0;
   }
   const unsupported = () => Object.assign(new ErrorData("INVALID_REQUEST"), {reason:"NOT_SUPPORTED"});
   async function interceptMedia(data, senderId) {

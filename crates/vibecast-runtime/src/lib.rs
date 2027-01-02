@@ -1109,6 +1109,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn break_skip_availability_changes_independently_of_the_static_commands() {
+        let (_server, resolver) = fixture(
+            r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance();
+          c.start({enforceSupportedCommands:true,supportedCommands:f.messages.Command.PAUSE});
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let ctx = context();
+        for skip in [0, 512, 0] {
+            let status = json!({"type":"MEDIA_STATUS","status":[{
+                "mediaSessionId":1,"supportedMediaCommands":3 | skip
+            }]});
+            let out = app
+                .session
+                .intercept_media(&ctx, None, status)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(out["status"][0]["supportedMediaCommands"], 1 | skip);
+            let request = json!({"type":"SKIP_AD","mediaSessionId":1,"requestId":7});
+            let reply = app
+                .session
+                .intercept_media(&ctx, Some("sender"), request)
+                .await;
+            if skip == 0 {
+                assert_eq!(
+                    reply.unwrap_err().response.unwrap().reason.as_deref(),
+                    Some("NOT_SUPPORTED")
+                );
+            } else {
+                assert_eq!(reply.unwrap().unwrap()["type"], "SKIP_AD");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn receiver_actions_respect_policy_and_report_only_public_failures() {
         let (_server, resolver) = fixture(
             r#"
