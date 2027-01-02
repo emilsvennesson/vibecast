@@ -611,6 +611,14 @@ before changing the SourceBuffer state. The runtime regression test uses
 QuickJS shared buffers directly. The upstream shared-buffer page still
 requires WebAssembly.Memory, which this runtime does not implement.
 
+Each document can reuse fresh same-origin script responses across its
+window and workers. The private cache holds at most 32 entries and 4 MiB
+of URLs and source text. HTTP freshness follows
+[http-cache-semantics](https://docs.rs/http-cache-semantics/latest/http_cache_semantics/struct.CachePolicy.html).
+Responses with `Vary` or `Set-Cookie` bypass storage. Stale scripts are
+downloaded again. Each `importScripts()` call evaluates the source even
+on a cache hit. Media requests and licenses use separate paths.
+
 Classic same-origin dedicated workers have separate QuickJS globals.
 They run cooperatively on the receiver thread and share the session's
 memory, network and execution limits. Each document reserves eight isolated

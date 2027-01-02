@@ -21,6 +21,7 @@ fn media_source() {
             .to_string(),
             cookies: Default::default(),
             xhr: Default::default(),
+            scripts: Default::default(),
             presentations: Default::default(),
             client: Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap(),
             handle: rt.handle().clone(),

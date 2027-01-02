@@ -2,6 +2,7 @@
 //! separately from JSON. Never propagate script messages or URLs into logs.
 mod dedicated;
 mod mse;
+mod scripts;
 #[cfg(test)]
 mod wpt;
 mod xhr;
@@ -199,7 +200,12 @@ async fn preflight(
     Ok(())
 }
 
-async fn get(client: &Client, url: Url, origin: Option<&Url>, kind: Resource) -> Result<String> {
+async fn get(
+    client: &Client,
+    url: Url,
+    origin: Option<&Url>,
+    kind: Resource,
+) -> Result<(String, Option<Instant>)> {
     let external_script =
         kind == Resource::ClassicScript && origin.is_some_and(|page| page.origin() != url.origin());
     let mut response = client.get(url).send().await.map_err(|_| Error::Fetch)?;
@@ -223,6 +229,11 @@ async fn get(client: &Client, url: Url, origin: Option<&Url>, kind: Resource) ->
             return Err(Error::ScriptOrigin);
         }
     }
+    let expiry = if kind != Resource::Document && !external_script {
+        scripts::expiry(&response)
+    } else {
+        None
+    };
     let limit = match kind {
         Resource::ClassicScript | Resource::Module => 4 * 1024 * 1024,
         _ => MAX,
@@ -234,7 +245,7 @@ async fn get(client: &Client, url: Url, origin: Option<&Url>, kind: Resource) ->
         }
         body.extend_from_slice(&chunk);
     }
-    String::from_utf8(body).map_err(|_| Error::Invalid)
+    Ok((String::from_utf8(body).map_err(|_| Error::Invalid)?, expiry))
 }
 
 pub(super) async fn start(
@@ -284,7 +295,7 @@ async fn prepare(
         ("at", "1"),
         ("a", id),
     ]);
-    let body = get(&client, lookup.clone(), None, Resource::Document).await?;
+    let (body, _) = get(&client, lookup.clone(), None, Resource::Document).await?;
     let app: Value = serde_json::from_str(body.trim_start().trim_start_matches(")]}'").trim())
         .map_err(|_| Error::Invalid)?;
     if !app["app_id"]
@@ -306,7 +317,7 @@ async fn prepare(
         .chars()
         .take(100)
         .collect();
-    let html = get(&client, page.clone(), None, Resource::Document).await?;
+    let (html, _) = get(&client, page.clone(), None, Resource::Document).await?;
     let (send, mut jobs) = mpsc::channel::<Job>(8);
     let (ready, rx) = oneshot::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -344,6 +355,7 @@ async fn prepare(
                 capabilities,
                 cookies,
                 xhr: Default::default(),
+                scripts: Default::default(),
                 presentations: Default::default(),
                 client,
                 handle,
@@ -504,6 +516,7 @@ struct Host {
     capabilities: String,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
+    scripts: scripts::Cache,
     presentations:
         std::cell::RefCell<std::collections::HashMap<String, Arc<vibecast_mse::Presentation>>>,
     client: Client,
@@ -541,15 +554,24 @@ impl Host {
         if media_url(url.as_str()).is_none() {
             return Err(Error::Invalid);
         }
+        if kind != Resource::Document {
+            if let Some(script) = self.scripts.get(&url) {
+                return Ok(script);
+            }
+        }
         charge(&self.requests.borrow(), 1)?;
-        self.handle.block_on(async {
+        let (body, expiry) = self.handle.block_on(async {
             tokio::time::timeout_at(
                 self.deadline.get().into(),
-                get(&self.client, url, Some(&self.page), kind),
+                get(&self.client, url.clone(), Some(&self.page), kind),
             )
             .await
             .map_err(|_| Error::Limit)?
-        })
+        })?;
+        if let Some(expiry) = expiry {
+            self.scripts.store(url, expiry, &body);
+        }
+        Ok(body)
     }
 }
 
@@ -619,6 +641,7 @@ fn navigate(mut host: Rc<Host>, mut html: String) -> Result<(Rc<Host>, Page, Vec
             capabilities: host.capabilities.clone(),
             cookies: host.cookies.clone(),
             xhr: Default::default(),
+            scripts: Default::default(),
             presentations: Default::default(),
             client: host.client.clone(),
             handle: host.handle.clone(),

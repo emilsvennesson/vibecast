@@ -1154,6 +1154,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_scripts_reuse_only_fresh_responses_within_one_document() {
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const launch = name=>new Promise((resolve,reject)=>{
+              const w=new Worker("main.js",{name});
+              w.onerror=reject;
+              w.onmessage=e=>{w.terminate();resolve(e.data);};
+            });
+            r.media.contentUrl="https://cdn.example/"+(await launch("a"))+(await launch("b"));
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        for (file, policy, body, hits) in [
+            (
+                "main.js",
+                "private, max-age=60",
+                r#"
+              let count=0;
+              importScripts("fresh.js","fresh.js","expired.js","private.js","check.js");
+              importScripts("vary.js","cookie.js","aged.js");
+              postMessage(name+count);
+            "#,
+                2,
+            ),
+            ("fresh.js", "max-age=60", "count++;", 2),
+            ("expired.js", "max-age=0", "count++;", 4),
+            ("private.js", "no-store, max-age=60", "count++;", 4),
+            ("check.js", "no-cache, max-age=60", "count++;", 4),
+        ] {
+            Mock::given(path(format!("/{file}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("cache-control", policy)
+                        .set_body_string(body),
+                )
+                .expect(hits)
+                .mount(&server)
+                .await;
+        }
+        for (file, header, value) in [
+            ("vary.js", "vary", "User-Agent"),
+            ("cookie.js", "set-cookie", "item=value"),
+            ("aged.js", "age", "65"),
+        ] {
+            Mock::given(path(format!("/{file}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("cache-control", "max-age=60")
+                        .insert_header(header, value)
+                        .set_body_string("count++;"),
+                )
+                .expect(4)
+                .mount(&server)
+                .await;
+        }
+        for _ in 0..2 {
+            let session = resolver
+                .prepare("ABCDEF01", &Default::default())
+                .await
+                .unwrap()
+                .session;
+            let result = session
+                .resolve_media(&context(), &load("logical"))
+                .await
+                .unwrap();
+            assert_eq!(
+                result.streams[0].source.as_url().unwrap(),
+                "https://cdn.example/a8b8"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn dedicated_worker_termination_cancels_pending_delivery_and_isolates_requests() {
         let (server,resolver) = fixture(r#"
           const c=cast.framework.CastReceiverContext.getInstance();

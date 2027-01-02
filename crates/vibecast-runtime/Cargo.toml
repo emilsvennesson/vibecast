@@ -16,6 +16,8 @@ vibecast-core = { path = "../vibecast-core" }
 cast-receiver = { path = "../../cast/cast-receiver" }
 vibecast-sdk = { path = "../vibecast-sdk" }
 async-trait.workspace = true
+http.workspace = true
+http-cache-semantics.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
