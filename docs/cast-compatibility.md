@@ -908,7 +908,11 @@ support and changes across periods.
 [Browser emulation](../crates/vibecast-runtime/src/browser.js) provides a
 partial DOM, timers, storage and binary networking. The
 [XHR reader](../crates/vibecast-runtime/src/worker/xhr.rs) delivers binary
-chunks of at most 64 KiB outside JSON. Binary responses (including fetch)
+chunks of at most 64 KiB outside JSON. The queue reuses the network
+buffer for chunks up to that size. Larger chunks are copied into separate
+parts so a queued tail cannot retain the entire response. QuickJS still
+receives its own copy. The ownership test verifies buffer reuse, but no
+user-visible performance gain has been measured. Binary responses (including fetch)
 are capped at 16 MiB, streaming text XHR at 2 MiB and POST bodies at 256 KiB.
 The worker has an 8-second execution budget and a 64 MiB JS heap. Four
 seconds at 20 Mb/s is about 10 MB. Concurrent requests and copies share the
