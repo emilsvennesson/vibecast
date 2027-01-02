@@ -19,6 +19,17 @@ PROFILE = {
     },
 }
 
+SECURE = {
+    **PROFILE,
+    "configuration": {
+        **PROFILE["configuration"],
+        "videoCapabilities": [{**PROFILE["configuration"]["videoCapabilities"][0],
+                               "robustness": "HW_SECURE_DECODE"}],
+        "audioCapabilities": [{"contentType": "audio/mp4;codecs=mp4a.40.2",
+                               "robustness": "SW_SECURE_CRYPTO", "encryptionScheme": "cenc"}],
+    },
+}
+
 PERSISTENT = {
     **PROFILE,
     "configuration": {**PROFILE["configuration"], "persistentState": "required",
@@ -259,6 +270,10 @@ def respond(ws, origin):
             if op["configuration"]["sessionTypes"] == ["persistent-license"]:
                 assert op["configuration"]["persistentState"] == "required"
                 persistent = op["keysId"]
+            elif SECURE in origin.eme_profiles:
+                config = op["configuration"]
+                assert config["videoCapabilities"][0]["robustness"] == "HW_SECURE_DECODE"
+                assert [c["robustness"] for c in config["audioCapabilities"]] == ["SW_SECURE_CRYPTO"]
             keys = keys or op["keysId"]
             reply("error", "AbortError", target="wrong-document")
             reply("done")
@@ -290,4 +305,4 @@ def exercise(cast, origin):
         cast.unregister_handler(channel)
     cast.quit_app()
     wait_for("CDM document teardown", lambda: getattr(origin, "released", False))
-    print("PASS EME launch, out-of-order replies, license rejection, renewal, rotation, reset isolation, recovery and release")
+    print("PASS EME joint robustness, launch, out-of-order replies, license rejection, renewal, rotation, reset isolation, recovery and release")

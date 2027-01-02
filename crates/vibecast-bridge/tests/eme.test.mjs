@@ -363,3 +363,63 @@ test("release during key system negotiation prevents late MediaKeys creation",as
   assert.equal(creations,0);
   assert.equal(frames.length,0);
 });
+
+test("explicit robustness is advertised only as negotiated with the other track",async()=>{
+  const {Adapter,navigator} = fixture({isTypeSupported:type=>/avc1.640028|mp4a/.test(type)});
+  navigator.requestMediaKeySystemAccess = async (_, [candidate]) => {
+    const video = candidate.videoCapabilities.filter(c=>c.robustness === "HW_SECURE_DECODE");
+    const audio = candidate.audioCapabilities.filter(c=>c.robustness === "SW_SECURE_CRYPTO");
+    if (!video.length && audio.length) throw new DOMException("Unsupported","NotSupportedError");
+    const configuration = video.length ? {...candidate,videoCapabilities:video,audioCapabilities:audio} : candidate;
+    return {getConfiguration:()=>configuration};
+  };
+  const offers = await Adapter.profiles(["com.widevine.alpha"]);
+  assert.equal(offers.length,2);
+  const secure = offers.find(p=>p.configuration.videoCapabilities[0].robustness)?.configuration;
+  assert.equal(secure.videoCapabilities.length,1);
+  assert.equal(secure.videoCapabilities[0].robustness,"HW_SECURE_DECODE");
+  assert.equal(secure.audioCapabilities.length,1);
+  assert.equal(secure.audioCapabilities[0].robustness,"SW_SECURE_CRYPTO");
+});
+
+test("creation rejects a narrowed native configuration and releases the reservation",async()=>{
+  const {navigator,command,nativeKeys} = fixture();
+  const video = {contentType:'video/mp4; codecs="avc1.640028"',robustness:"secure",encryptionScheme:"cenc"};
+  const audio = {contentType:'audio/mp4; codecs="mp4a.40.2"'};
+  const configuration = {...profile.configuration,initDataTypes:["cenc","keyids"],
+    videoCapabilities:[video],audioCapabilities:[audio]};
+  let creations = 0;
+  let actual;
+  navigator.requestMediaKeySystemAccess = async () => ({
+    getConfiguration:()=>actual,
+    async createMediaKeys() { creations++; return nativeKeys; },
+  });
+  const create = () => command("createMediaKeys",{...profile,configuration,keysId:2});
+  for (const change of [
+    {initDataTypes:["cenc"]}, {audioCapabilities:[]},
+    {videoCapabilities:[{...video,robustness:""}]},
+    {videoCapabilities:[{...video,encryptionScheme:null}]},
+    {videoCapabilities:[{...video,contentType:'video/mp4; codecs="avc1.640029"'}]},
+  ]) {
+    actual = {...configuration,...change};
+    assert.equal((await create()).value,"NotSupportedError");
+  }
+  assert.equal(creations,0);
+  actual = {...configuration,audioCapabilities:[{...audio,robustness:"",encryptionScheme:null}]};
+  assert.equal((await create()).type,"done");
+  assert.equal(creations,1);
+});
+
+test("unsupported robustness leaves only the default configuration",async()=>{
+  const {Adapter,navigator} = fixture();
+  navigator.requestMediaKeySystemAccess = async (_, [candidate]) => {
+    const defaults = entries => entries.filter(c=>!c.robustness);
+    return {getConfiguration:()=>({...candidate,
+      videoCapabilities:defaults(candidate.videoCapabilities),
+      audioCapabilities:defaults(candidate.audioCapabilities),
+    })};
+  };
+  const offers = await Adapter.profiles(["com.widevine.alpha"]);
+  assert.equal(offers.length,1);
+  assert.ok(offers[0].configuration.videoCapabilities.length);
+});

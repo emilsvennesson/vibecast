@@ -8,9 +8,12 @@ async function rejects(promise,name) {
   throw Error("expected rejection");
 }
 (async () => {
-  const request = navigator.requestMediaKeySystemAccess("example.fixture",[{
-    initDataTypes:["cenc"],videoCapabilities:[{contentType:type,encryptionScheme:"cenc"}],
-  }]);
+  const candidate = {
+    initDataTypes:["cenc"],
+    videoCapabilities:[{contentType:type,encryptionScheme:"cenc",robustness:"HW_SECURE_DECODE"}],
+    audioCapabilities:[{contentType:'audio/mp4; codecs="mp4a.40.2"',robustness:"SW_SECURE_CRYPTO"}],
+  };
+  const request = navigator.requestMediaKeySystemAccess("example.fixture",[candidate]);
   if (!location.search) {
     await rejects(request,"SecurityError");
     if (document.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("policy");
@@ -20,6 +23,12 @@ async function rejects(promise,name) {
   if (!document.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("policy");
   access = await request;
   const copy = access.getConfiguration();
+  if (copy.videoCapabilities[0].robustness !== "HW_SECURE_DECODE" ||
+      copy.audioCapabilities[0].robustness !== "SW_SECURE_CRYPTO") throw Error("profile");
+  // Default video and secure audio were offered separately.
+  await rejects(navigator.requestMediaKeySystemAccess("example.fixture",[
+    {...candidate,videoCapabilities:[{contentType:type}]},
+  ]),"NotSupportedError");
   copy.videoCapabilities.length = 0;
   keys = await access.createMediaKeys();
   if (!(keys instanceof MediaKeys)) throw Error("creation");

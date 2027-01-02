@@ -344,7 +344,22 @@ session support stays empty. Headless adapter tests exercise the registration
 logic with simulated MediaSource and CDM responses. They do not verify
 encrypted HEVC or AV1 decoding on a device.
 Only the codecs returned together by the browser are advertised.
-It requests temporary sessions
+
+For Widevine the adapter also probes the
+[software and hardware robustness levels](https://shaka-project.github.io/shaka-player/docs/api/tutorial-drm-config.html)
+separately. The hardware probe includes software audio, allowing a browser
+to grant secure video alongside a different audio level. Each profile comes
+from one native configuration. The selector never borrows a track from
+another profile. These probes do not set a device security level or promise
+a particular resolution.
+
+Native negotiation can [filter out capabilities](https://www.w3.org/TR/encrypted-media-2/#get-supported-capabilities-for-audio-video-type).
+When creating MediaKeys the adapter checks that all previously selected
+initialization data types, codecs, schemes and robustness values are still
+present. If the native configuration has narrowed, creation rejects with
+`NotSupportedError` and releases the reservation.
+
+The adapter requests temporary sessions
 without persistent state or distinctive identifiers. Downloaded receivers
 share the browser player's web origin, so the adapter declines persistent
 licenses even when the underlying CDM supports them.

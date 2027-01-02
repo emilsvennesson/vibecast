@@ -2525,7 +2525,7 @@ def run(
                 raise SystemExit("eme requires the headless test player")
             import eme
             origin.page = "/eme"
-            origin.eme_profiles = [eme.PROFILE, eme.PERSISTENT]
+            origin.eme_profiles = [eme.PROFILE, eme.SECURE, eme.PERSISTENT]
         elif name in CENC_SCENARIOS:
             if chrome or kodi or android:
                 raise SystemExit(f"{name} requires the headless test player")

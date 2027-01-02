@@ -20,19 +20,36 @@ class BrowserEme {
         [93,120,150,153].map(level => `${entry}.${profile}.L${level}.B0`))),
     ]);
     const audioCapabilities = capabilities("audio", ["mp4a.40.2","opus"]);
-    const candidates = [];
-    if (videoCapabilities.length && audioCapabilities.length)
-      candidates.push({...temporary,videoCapabilities,audioCapabilities});
-    if (audioCapabilities.length) candidates.push({...temporary,audioCapabilities});
-    if (videoCapabilities.length) candidates.push({...temporary,videoCapabilities});
-    if (!candidates.length) return [];
+    if (!videoCapabilities.length && !audioCapabilities.length) return [];
+    const software = ["SW_SECURE_DECODE","SW_SECURE_CRYPTO"];
+    const hardware = ["HW_SECURE_ALL","HW_SECURE_DECODE","HW_SECURE_CRYPTO"];
+    const expand = (caps,levels) => [
+      ...levels.flatMap(robustness=>caps.map(c=>({...c,robustness}))),...caps,
+    ];
     for (const keySystem of systems) {
-      try {
-        const access = await navigator.requestMediaKeySystemAccess(keySystem,candidates);
-        const configuration = access.getConfiguration();
-        if (BrowserEme.temporary(configuration)) profiles.push({keySystem,configuration});
-      } catch {
-        // This player does not offer a supported configuration.
+      // Keep software and hardware probes separate. A CDM may exclude
+      // incompatible capabilities after selecting the first supported one.
+      const groups = keySystem === "com.widevine.alpha" ? [[],software,hardware] : [[]];
+      for (const group of groups) {
+        if (profiles.length === 32) return profiles;
+        const video = expand(videoCapabilities,group);
+        // Secure video may be supported alongside software audio.
+        const audio = expand(audioCapabilities,group === hardware ? [...hardware,...software] : group);
+        const candidates = [];
+        if (video.length && audio.length)
+          candidates.push({...temporary,videoCapabilities:video,audioCapabilities:audio});
+        if (audio.length) candidates.push({...temporary,audioCapabilities:audio});
+        if (video.length) candidates.push({...temporary,videoCapabilities:video});
+        try {
+          const access = await navigator.requestMediaKeySystemAccess(keySystem,candidates);
+          const configuration = access.getConfiguration();
+          if (!BrowserEme.temporary(configuration)) continue;
+          const accepted = [...(configuration.audioCapabilities || []),...(configuration.videoCapabilities || [])];
+          if (group.length && !accepted.some(c=>group.includes(c.robustness))) continue;
+          profiles.push({keySystem,configuration});
+        } catch {
+          // Other robustness levels may still be supported.
+        }
       }
     }
     return profiles;
@@ -41,6 +58,17 @@ class BrowserEme {
   static temporary(config) {
     return config.persistentState === "not-allowed" && config.distinctiveIdentifier === "not-allowed" &&
       config.sessionTypes.length === 1 && config.sessionTypes[0] === "temporary";
+  }
+
+  // Native negotiation may succeed after filtering out an entry that
+  // the receiver already saw in MediaKeySystemAccess.getConfiguration().
+  static granted(request,actual) {
+    return BrowserEme.temporary(actual) &&
+      (request.initDataTypes || []).every(type=>actual.initDataTypes?.includes(type)) &&
+      ["videoCapabilities","audioCapabilities"].every(kind=>(request[kind] || []).every(
+        wanted=>actual[kind]?.some(c=>c.contentType === wanted.contentType &&
+          (c.robustness ?? "") === (wanted.robustness ?? "") &&
+          (c.encryptionScheme ?? null) === (wanted.encryptionScheme ?? null))));
   }
 
   constructor(video, profiles, send) {
@@ -189,7 +217,7 @@ class BrowserEme {
         try {
           const access = await navigator.requestMediaKeySystemAccess(op.keySystem,[op.configuration]);
           if (doc.released) throw invalid();
-          if (!BrowserEme.temporary(access.getConfiguration())) throw unsupported();
+          if (!BrowserEme.granted(op.configuration,access.getConfiguration())) throw unsupported();
           const native = await access.createMediaKeys();
           if (!doc.released) doc.keys.set(keysId,native);
         } catch (error) {
