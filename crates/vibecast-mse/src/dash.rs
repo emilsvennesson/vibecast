@@ -113,9 +113,21 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     if window_start(state) < state.period_start {
         state.period_start = 0.;
     }
+    // A faster track may already contain segments belonging to a future
+    // period. Wait for the other tracks before advertising those starts,
+    // or a refresh can strand cached addresses beyond the new period end.
+    // Keep crossing fragments whole and publish all tails once sealed.
+    let visible_end = if state.ended {
+        f64::INFINITY
+    } else {
+        common_end
+    };
     let starts = periods(state);
     mpd.write_inner_content(|w| {
         for (index, &start) in starts.iter().enumerate() {
+            if start >= visible_end {
+                break;
+            }
             let stop = starts.get(index + 1).copied();
             let start_text = format!("PT{start}S");
             let mut period = w
@@ -129,7 +141,7 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
             period.write_inner_content(|w| {
                 for (kind, track) in &state.tracks {
                     if !track.disabled {
-                        write_track(w, kind, track, start, stop)?;
+                        write_track(w, kind, track, start, stop, visible_end)?;
                     }
                 }
                 Ok(())
@@ -184,6 +196,7 @@ fn write_track(
     track: &Track,
     start: f64,
     stop: Option<f64>,
+    visible_end: f64,
 ) -> std::io::Result<()> {
     // Assign samples to the period containing their start, even when the
     // last frame of the old configuration extends across the boundary.
@@ -196,10 +209,9 @@ fn write_track(
     let scale = f.scale;
     let ticks = |seconds: f64| (seconds * f64::from(scale)).round() as u64;
     let offset = ticks(start);
-    let last = stop.map_or(track.segments.len(), |t| {
-        track
-            .segments
-            .partition_point(|(f, _)| f.start < (t * f64::from(f.scale)).round() as u64)
+    let last = track.segments.partition_point(|(f, _)| {
+        f.start_seconds() < visible_end
+            && stop.is_none_or(|t| f.start < (t * f64::from(f.scale)).round() as u64)
     });
     if first >= last {
         return Ok(());

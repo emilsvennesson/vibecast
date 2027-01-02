@@ -2512,6 +2512,48 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_dash_does_not_publish_audio_into_a_future_video_period() {
+        let source = Presentation::default();
+        for (kind, count) in [("audio", 4), ("video", 2)] {
+            let mut t = track();
+            let init = t.init.as_mut().unwrap();
+            init.media_time = 0;
+            init.scale = 1536;
+            if kind == "video" {
+                init.dimensions = Some((320, 180));
+            }
+            source.0.lock().unwrap().tracks.insert(kind.into(), t);
+            for n in 0..count {
+                source.append(kind, &fragment(n * 3072)).unwrap();
+            }
+        }
+        let manifest =
+            || String::from_utf8(source.read(source.entry()).unwrap().0.to_vec()).unwrap();
+        assert_eq!(source.ranges("audio"), [0., 8.]);
+        assert!(!manifest().contains(r#"<S t="6144""#));
+        {
+            let mut state = source.0.lock().unwrap();
+            let State { tracks, used, .. } = &mut *state;
+            let video = tracks.get_mut("video").unwrap();
+            let mut next = video.init.clone().unwrap();
+            next.dimensions = Some((640, 360));
+            next.description
+                .codecs
+                .push(Codec::Avc1(Default::default()));
+            *used += next.bytes.len();
+            video.initialize(next, used);
+        }
+        source.append("video", &fragment(6144)).unwrap();
+        let mpd = manifest();
+        let (old, new) = mpd.split_once(r#"<Period id="4""#).unwrap();
+        assert!(!old.contains(r#"<S t="6144""#));
+        assert_eq!(new.matches(r#"<S t="6144""#).count(), 2);
+        assert!(!new.contains(r#"<S t="9216""#));
+        source.end().unwrap();
+        assert!(manifest().contains(r#"<S t="9216""#));
+    }
+
+    #[test]
     fn eviction_preserves_the_active_dash_period_across_refreshes() {
         let source = Presentation::default();
         let mut video = track();

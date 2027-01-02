@@ -1316,6 +1316,14 @@ configuration or clock starts a new period at the first retained fragment
 using it. Simultaneous changes share one boundary. Segment URLs distinguish
 configurations so equal tick counts in different time bases still address
 distinct fragments.
+
+While the source is open, the MPD only publishes fragment starts before
+the shortest active track's buffered end. Otherwise an audio fragment at
+19.99 s could appear in a period that a later video switch closes at
+15.015 s. Shaka cached that address and repeatedly requested it after
+the switch. Fragments crossing the cutoff stay whole. End of stream
+releases any remaining tails.
+
 The previous initialization file remains available until its last fragment
 is removed. Each SegmentTimeline uses absolute track timestamps and
 `presentationTimeOffset` maps them to the period. When an AAC frame
