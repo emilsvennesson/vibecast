@@ -198,7 +198,10 @@ async fn preflight(
             .iter()
             .filter_map(|v| v.to_str().ok())
             .flat_map(|v| v.split(','))
-            .any(|v| (!credentialed && v.trim() == "*") || v.trim().eq_ignore_ascii_case(requested))
+            .any(|v| {
+                (!credentialed && requested != "authorization" && v.trim() == "*")
+                    || v.trim().eq_ignore_ascii_case(requested)
+            })
     };
     if !permits(header::ACCESS_CONTROL_ALLOW_METHODS, method)
         || !names
@@ -971,10 +974,17 @@ fn request_headers(fields: &str) -> Result<HeaderMap> {
             {
                 return Err(Error::Invalid);
             }
-        } else if name != header::CONTENT_TYPE && !name.as_str().starts_with("x-") {
+        } else if name != header::AUTHORIZATION
+            && name != header::CONTENT_TYPE
+            && !name.as_str().starts_with("x-")
+        {
             return Err(Error::Invalid);
         }
-        headers.insert(name, value.parse().map_err(|_| Error::Invalid)?);
+        let mut value = header::HeaderValue::from_str(&value).map_err(|_| Error::Invalid)?;
+        if name == header::AUTHORIZATION {
+            value.set_sensitive(true);
+        }
+        headers.insert(name, value);
     }
     Ok(headers)
 }

@@ -272,8 +272,11 @@ impl Requests {
                             }
                             // After a foreign origin redirects across origins, Fetch
                             // serializes the request origin as null for all later hops.
-                            if url.origin() != page && url.origin() != next.origin() {
-                                origin = "null".to_owned();
+                            if url.origin() != next.origin() {
+                                headers.remove(header::AUTHORIZATION);
+                                if url.origin() != page {
+                                    origin = "null".to_owned();
+                                }
                             }
                             if matches!(status, 301..=303) && body.take().is_some() {
                                 headers.remove(header::CONTENT_TYPE);

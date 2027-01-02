@@ -4778,6 +4778,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn authorization_requires_explicit_cors_permission_and_stays_on_origin() {
+        use wiremock::matchers::{header, method};
+        let api = MockServer::start().await;
+        let script = r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const res=await fetch("API/"+r.media.contentId,{
+              method:"POST", headers:{Authorization:"Bearer fixture"}, body:"{}"
+            });
+            if (!res.ok) throw Error();
+            r.media.contentUrl=await res.text();
+            return r;
+          });
+          c.start();
+        "#
+        .replace("API", &api.uri());
+        let (server, resolver) = fixture(&script).await;
+        for (route, allowed) in [
+            ("/blocked", "*"),
+            ("/start", "Authorization"),
+            ("/next", "Authorization"),
+        ] {
+            Mock::given(method("OPTIONS"))
+                .and(path(route))
+                .and(header("access-control-request-headers", "authorization"))
+                .respond_with(
+                    ResponseTemplate::new(204)
+                        .insert_header("access-control-allow-origin", "*")
+                        .insert_header("access-control-allow-methods", "POST")
+                        .insert_header("access-control-allow-headers", allowed),
+                )
+                .expect(1)
+                .mount(&api)
+                .await;
+        }
+        for (route, to) in [
+            ("/start", "/next".to_owned()),
+            ("/next", format!("{}/final", server.uri())),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .and(header("authorization", "Bearer fixture"))
+                .respond_with(
+                    ResponseTemplate::new(307)
+                        .insert_header("access-control-allow-origin", "*")
+                        .insert_header("location", to.as_str()),
+                )
+                .expect(1)
+                .mount(&api)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/final"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("access-control-allow-origin", "*")
+                    .set_body_string("https://cdn.example/movie.mp4"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        assert!(session
+            .resolve_media(&context(), &load("blocked"))
+            .await
+            .is_err());
+        session
+            .resolve_media(&context(), &load("start"))
+            .await
+            .unwrap();
+        let requests = api.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests
+            .iter()
+            .filter(|r| r.method == "OPTIONS")
+            .all(|r| !r.headers.contains_key("authorization")));
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| !r.headers.contains_key("authorization")));
+    }
+
+    #[tokio::test]
     async fn xhr_preserves_query_and_checks_preflight_before_sending_headers() {
         use wiremock::matchers::{header, method};
         let catalog = MockServer::start().await;
