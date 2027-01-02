@@ -284,7 +284,35 @@
     ...el.style,
     getPropertyValue: key => el.style[key] ?? (key === "font-size" ? "16px" : ""),
   });
-  globalThis.HTMLIFrameElement = class extends Element {};
+  // Encrypted media defaults to self. The only child documents the host
+  // executes are sandboxed srcdoc frames with opaque origins.
+  const policyToken = Symbol();
+  class PermissionsPolicy {
+    #origin;
+    constructor(token = null,origin) {
+      if (token !== policyToken) throw TypeError("Illegal constructor");
+      this.#origin = origin;
+    }
+    features() { return ["encrypted-media"]; }
+    allowsFeature(feature,origin = undefined) {
+      if (!arguments.length) throw TypeError("Missing feature");
+      if (String(feature) !== "encrypted-media" || this.#origin === "null") return false;
+      if (origin === undefined) return true;
+      try { return new URL(origin).origin === this.#origin; }
+      catch { return false; }
+    }
+    allowedFeatures() { return this.features().filter(name=>this.allowsFeature(name)); }
+    getAllowlistForFeature(feature) {
+      if (!arguments.length) throw TypeError("Missing feature");
+      return this.allowsFeature(feature) ? [this.#origin] : [];
+    }
+    get [Symbol.toStringTag]() { return "PermissionsPolicy"; }
+  }
+  __exposeMedia(PermissionsPolicy);
+  globalThis.HTMLIFrameElement = class extends Element {
+    #policy = new PermissionsPolicy(policyToken,"null");
+    get permissionsPolicy() { return this.#policy; }
+  };
   globalThis.Image = class Image extends Element { constructor() { super("img"); } };
   globalThis.MediaError = class MediaError {
     constructor(code) {
@@ -342,12 +370,15 @@
     name = name.toLowerCase();
     if (name === "video") return new HTMLVideoElement(name, attrs);
     if (name === "audio") return new HTMLAudioElement(name, attrs);
+    if (name === "iframe") return new HTMLIFrameElement(name, attrs);
     return new Element(name, attrs);
   };
   globalThis.Audio = class Audio extends HTMLAudioElement {
     constructor(src) { super("audio"); if (src) this.src = src; }
   };
   const doc = globalThis.document = new Element("#document");
+  const policy = new PermissionsPolicy(policyToken,location.origin);
+  Object.defineProperty(doc,"permissionsPolicy",{enumerable:true,configurable:true,get:()=>policy});
   const nodes = [doc];
   for (const [parent, name, attrs, text] of JSON.parse(__elements)) {
     const element = create(name, attrs);

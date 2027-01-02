@@ -2122,16 +2122,32 @@ mod tests {
             const c=cast.framework.CastReceiverContext.getInstance();
             c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
               window.privateMarker = true;
+              const policy = document.permissionsPolicy;
+              const feature = "encrypted-media";
+              if (!(policy instanceof PermissionsPolicy) || policy !== document.permissionsPolicy ||
+                  !policy.features().includes(feature) || !policy.allowedFeatures().includes(feature) ||
+                  !policy.allowsFeature(feature,location.href) || policy.allowsFeature(feature,"https://other.example") ||
+                  policy.allowsFeature("unknown") || policy.getAllowlistForFeature(feature)[0] !== location.origin)
+                throw Error("document permissions");
               const frame = document.createElement("iframe");
               frame.sandbox = "allow-scripts";
               frame.srcdoc = `<script>
                 window.onmessage = async e => {
                   if (origin !== "null" || window.privateMarker || parent.privateMarker ||
                       e.source !== parent || e.origin !== e.data.origin || typeof cast !== "undefined") return;
+                  const policy = document.permissionsPolicy;
+                  if (!policy.features().includes("encrypted-media") || policy.allowedFeatures().length ||
+                      policy.allowsFeature("encrypted-media",e.origin) ||
+                      policy.getAllowlistForFeature("encrypted-media").length) {
+                    parent.postMessage({name:"policy mismatch"},"*");
+                    return;
+                  }
                   try { await navigator.requestMediaKeySystemAccess("org.w3.clearkey",[{}]); }
                   catch (error) { parent.postMessage({name:error.name,n:e.data.n},e.origin); }
                 };
               <\/script>`;
+              if (frame.permissionsPolicy !== frame.permissionsPolicy ||
+                  frame.permissionsPolicy.allowsFeature(feature)) throw Error("frame permissions");
               const loaded = new Promise(resolve=>frame.onload=resolve);
               document.body.appendChild(frame);
               await loaded;
