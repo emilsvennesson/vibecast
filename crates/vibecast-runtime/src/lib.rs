@@ -327,6 +327,9 @@ async fn apply(
     origin: &str,
 ) -> Result<Value, MediaResolveError> {
     let player = ctx.playback_controller();
+    if let Some(text) = response["statusText"].as_str() {
+        player.set_application_state(display_text(Some(text)));
+    }
     for (i, action) in response["actions"]
         .as_array()
         .into_iter()

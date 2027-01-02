@@ -49,6 +49,7 @@ type Outbox =
 pub struct Channel {
     pub id: String,
     peers: watch::Receiver<Peers>,
+    status_text: watch::Sender<Option<String>>,
     outbox: Option<(&'static str, Outbox)>,
 }
 
@@ -69,7 +70,18 @@ fn outbound(
         ))
     };
     let mut message = build(data)?;
-    if namespace != ns::MEDIA || cast_proto::checked_size(&message).is_ok() {
+    if cast_proto::checked_size(&message).is_ok() {
+        return Ok(message);
+    }
+    if namespace == ns::RECEIVER && data["type"] == "RECEIVER_STATUS" {
+        if let Some(apps) = data["status"]["applications"].as_array_mut() {
+            for app in apps {
+                app["statusText"] = app["displayName"].clone();
+            }
+        }
+        return build(data);
+    }
+    if namespace != ns::MEDIA {
         return Ok(message);
     }
     if data["type"] == "MEDIA_STATUS" {
@@ -105,6 +117,18 @@ fn outbound(
 }
 
 impl Channel {
+    /// Update the running application's public status. Empty text restores its name.
+    pub fn set_application_state(&self, text: Option<String>) {
+        let text = text.filter(|s| !s.is_empty() && s.len() <= cast_proto::MAX_MESSAGE_SIZE);
+        self.status_text.send_if_modified(|previous| {
+            if *previous == text {
+                return false;
+            }
+            *previous = text;
+            true
+        });
+    }
+
     /// Route one namespace through an ordered session outbox. Retain the
     /// original channel for delivery after the application transforms a message.
     #[must_use]
@@ -248,6 +272,7 @@ pub trait Handler: Send + Sync + 'static {
 struct Session {
     app_id: String,
     app: Application,
+    status_text: watch::Receiver<Option<String>>,
     peers: watch::Sender<Peers>,
 }
 
@@ -297,6 +322,14 @@ pub async fn run<H: Handler>(
                 } else {
                     router.reject(&pending).await;
                 }
+            }
+            // A launch replaces the previous session. Each launch has its own watch
+            // channel so a late callback cannot change the replacement's status.
+            Some(()) = async {
+                router.sessions.values_mut().next()?.status_text.changed().await.ok()
+            } => {
+                let response = router.receiver_status(0);
+                router.broadcast(RECEIVER_0, ns::RECEIVER, &response).await;
             }
             input = router.host.next_input() => router.host.input(input).await,
             event = events.recv() => match event {
@@ -547,8 +580,10 @@ impl<H: Handler> Router<H> {
         }
 
         let (peers, rx) = watch::channel(Peers::new());
+        let (status_tx, mut status_text) = watch::channel(None);
         let channel = Channel {
             id: session_id.clone(),
+            status_text: status_tx,
             peers: rx,
             outbox: None,
         };
@@ -563,11 +598,13 @@ impl<H: Handler> Router<H> {
                 .await;
             return;
         };
+        status_text.borrow_and_update();
         self.sessions.insert(
             session_id,
             Session {
                 app_id: request.app_id,
                 app,
+                status_text,
                 peers,
             },
         );
@@ -592,7 +629,11 @@ impl<H: Handler> Router<H> {
                     display_name: session.app.display_name.clone(),
                     session_id: session_id.clone(),
                     transport_id: session_id.clone(),
-                    status_text: session.app.display_name.clone(),
+                    status_text: session
+                        .status_text
+                        .borrow()
+                        .clone()
+                        .unwrap_or_else(|| session.app.display_name.clone()),
                     namespaces: session
                         .app
                         .namespaces
@@ -684,14 +725,19 @@ impl<H: Handler> Router<H> {
         let Some(handle) = self.connections.get(&conn_id) else {
             return;
         };
-        let Ok(value) = serde_json::to_value(message) else {
+        let Ok(mut value) = serde_json::to_value(message) else {
             return;
         };
-        let _ = handle.send_json(source, dest, namespace, &value).await;
+        if let Ok(frame) = outbound(source, dest, namespace, &mut value) {
+            let _ = handle.send(frame).await;
+        }
     }
 
     async fn broadcast<T: Serialize>(&self, transport: &str, namespace: &str, message: &T) {
-        let Ok(value) = serde_json::to_value(message) else {
+        let Ok(mut value) = serde_json::to_value(message) else {
+            return;
+        };
+        let Ok(frame) = outbound(transport, "*", namespace, &mut value) else {
             return;
         };
         let connection_ids: HashSet<u64> = self
@@ -702,7 +748,7 @@ impl<H: Handler> Router<H> {
             .collect();
         for conn_id in connection_ids {
             if let Some(handle) = self.connections.get(&conn_id) {
-                let _ = handle.send_json(transport, "*", namespace, &value).await;
+                let _ = handle.send(frame.clone()).await;
             }
         }
     }

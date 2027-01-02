@@ -661,7 +661,10 @@
     mediaSource.finishPlay(el,el.paused ? "AbortError" : null);
     if (!sought) fire("timeupdate");
   }
+  // READY can publish state before the host attaches the session channel.
+  let statusText;
   const context = {
+    setApplicationState(text) { statusText = String(text ?? ""); },
     canDisplayType, setLoggerLevel: noop,
     isSystemReady: () => ready,
     getSystemState: () => ready ? "READY" : started ? "STARTING" : "NOT_STARTED",
@@ -744,6 +747,7 @@
   const mediaNamespace = "urn:x-cast:com.google.cast.media";
   const manager = {
     isSystemReady: () => started,
+    setApplicationState: context.setApplicationState,
     getSystemVolume: () => Object.assign(new SystemVolumeData(),caps.volume),
     start(options) {
       context.start(options);
@@ -833,7 +837,11 @@
     return namespaces();
   };
   let result;
-  globalThis.__take = () => JSON.stringify({result, actions, delay: __delay()});
+  globalThis.__take = () => {
+    const response = JSON.stringify({result, actions, statusText, delay: __delay()});
+    statusText = undefined;
+    return response;
+  };
   globalThis.__asyncEvent = (input,bytes,event=JSON.parse(input)) => {
     if (event.type === "eme") __emeEvent(activeElement);
     else __xhrEvent(input,bytes);

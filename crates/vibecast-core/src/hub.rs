@@ -60,7 +60,7 @@ impl SenderChannel for HubSender {
 /// machine instead of letting an app talk directly to a concrete player.
 struct HubPlaybackController {
     tx: mpsc::Sender<HubEvent>,
-    session_id: String,
+    channel: Channel,
 }
 
 #[async_trait]
@@ -87,6 +87,10 @@ impl PlaybackController for HubPlaybackController {
 
     async fn edit_queue(&self, id: i64, edit: QueueOperation) {
         self.send(AppPlaybackCommand::Queue(id, edit)).await;
+    }
+
+    fn set_application_state(&self, text: Option<String>) {
+        self.channel.set_application_state(text);
     }
 
     async fn send_status(&self, delivery: StatusDelivery) {
@@ -129,7 +133,7 @@ impl HubPlaybackController {
         let _ = self
             .tx
             .send(HubEvent::AppPlayback(AppPlaybackEvent {
-                session_id: self.session_id.clone(),
+                session_id: self.channel.id.clone(),
                 command,
             }))
             .await;
@@ -766,7 +770,7 @@ impl Handler for DeviceHub {
         .with_settings(settings)
         .with_playback_controller(Arc::new(HubPlaybackController {
             tx: self.self_tx.clone(),
-            session_id: session_id.clone(),
+            channel: channel.clone(),
         }));
 
         let (app, display_name, icon_url, mut namespaces) = if let Some(registered) = registered {

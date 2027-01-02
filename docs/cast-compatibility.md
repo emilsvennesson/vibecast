@@ -128,6 +128,15 @@ are a shared dependency for custom receivers and Google's default page.
   [receiver v2 migration behavior](https://developers.google.com/cast/docs/migrate_v2/receiver)
   separately from CAF.
 
+[setApplicationState](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverContext#setApplicationState)
+updates RECEIVER_STATUS for connected and joining senders. CAF and legacy
+receivers share the same session-scoped value. READY can publish text before
+the session channel is attached. Clearing the text restores the registered
+app name. Downloaded receivers use the same URL filter as media titles.
+If JSON escaping and the Cast envelope take an update over the frame limit,
+the router falls back to the app name for that response. The two-sender
+load fixture verifies recovery on the next update.
+
 The [sender object](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system.Sender)
 now reports the user agent supplied by the sender's application CONNECT.
 Each virtual connection keeps its own value, independently of the configured

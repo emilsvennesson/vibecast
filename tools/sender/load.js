@@ -43,6 +43,7 @@ player.addEventListener("REQUEST_LOAD", e => { loadSender = e.senderId; });
 context.addEventListener(cast.framework.system.EventType.READY, () => {
   app = context.getApplicationData();
   initialVolume = legacy.getSystemVolume().level;
+  context.setApplicationState("Waiting for media");
 });
 player.setMessageInterceptor("LOAD", request => {
   if (request.media.contentId === "rejected") return reject(ErrorType.LOAD_FAILED);
@@ -60,6 +61,7 @@ player.setMessageInterceptor("LOAD", request => {
         request.currentTime !== 0 ||
         media.contentId !== "second") throw Error();
   } else if ("currentTime" in request || media.contentId !== "first") throw Error();
+  context.setApplicationState("Opening " + media.contentId);
   media.metadata.title = "Received " + media.contentId;
   request.resolved = true;
   return request;
@@ -141,11 +143,13 @@ context.start({supportedCommands:Command.PAUSE, enforceSupportedCommands:true,
 
 let seeks = 0;
 player.setMessageInterceptor("PAUSE", request => {
+  context.setApplicationState("");
   player.addSupportedMediaCommands(Command.SEEK);
   return request;
 });
 player.setMessageInterceptor("PLAY", request => {
   if (breaks.getBreakById("mid") && !breaks.removeBreakById("mid")) throw Error();
+  cast.receiver.CastReceiverManager.getInstance().setApplicationState("Resumed");
   player.removeSupportedMediaCommands(Command.SEEK, false);
   return request;
 });
@@ -160,9 +164,12 @@ player.setMessageInterceptor("SEEK", async request => {
 player.addEventListener("REQUEST_GET_STATUS", ({requestData:r,senderId}) => {
   switch (r.customData?.delivery) {
     case "target":
+      // JSON escaping takes the status beyond the Cast frame budget.
+      context.setApplicationState('"'.repeat(34000));
       player.sendStatus(senderId,r.requestId,false,{delivery:"target"},true);
       break;
     case "all":
+      context.setApplicationState("Active");
       player.broadcastStatus(true,r.requestId,{delivery:"all"});
       break;
     case "error":

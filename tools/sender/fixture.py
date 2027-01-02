@@ -1433,11 +1433,14 @@ def exercise_delivery(cast, peer):
         private = media_request(peer, "GET_STATUS", customData={"delivery": "target"})["status"][0]
         assert "media" not in private and "media" not in private["items"][0]
         assert private["customData"]["delivery"] == "target"
+        wait_for("oversized status fallback", lambda: cast.status.status_text ==
+                 peer.status.status_text == cast.status.display_name, 4)
         error = media_request(peer, "GET_STATUS", "INVALID_REQUEST", customData={"delivery": "error"})
         assert error["reason"] == "APP_ERROR" and error["customData"]["delivery"] == "error"
         public = media_request(peer, "GET_STATUS", customData={"delivery": "all"})["status"][0]
         assert "items" not in public and "media" in public
         wait_for("receiver broadcast", lambda: "all" in observed)
+        wait_for("status recovery", lambda: cast.status.status_text == peer.status.status_text == "Active")
         assert observed == ["all"]
     finally:
         cast.unregister_handler(observer)
@@ -1448,6 +1451,8 @@ def exercise_load(cast, origin, cast_port, player):
         origin.volume_commands = []
         cast.set_volume(0.75)
     launch(cast, IDS["default"])
+    wait_for("ready status text", lambda: cast.status.status_text == "Waiting for media")
+    app_name = cast.status.display_name
     def check_error(reply):
         assert reply["reason"] == "NOT_AVAILABLE_IN_REGION"
         assert reply["severity"] == 1 and reply["detailedErrorCode"] == 100
@@ -1526,6 +1531,8 @@ def exercise_load(cast, origin, cast_port, player):
             status = media_request(peer, "GET_STATUS")
             current = status["status"][0]
             assert current["media"]["contentId"] == item
+            assert cast.status.status_text == peer.status.status_text == "Opening " + item
+            assert cast.status.display_name == peer.status.display_name == app_name
             assert current["customData"]["senderCount"] == 2
             assert current["customData"]["disconnected"] == int(item == "second")
             if item == "first":
@@ -1549,6 +1556,7 @@ def exercise_load(cast, origin, cast_port, player):
                 assert denied["reason"] == "NOT_SUPPORTED"
                 assert current["customData"]["seeks"] == 0
                 media_request(peer, "PAUSE")
+                wait_for("default status text", lambda: cast.status.status_text == peer.status.status_text == app_name)
                 wait_for("updated sender commands", lambda: mc.status.supported_media_commands == 3)
                 changed = media_request(peer, "SEEK", currentTime=30)["status"][0]
                 assert changed["currentTime"] == 12 and changed["customData"]["seeks"] == 1
@@ -1567,6 +1575,7 @@ def exercise_load(cast, origin, cast_port, player):
                 check_error(media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=44))
                 media_request(peer, "SEEK", "INVALID_REQUEST", currentTime=45)
                 media_request(peer, "PLAY")
+                wait_for("legacy status text", lambda: cast.status.status_text == peer.status.status_text == "Resumed")
                 cleared = media_request(cast, "GET_STATUS")["status"][0]
                 assert cleared["supportedMediaCommands"] == 1
                 assert "breakStatus" not in cleared and not cleared["customData"]["promo"]
