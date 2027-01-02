@@ -13,7 +13,8 @@ The first invocation fetches a pinned sparse checkout of the upstream
 [Web Platform Tests](https://github.com/web-platform-tests/wpt/tree/2aa891eb3024f058cba64dd21b947b49320ecafd/media-source)
 into `target/wpt/`. The checkout includes upstream licenses and fixtures.
 Use `--checkout PATH` for a dedicated sparse checkout at the same revision.
-The runner adds missing fixture directories to its sparse checkout.
+The runner adds missing fixture directories and checks out three shared
+clips from `media/` without downloading the full WPT media collection.
 
 A loopback server supplies upstream scripts and media. Each document runs
 in a fresh QuickJS receiver using the production initialization path with
@@ -25,7 +26,9 @@ nonzero if any page fails, cannot start or has incomplete results. The
 Rust test stays ignored in ordinary offline Cargo runs.
 
 The default run discovers HTML testharness pages recursively and generates
-window wrappers for .window.js and .any.js. This is a compatibility probe.
+window wrappers for .window.js and .any.js. The .any.js wrapper provides
+WPT's window variant of `GLOBAL`. The IDL harness checks exposure in the
+receiver's Window realm. This is a compatibility probe.
 It excludes visual reftests, worker variants and the HTTPS WPT server.
 
 The default mode uses FFprobe on PATH to drive pending playback tests.

@@ -32,6 +32,13 @@ def checkout(path):
     dependencies = ["interfaces", "service-workers/service-worker/resources", "encrypted-media/util"]
     if any(not (path / dep).exists() for dep in dependencies):
         subprocess.run(["git", "sparse-checkout", "add", *dependencies], cwd=path, check=True)
+    # A few tests use shared clips outside media-source. Avoid downloading
+    # the entire WPT media collection for those three resources.
+    clips = ["media/white.mp4", "media/white.webm", "media/iamf_alternating_sine_waves_stereo.mp4"]
+    missing = [clip for clip in clips if not (path / clip).exists()]
+    if missing:
+        subprocess.run(["git", "checkout-index", "--ignore-skip-worktree-bits", "--", *missing],
+                       cwd=path, check=True)
 
 
 class Fixture(SimpleHTTPRequestHandler):
