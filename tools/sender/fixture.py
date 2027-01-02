@@ -23,7 +23,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect as websocket
 from websockets.sync.server import serve
 
-from sender import IDS, MEDIA, VIAPLAY, connect, launch, send, wait_for
+from sender import IDS, MEDIA, MSE_SCENARIOS, VIAPLAY, connect, launch, send, wait_for
 
 
 def silence(seconds=60):
@@ -1704,7 +1704,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
-    if name in ("mse", "mse-switch", "mse-hevc", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"):
+    if name in MSE_SCENARIOS:
         import mse
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1926,8 +1926,9 @@ def run(
         origin.rate_switch = name == "mse-rate"
         origin.worker = name == "mse-worker"
         origin.webm = name == "mse-webm"
-        origin.hevc = name == "mse-hevc"
-        origin.vp9 = name in ("mse-vp9", "mse-webm")
+        origin.high_codec = {
+            "mse-av1": "av1", "mse-hevc": "hevc", "mse-vp9": "vp9", "mse-webm": "vp9",
+        }.get(name, "h264")
         origin.gaps = {} if name in ("gap", "gapless", "mse-audio") else None
         origin.seconds = 7 if name == "gapless" else 2
         origin.root = f"http://127.0.0.1:{origin.server_port}"
@@ -1945,11 +1946,11 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name in ("mse", "mse-switch", "mse-hevc", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"):
+        if name in MSE_SCENARIOS:
             import mse
             origin.page = "/mse"
             mse.generate(stack, origin, name in ("mse-window", "mse-seek"),
-                         name in ("mse-worker", "mse-mux"), name in ("mse-switch", "mse-hevc", "mse-vp9", "mse-webm", "mse-audio"))
+                         name in ("mse-worker", "mse-mux"), origin.high_codec != "h264" or name in ("mse-switch", "mse-audio"))
         elif name == "live" and (chrome or kodi):
             origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"
@@ -2100,6 +2101,11 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
         ws = stack.enter_context(
             websocket(f"ws://127.0.0.1:{bridge}/player", proxy=None)
         )
+        video = ["h264"]
+        if origin and origin.high_codec != "h264":
+            video.append(origin.high_codec)
+            if origin.high_codec == "hevc":
+                video.extend(["hevc-main", "hevc-main10"])
         codecs = ["aac", "opus"]
         if origin and origin.webm:
             codecs.append("vorbis")
@@ -2115,8 +2121,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                         "capabilities": {
                             "platform": "android",
                             **({"audioCodecs": codecs} if origin and hasattr(origin, "fragments") else {}),
-                            **({"videoCodecs": ["h264", "hevc", "hevc-main", "hevc-main10"]} if origin and origin.hevc else {}),
-                            **({"videoCodecs": ["h264", "vp9"]} if origin and origin.vp9 else {}),
+                            **({"videoCodecs": video} if origin and hasattr(origin, "fragments") else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],
                         },

@@ -203,12 +203,18 @@ context.addCustomMessageListener(namespace,async event=>{
       if (event.data.duration) source.duration = event.data.duration;
       URL.revokeObjectURL(url);
       step = "types";
-      if (event.data.expectVp9 != null &&
-          (MediaSource.isTypeSupported('video/mp4; codecs="vp09.00.30.08"') !== event.data.expectVp9 ||
+      if (event.data.checkCodecs &&
+          (MediaSource.isTypeSupported('video/mp4; codecs="vp09.00.30.08"') !== (event.data.highCodec === "vp9") ||
            MediaSource.isTypeSupported("video/webm") ||
-           MediaSource.isTypeSupported('video/webm; codecs="vp9"') !== event.data.expectVp9 ||
+           MediaSource.isTypeSupported('video/webm; codecs="vp9"') !== (event.data.highCodec === "vp9") ||
            MediaSource.isTypeSupported('video/webm; codecs="vp8"')))
         throw Error("VP9 capability mismatch");
+      if (event.data.checkCodecs &&
+          (MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.10"') !== (event.data.highCodec === "av1") ||
+           MediaSource.isTypeSupported('video/mp4; codecs="av01.0.00M.10.0.110.09.16.09.0"') !== (event.data.highCodec === "av1") ||
+           MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.10.0"') ||
+           MediaSource.isTypeSupported('video/mp4; codecs="av01.0.05M.12"')))
+        throw Error("AV1 capability mismatch");
       const types = event.data.tracks.length === 1 ? ['video/mp4; codecs="mp4a.40.2, avc1.42c01e"']
         : ['video/mp4; codecs="avc1.42c01e"','audio/mp4; codecs="mp4a.40.2"'];
       // A receiver can omit the codecs parameter and rely on the MP4 init.
@@ -240,8 +246,11 @@ context.addCustomMessageListener(namespace,async event=>{
         // A type change resets the parser, including an incomplete box.
         await append(buffer,new Uint8Array([0,0,0]));
         const vp9 = event.data.webm ? "video/webm" : 'video/mp4; codecs="vp09.00.30.08"';
-        const videoType = event.data.hevc ? 'video/mp4; codecs="hvc1.2.4.L63.90"' :
-          event.data.vp9 ? vp9 : type;
+        const videoType = {
+          av1: 'video/mp4; codecs="av01.0.05M.10"',
+          hevc: 'video/mp4; codecs="hvc1.2.4.L63.90"',
+          vp9,
+        }[event.data.highCodec] ?? type;
         buffer.changeType(i === 0 ? videoType : type);
         if (buffer.mode !== mode || buffer.buffered.end(0) !== before) throw Error("lost buffered data");
       }
@@ -466,7 +475,7 @@ context.addCustomMessageListener(namespace,async event=>{
       other.removeSourceBuffer(picture);
       step = "multiplexed WebM";
       const combined = 'video/webm; codecs="opus, vp9"';
-      if (MediaSource.isTypeSupported(combined) !== event.data.vp9 ||
+      if (MediaSource.isTypeSupported(combined) !== (event.data.highCodec === "vp9") ||
           MediaSource.isTypeSupported('video/webm; codecs="vp8,opus"'))
         throw Error("multiplexed codec capabilities");
       if (event.data.webm) {

@@ -152,89 +152,119 @@ fn avc_and_hevc_sample_entries_survive_dash_packaging() {
         ("hev1", "yuv420p10le", "hev1.2.4.L30.90"),
         ("avc3", "yuv420p", "avc3.64000a"),
     ] {
-        let mut cmd = std::process::Command::new("ffmpeg");
-        cmd.args([
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=size=128x96:rate=24",
-            "-t",
-            "1",
-        ]);
-        if tag == "avc3" {
-            cmd.args(["-c:v", "libx264"]);
+        let encoder = if tag == "avc3" {
+            &["-c:v", "libx264"][..]
         } else {
-            cmd.args(["-c:v", "libx265", "-x265-params", "log-level=error:pools=1"]);
+            &["-c:v", "libx265", "-x265-params", "log-level=error:pools=1"]
+        };
+        video(tag, pixel_format, codec, encoder);
+    }
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libsvtav1"]
+fn av1_sample_entries_survive_dash_packaging() {
+    let encoder = [
+        "-c:v",
+        "libsvtav1",
+        "-preset",
+        "12",
+        "-svtav1-params",
+        "lp=2",
+    ];
+    video("av01", "yuv420p", "av01.0.00M.08", &encoder);
+    let mut color = encoder.to_vec();
+    color.extend([
+        "-vf",
+        "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+    ]);
+    video(
+        "av01",
+        "yuv420p10le",
+        "av01.0.00M.10.0.110.09.16.09.0",
+        &color,
+    );
+}
+
+fn video(tag: &str, pixel_format: &str, codec: &str, encoder: &[&str]) {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args([
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=128x96:rate=24",
+        "-t",
+        "1",
+    ]);
+    cmd.args(encoder);
+    let output = cmd
+        .args([
+            "-pix_fmt",
+            pixel_format,
+            "-tag:v",
+            tag,
+            "-g",
+            "12",
+            "-movflags",
+            "+empty_moov+frag_keyframe+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let expected = frames(&output.stdout);
+    assert_eq!(
+        expected
+            .split(|&b| b == b'\n')
+            .filter(|l| l.starts_with(b"0,"))
+            .count(),
+        24
+    );
+    for kind in ["video", "mux"] {
+        let player = |entry: &str, max_width, hevc_profiles| {
+            Presentation::with_mp4_video_limits(vibecast_mse::Mp4VideoLimits {
+                sample_entries: vec![entry.into()],
+                hevc_profiles,
+                max_width,
+                max_height: 96,
+            })
+        };
+        for unsupported in [player("vp09", 128, 0), player(tag, 127, 0)] {
+            assert!(unsupported.append(kind, &output.stdout).is_none());
+            assert!(unsupported.track_info("video").is_none());
         }
-        let output = cmd
-            .args([
-                "-pix_fmt",
-                pixel_format,
-                "-tag:v",
-                tag,
-                "-g",
-                "12",
-                "-movflags",
-                "+empty_moov+frag_keyframe+default_base_moof",
-                "-f",
-                "mp4",
-                "pipe:1",
-            ])
-            .output()
+        if tag == "hev1" {
+            let main_only = player(tag, 128, 1 << 1);
+            assert!(main_only.append(kind, &output.stdout).is_none());
+            assert!(main_only.track_info("video").is_none());
+        }
+        let source = player(tag, 128, if tag == "hev1" { 1 << 2 } else { 1 << 1 });
+        for chunk in output.stdout.chunks(997) {
+            source
+                .append(kind, chunk)
+                .unwrap_or_else(|| panic!("{tag} {kind}"));
+        }
+        source.end().unwrap();
+        assert_eq!(source.video_dimensions(0.5), Some((128, 96)));
+        let mpd = source.read(source.entry()).unwrap().0;
+        let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+        let rep = doc
+            .descendants()
+            .find(|n| n.has_tag_name("Representation"))
             .unwrap();
+        assert_eq!(rep.attribute("codecs"), Some(codec));
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            frames(&representation_bytes(&source, rep)) == expected,
+            "{tag} {kind}"
         );
-        let expected = frames(&output.stdout);
-        assert_eq!(
-            expected
-                .split(|&b| b == b'\n')
-                .filter(|l| l.starts_with(b"0,"))
-                .count(),
-            24
-        );
-        for kind in ["video", "mux"] {
-            let player = |entry: &str, max_width, hevc_profiles| {
-                Presentation::with_mp4_video_limits(vibecast_mse::Mp4VideoLimits {
-                    sample_entries: vec![entry.into()],
-                    hevc_profiles,
-                    max_width,
-                    max_height: 96,
-                })
-            };
-            for unsupported in [player("vp09", 128, 0), player(tag, 127, 0)] {
-                assert!(unsupported.append(kind, &output.stdout).is_none());
-                assert!(unsupported.track_info("video").is_none());
-            }
-            if tag == "hev1" {
-                let main_only = player(tag, 128, 1 << 1);
-                assert!(main_only.append(kind, &output.stdout).is_none());
-                assert!(main_only.track_info("video").is_none());
-            }
-            let source = player(tag, 128, if tag == "hev1" { 1 << 2 } else { 1 << 1 });
-            for chunk in output.stdout.chunks(997) {
-                source
-                    .append(kind, chunk)
-                    .unwrap_or_else(|| panic!("{tag} {kind}"));
-            }
-            source.end().unwrap();
-            assert_eq!(source.video_dimensions(0.5), Some((128, 96)));
-            let mpd = source.read(source.entry()).unwrap().0;
-            let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
-            let rep = doc
-                .descendants()
-                .find(|n| n.has_tag_name("Representation"))
-                .unwrap();
-            assert_eq!(rep.attribute("codecs"), Some(codec));
-            assert!(
-                frames(&representation_bytes(&source, rep)) == expected,
-                "{tag} {kind}"
-            );
-        }
     }
 }
 

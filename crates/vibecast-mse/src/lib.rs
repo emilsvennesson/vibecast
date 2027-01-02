@@ -9,6 +9,7 @@ mod payload;
 mod remux;
 mod timing;
 mod trim;
+mod video;
 mod webm;
 use bytes::{Bytes, BytesMut};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
@@ -155,46 +156,6 @@ impl Fragment {
     }
 }
 
-fn supports_hevc(c: &mp4_atom::Hvcc, profiles: u32) -> bool {
-    if profiles == 0 {
-        return true;
-    }
-    if c.general_profile_space != 0 || c.chroma_format_idc != 1 {
-        return false;
-    }
-    let compatible = u32::from_be_bytes(c.general_profile_compatibility_flags).reverse_bits()
-        | (1 << c.general_profile_idc);
-    let allowed = compatible & profiles;
-    let depth = c.bit_depth_luma_minus8.max(c.bit_depth_chroma_minus8);
-    (allowed & (1 << 1) != 0 && depth == 0) || (allowed & (1 << 2) != 0 && depth <= 2)
-}
-
-// ISO/IEC 14496-15 Annex E numbers compatibility flags from the most
-// significant bit and omits trailing zero constraint bytes.
-fn hevc_codec(tag: &str, c: &mp4_atom::Hvcc) -> Option<String> {
-    let space = ["", "A", "B", "C"].get(usize::from(c.general_profile_space))?;
-    let profile = c.general_profile_idc;
-    let flags = u32::from_be_bytes(c.general_profile_compatibility_flags).reverse_bits();
-    let tier = if c.general_tier_flag { 'H' } else { 'L' };
-    let level = c.general_level_idc;
-    let mut name = format!("{tag}.{space}{profile}.{flags:X}.{tier}{level}");
-    let mut constraints = &c.general_constraint_indicator_flags[..];
-    while let Some(rest) = constraints.strip_suffix(&[0]) {
-        constraints = rest;
-    }
-    for byte in constraints {
-        name.push_str(&format!(".{byte:02X}"));
-    }
-    Some(name)
-}
-
-fn avc_codec(tag: &str, c: &mp4_atom::Avcc) -> String {
-    format!(
-        "{tag}.{:02x}{:02x}{:02x}",
-        c.avc_profile_indication, c.profile_compatibility, c.avc_level_indication
-    )
-}
-
 impl Init {
     fn parse(kind: &str, moov: Moov) -> Option<Self> {
         let [track] = moov.trak.as_slice() else {
@@ -218,12 +179,6 @@ impl Init {
             return None;
         }
         let mut dimensions = None;
-        let vp_codec = |name: &str, config: &mp4_atom::VpcC| {
-            format!(
-                "{name}.{:02}.{:02}.{:02}",
-                config.profile, config.level, config.bit_depth
-            )
-        };
         let codec = match (kind, track.mdia.minf.stbl.stsd.codecs.as_slice()) {
             ("audio", [Codec::Opus(a)])
                 if scale == 48000
@@ -263,29 +218,10 @@ impl Init {
                     _ => return None,
                 }
             }
-            ("video", [Codec::Vp08(v)]) => {
-                dimensions = Some((v.visual.width, v.visual.height));
-                vp_codec("vp08", &v.vpcc)
-            }
-            ("video", [Codec::Vp09(v)]) => {
-                dimensions = Some((v.visual.width, v.visual.height));
-                vp_codec("vp09", &v.vpcc)
-            }
-            ("video", [Codec::Avc1(v)]) => {
-                dimensions = Some((v.visual.width, v.visual.height));
-                avc_codec("avc1", &v.avcc)
-            }
-            ("video", [Codec::Avc3(v)]) => {
-                dimensions = Some((v.visual.width, v.visual.height));
-                avc_codec("avc3", &v.avcc)
-            }
-            ("video", [Codec::Hvc1(v)]) if v.lhvc.is_none() => {
-                dimensions = Some((v.visual.width, v.visual.height));
-                hevc_codec("hvc1", &v.hvcc)?
-            }
-            ("video", [Codec::Hev1(v)]) if v.lhvc.is_none() => {
-                dimensions = Some((v.visual.width, v.visual.height));
-                hevc_codec("hev1", &v.hvcc)?
+            ("video", [entry]) => {
+                let visual = entry.visual()?;
+                dimensions = Some((visual.width, visual.height));
+                video::codec_string(entry)?
             }
             _ => return None,
         };
@@ -314,6 +250,7 @@ impl Init {
         // requiring a new decoder configuration at the player.
         let mut description = track.mdia.minf.stbl.stsd.clone();
         match &mut description.codecs[0] {
+            Codec::Av01(v) => v.btrt = None,
             Codec::Avc1(v) => v.btrt = None,
             Codec::Avc3(v) => v.btrt = None,
             Codec::Hev1(v) => v.btrt = None,
@@ -361,7 +298,7 @@ impl Init {
                 Codec::Hev1(v) => Some(&v.hvcc),
                 _ => None,
             };
-            if hvcc.is_some_and(|c| !supports_hevc(c, limits.hevc_profiles)) {
+            if hvcc.is_some_and(|c| !video::supports_hevc(c, limits.hevc_profiles)) {
                 return None;
             }
             let (tag, _) = self.codec.split_once('.')?;
@@ -1342,26 +1279,6 @@ impl Presentation {
 mod tests {
     use super::*;
     use mp4_atom::{Encode, Tfdt, Tfhd, Traf, Trun, TrunSamples};
-
-    #[test]
-    fn hevc_compatibility_cannot_override_depth_or_chroma_limits() {
-        let mut config = mp4_atom::Hvcc {
-            general_profile_idc: 1,
-            general_profile_compatibility_flags: [0x60, 0, 0, 0],
-            chroma_format_idc: 1,
-            ..Default::default()
-        };
-        assert!(supports_hevc(&config, 1 << 1));
-        assert!(supports_hevc(&config, 1 << 2));
-        config.bit_depth_chroma_minus8 = 2;
-        assert!(!supports_hevc(&config, 1 << 1));
-        assert!(supports_hevc(&config, 1 << 2));
-        config.bit_depth_luma_minus8 = 4;
-        assert!(!supports_hevc(&config, 1 << 2));
-        config.bit_depth_luma_minus8 = 2;
-        config.chroma_format_idc = 3;
-        assert!(!supports_hevc(&config, 1 << 2));
-    }
 
     fn track() -> Track {
         Track {

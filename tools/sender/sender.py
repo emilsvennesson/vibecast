@@ -16,6 +16,12 @@ VIAPLAY = "urn:x-cast:tv.viaplay.chromecast"
 IDS = {"viaplay": "6313CF39", "default": "CC1AD845"}
 
 
+MSE_SCENARIOS = (
+    "mse", "mse-switch", "mse-hevc", "mse-av1", "mse-vp9", "mse-webm",
+    "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek",
+)
+
+
 def wait_for(label, check, timeout=12):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
@@ -99,7 +105,7 @@ def main():
     test = sub.add_parser("test")
     test.add_argument(
         "scenario",
-        choices=[*IDS, "custom", "reference", "queue", "controls", "vast", "live", "stitched", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-hevc", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek", "gap", "gapless"],
+        choices=[*IDS, "custom", "reference", "queue", "controls", "vast", "live", "stitched", "tracks", "load", "cloud", "ads", "blob", *MSE_SCENARIOS, "gap", "gapless"],
         nargs="?",
     )
     test.add_argument(
@@ -218,7 +224,7 @@ def main():
             run(
                 name,
                 args.chrome,
-                args.dynamic or name in ("custom", "reference", "tracks", "load", "cloud", "ads", "blob", "mse", "mse-switch", "mse-hevc", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"),
+                args.dynamic or name in ("custom", "reference", "tracks", "load", "cloud", "ads", "blob", *MSE_SCENARIOS),
                 args.cors,
                 args.reference,
                 args.android,

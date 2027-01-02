@@ -476,6 +476,11 @@
       if (token === "mp4a" && ["69","6b"].includes(parts[1])) token = "mp3";
       if (token === "mp4a" && parts[1] === "a5") token = "ac-3";
       if (token === "mp4a" && parts[1] === "a6") token = "ec-3";
+      if (token === "av01" && parts.length > 1) {
+        const av1 = /^av01\.([0-2])\.(0\d|1\d|2[0-3]|31)([mh])\.(08|10|12)(?:\.[01]\.(?:000|100|11[0-2])\.\d{2}\.\d{2}\.\d{2}\.[01])?$/.exec(parts.join("."));
+        if (!av1 || (av1[3] === "h" && Number(av1[2]) < 8) ||
+            (av1[4] === "12" && av1[1] !== "2")) return false;
+      }
       if (codecs[token] === "hevc" && hevcProfiles && parts.length > 1) {
         if (!/^(?:[0-9]|[12]\d|3[01])$/.test(parts[1]) || !/^[\da-f]{1,8}$/.test(parts[2])) return false;
         const compatible = (1 << Number(parts[1])) | parseInt(parts[2],16);

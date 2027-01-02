@@ -98,13 +98,18 @@ def generate(stack, origin, rolling, muxed, switch):
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=44100",
                 "-frames:a", "40", "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "pipe:1",
             ], timeout=20)
-        if origin.hevc:
+        if origin.high_codec == "av1":
+            command = command[:command.index("-c:v")] + [
+                "-c:v", "libsvtav1", "-preset", "12", "-svtav1-params", "lp=2",
+                "-pix_fmt", "yuv420p10le", "-g", "60", "-c:a", "aac", "-dash_segment_type", "mp4",
+            ]
+        if origin.high_codec == "hevc":
             command = command[:command.index("-c:v")] + [
                 "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
                 "-x265-params", "log-level=error:pools=2:bframes=0:scenecut=0",
                 "-tag:v", "hvc1", "-g", "60", "-c:a", "aac",
             ]
-        if origin.vp9:
+        if origin.high_codec == "vp9":
             command = command[:command.index("-c:v")] + [
                 "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
                 "-lag-in-frames", "0", "-g", "60", "-c:a", "aac", "-dash_segment_type", "mp4",
@@ -207,10 +212,9 @@ def exercise(cast, origin, player, recover):
         if origin.webm and last:
             request["tracks"][0] = [n.replace(".m4s", ".webm") for n in request["tracks"][0]]
         request["webm"] = origin.webm
-        request["vp9"] = origin.vp9
-        request["hevc"] = origin.hevc
+        request["highCodec"] = origin.high_codec
         if not player:
-            request["expectVp9"] = origin.vp9
+            request["checkCodecs"] = True
             request["extraAudio"] = origin.rate_switch
             if origin.rate_switch:
                 # A flushed encoder can emit an additional packet.
@@ -457,7 +461,7 @@ def exercise(cast, origin, player, recover):
             mc.seek(time_s)
             wait_for("seek across periods", lambda: abs(mc.status.current_time - time_s) < 1)
             check_sizes(sizes)
-        reopen = origin.vp9
+        reopen = origin.high_codec == "vp9"
         channel = send(cast, "urn:x-cast:test.fragments", {"decoderFailure": True, "reopen": reopen})
         try:
             wait_for("receiver ready for decoder error", lambda: bool(channel.received))
@@ -670,9 +674,12 @@ def inspect_switch(origin):
                 ], input=data, timeout=20))["packets"]
                 audio.append([p["pts"] - priming for p in packets])
                 continue
-            if origin.hevc and i:
+            if origin.high_codec == "av1" and i:
+                assert rep.attrib["codecs"].startswith("av01.0."), rep.attrib
+                assert rep.attrib["codecs"].split(".")[3] == "10", rep.attrib
+            if origin.high_codec == "hevc" and i:
                 assert rep.attrib["codecs"].startswith("hvc1.2.4.L"), rep.attrib
-            if origin.vp9 and i:
+            if origin.high_codec == "vp9" and i:
                 assert rep.attrib["codecs"].startswith("vp09.00."), rep.attrib
                 assert rep.attrib["codecs"].endswith(".08"), rep.attrib
             configs.append(urls[0])
@@ -681,9 +688,8 @@ def inspect_switch(origin):
                 "ffprobe", "-v", "error", "-show_frames", "-show_entries",
                 "frame=width,height,pts_time:stream=codec_name,pix_fmt", "-of", "json", "pipe:0",
             ], input=data, timeout=20))
-            high_codec = "hevc" if origin.hevc else "vp9" if origin.vp9 else "h264"
-            assert decoded["streams"][0]["codec_name"] == (high_codec if i else "h264")
-            if origin.hevc and i:
+            assert decoded["streams"][0]["codec_name"] == (origin.high_codec if i else "h264")
+            if origin.high_codec in ("hevc", "av1") and i:
                 assert decoded["streams"][0]["pix_fmt"] == "yuv420p10le"
             frames = decoded["frames"]
             fps = (24, 30)[i]

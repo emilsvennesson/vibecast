@@ -3,7 +3,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   const mediaBytes = __mediaBytes;
   delete globalThis.__mediaBytes;
   const lookup = __objectURL, create = __openMedia, append = __appendMedia, end = __endMedia;
-  const entries = ["avc1","avc3","hvc1","hev1","vp08","vp09"].filter(c=>canDisplayType("video/mp4",c));
+  const entries = ["avc1","avc3","hvc1","hev1","vp08","vp09","av01"].filter(c=>canDisplayType("video/mp4",c));
   const open = () => create(entries,width,height,hevcProfiles);
   const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
@@ -441,7 +441,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     if (mime === "audio/aac") return canDisplayType(mime,"aac") ? "audio" : undefined;
     if (mime === "audio/mp4") return canDisplayType(mime,"mp4a.40.2") ? "audio" : undefined;
     if (mime === "video/mp4") {
-      if (!canDisplayType(mime,"avc1") && !canDisplayType(mime,"hvc1")) return;
+      if (!entries.length) return;
       return canDisplayType(mime,"mp4a.40.2") ? "mux" : "video";
     }
     const match = /^(video|audio)\/mp4\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))$/.exec(mime);
@@ -450,6 +450,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     const audio = codecs.filter(c=>["mp4a.40.2","mp4a.40.5","mp4a.67","mp4a.69","mp4a.6b","opus","flac"].includes(c)).length;
     const video = codecs.some(c=>/^avc[13](\.[\da-f]{6})?$/.test(c) ||
       /^(?:hvc1|hev1)(?:\.[abc]?(?:[0-9]|[12]\d|3[01])\.[\da-f]{1,8}\.[lh]\d{1,3}(?:\.[\da-f]{1,2}){0,6})?$/.test(c) ||
+      c.startsWith("av01.") ||
       /^vp0[89]\.0[0-3]\.\d{2}\.(08|10|12)(?:(?:\.\d{2}){4}\.0[01])?$/.test(c));
     if (audio > tracks.maxAudio || codecs.length !== audio + Number(video)) return;
     if (match[1] === "audio" && !video && audio > 1) return "mux";

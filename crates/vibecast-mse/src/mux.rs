@@ -4,7 +4,7 @@ use super::{
     payload::Payload, trim::encode_fragment, Bytes, BytesMut, Fragment, Init, State, TimeRange,
     AUDIO_SLOTS, LIMIT,
 };
-use mp4_atom::{Codec, Decode, Encode, Header, Moof, Moov};
+use mp4_atom::{Decode, Encode, Header, Moof, Moov};
 
 #[derive(Default)]
 pub(super) struct Input {
@@ -62,13 +62,8 @@ impl State {
                     let mut remaining = LIMIT.checked_sub(self.used + pending.len() - end)?;
                     for trak in std::mem::take(&mut moov.trak) {
                         let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
-                            [Codec::Mp4a(_) | Codec::Opus(_) | Codec::Flac(_)] => "audio",
-                            [Codec::Avc1(_)
-                            | Codec::Avc3(_)
-                            | Codec::Hvc1(_)
-                            | Codec::Hev1(_)
-                            | Codec::Vp08(_)
-                            | Codec::Vp09(_)] => "video",
+                            [entry] if entry.audio().is_some() => "audio",
+                            [entry] if entry.visual().is_some() => "video",
                             _ => return None,
                         };
                         let mut single = moov.clone();

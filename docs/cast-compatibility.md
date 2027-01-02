@@ -531,7 +531,7 @@ tests use decoded frame timestamps from FFprobe by default. Pass
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
 accepts clear AVC (`avc1`, `avc3`), single-layer HEVC (`hvc1`, `hev1`),
-VP8, VP9, Opus and AAC-LC fMP4 in separate buffers or one multiplexed
+AV1 (`av01`), VP8, VP9, Opus and AAC-LC fMP4 in separate buffers or one multiplexed
 video buffer. The MP4 parser checks the actual sample entry and dimensions
 of each video initialization against the configured decoder capabilities.
 The DASH codec string comes from that initialization. Players that report `hevc`
@@ -540,11 +540,21 @@ probes both profiles. With neither refinement, the family token keeps its
 previous behavior. With either refinement, CAF, `canPlayType` and MSE use
 the profile ID and compatibility flags. The MP4 parser also checks the
 bit depth and 4:2:0 chroma format in every HEVC decoder configuration,
-including a bare `video/mp4` buffer or a rendition change. Additional player capabilities enable FLAC (`flac`), explicitly
+including a bare `video/mp4` buffer or a rendition change.
+
+For AV1, DASH includes the profile, level, tier and bit depth from `av1C`.
+An `nclx` box supplies the optional color fields in the
+[AV1 codec string](https://aomediacodec.github.io/av1-isobmff/#codecsparam).
+Without that box the manifest uses the short form and the decoder still
+receives the original sequence header. The `av1` capability is a family
+flag and does not specify supported bit depths.
+
+Additional player capabilities enable FLAC (`flac`), explicitly
 signaled HE-AAC (`heaac`) and MPEG-2 AAC-LC (`aac-mpeg2`) in MP4.
 The browser player probes these formats individually.
 Without a codecs parameter, `audio/mp4` uses AAC-LC and
-`video/mp4` accepts AVC or HEVC with optional AAC according to player capabilities.
+`video/mp4` accepts any supported MP4 video codec with optional AAC
+according to player capabilities.
 On an AVC/AAC player the latter reserves both track slots. Once the first
 initialization establishes a video-only track, `changeType()` can switch
 between bare `video/mp4` and `video/webm` on that timeline. Use explicit
@@ -848,8 +858,9 @@ crossing either boundary and waits for a sync sample after a drop.
 run of retained samples per fragment and clear tracks without sample
 group metadata at the cut.
 
-`test mse-hevc` changes from AVC to HEVC Main 10 at six seconds.
-FFprobe verifies 144 AVC frames and 180 HEVC frames including their
+`test mse-av1` and `test mse-hevc` change from AVC to 10-bit AV1
+and HEVC Main 10 respectively at six seconds.
+FFprobe verifies 144 AVC frames and 180 frames in the second codec including their
 dimensions and timestamps. The sender seeks to both sides of the switch.
 The Rust test `avc_and_hevc_sample_entries_survive_dash_packaging`
 compares FFmpeg frame checksums and timestamps before and after packaging
