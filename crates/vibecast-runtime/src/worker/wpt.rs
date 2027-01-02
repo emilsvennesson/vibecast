@@ -22,11 +22,11 @@ fn media_source() {
             cookies: Default::default(),
             xhr: Default::default(),
             presentations: Default::default(),
-            client: Client::new(),
+            client: Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap(),
             handle: rt.handle().clone(),
             cancelled: Default::default(),
             deadline: Cell::new(Instant::now() + TIME),
-            requests: Cell::new(0),
+            requests: Default::default(),
         });
         let result =
             run_page(host).unwrap_or_else(|e| serde_json::json!({"error":format!("{e:?}")}));

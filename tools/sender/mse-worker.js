@@ -50,8 +50,9 @@ if (typeof window !== "undefined") {
     });
   }
   async function append(file) {
-    const response = await fetch(file);
-    if (!response.ok) throw Error();
+    const response = await fetch("/route/" + file);
+    if (!response.ok || !response.redirected || response.url !== new URL(file,location.href).href)
+      throw Error();
     for await (const chunk of response.body) {
       await update(()=>buffer.appendBuffer(chunk));
     }

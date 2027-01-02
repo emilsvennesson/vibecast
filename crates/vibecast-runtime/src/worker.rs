@@ -8,7 +8,7 @@ mod xhr;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
@@ -349,7 +349,7 @@ async fn prepare(
                 handle,
                 cancelled,
                 deadline: Cell::new(Instant::now() + TIME),
-                requests: Cell::new(0),
+                requests: Default::default(),
             });
             let (host, page, names) = match navigate(host, html) {
                 Ok(v) => v,
@@ -406,7 +406,7 @@ async fn prepare(
                     Err((event, bytes)) => (event, bytes, None),
                 };
                 host.deadline.set(Instant::now() + TIME);
-                host.requests.set(0);
+                host.requests.replace(Default::default());
                 let mut binary = None;
                 let mut loads = std::collections::HashMap::new();
                 let result = context.with(|ctx| -> Result<Value> {
@@ -510,8 +510,19 @@ struct Host {
     handle: tokio::runtime::Handle,
     cancelled: Arc<AtomicBool>,
     deadline: Cell<Instant>,
-    requests: Cell<u8>,
+    // A transfer can follow redirects after a later event has begun.
+    // Charge all hops to the event that initiated the transfer.
+    requests: std::cell::RefCell<Arc<AtomicU8>>,
 }
+fn charge(requests: &AtomicU8, cost: u8) -> Result<()> {
+    requests
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n + cost <= 32).then_some(n + cost)
+        })
+        .map(|_| ())
+        .map_err(|_| Error::Limit)
+}
+
 impl Host {
     fn expired(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed) || Instant::now() >= self.deadline.get()
@@ -530,10 +541,7 @@ impl Host {
         if media_url(url.as_str()).is_none() {
             return Err(Error::Invalid);
         }
-        if self.requests.get() >= 32 {
-            return Err(Error::Limit);
-        }
-        self.requests.set(self.requests.get() + 1);
+        charge(&self.requests.borrow(), 1)?;
         self.handle.block_on(async {
             tokio::time::timeout_at(
                 self.deadline.get().into(),
@@ -791,12 +799,13 @@ fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                   fields: String,
                   body: Option<String>,
                   mode: String,
-                  binary: bool| {
+                  binary: bool,
+                  redirect: String| {
                 let Ok(bytes) = body.map(|s| STANDARD.decode(s)).transpose() else {
                     return false;
                 };
                 xhr.xhr
-                    .start(&xhr, id, &raw, &fields, bytes, &mode, binary)
+                    .start(&xhr, id, &raw, &fields, bytes, &mode, binary, &redirect)
                     .is_ok()
             },
         )?,

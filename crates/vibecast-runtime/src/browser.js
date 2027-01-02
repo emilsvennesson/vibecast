@@ -451,6 +451,7 @@
     readyState = 0;
     status = 0;
     responseText = "";
+    responseURL = "";
     responseType = "";
     timeout = 0;
     #timer;
@@ -474,6 +475,7 @@
       this.#parts = [];
       this.#loaded = 0;
       this.responseText = "";
+      this.responseURL = "";
       this.response = null;
       this.status = 0;
       this.#change(1);
@@ -489,17 +491,22 @@
     }
     #cancel(type) {
       __xhrAbort(this.#id);
-      this.#receive({done:true,ok:false,type});
+      this.#receive({done:true,ok:false,error:type});
     }
     #receive(event, bytes) {
-      if (event.status) {
+      if (event.status != null) {
+        this.responseURL = event.url ?? this.url.href.split("#",1)[0];
+        if (this[stream]) {
+          this[stream].redirected = !!event.redirected;
+          this[stream].type = !event.status ? "opaqueredirect" : event.cors ? "cors" : "basic";
+        }
         this.status = event.status;
         this.#responseHeaders = new Map(Object.entries(event.headers ?? {}));
         this.#change(2);
       } else if (bytes || event.chunk) {
         if (bytes) {
           this.#loaded += bytes.byteLength;
-          if (this[stream]) this[stream](bytes);
+          if (this[stream]) this[stream].enqueue(bytes);
           else this.#parts.push(bytes);
         } else {
           this.responseText += event.chunk;
@@ -521,12 +528,13 @@
         this.#parts = [];
         if (!event.ok) {
           this.status = 0;
+          this.responseURL = "";
           this.response = null;
           this.responseText = "";
           this.#responseHeaders.clear();
         }
         this.#change(4);
-        this.dispatchEvent({type:event.ok ? "load" : event.type ?? "error",target:this});
+        this.dispatchEvent({type:event.ok ? "load" : event.error ?? "error",target:this});
         this.dispatchEvent({type:"loadend",target:this});
       }
     }
@@ -564,7 +572,7 @@
         return;
       }
       if (data?.length > 256*1024 ||
-          !__xhrStart(id,this.url.href,JSON.stringify(Object.entries(this.#headers)),data?.toBase64() ?? null,mode,binary))
+          !__xhrStart(id,this.url.href,JSON.stringify(Object.entries(this.#headers)),data?.toBase64() ?? null,mode,binary,this[stream]?.redirect ?? "follow"))
         Promise.resolve().then(fail);
     }
   };

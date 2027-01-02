@@ -1420,6 +1420,170 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn media_redirects_recheck_origins_and_keep_the_final_url() {
+        use wiremock::matchers::{header, method};
+        let cdn = MockServer::start().await;
+        let edge = MockServer::start().await;
+        let (server, resolver) = fixture(
+            &r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const manual=await fetch("/route",{redirect:"manual"});
+            if (manual.type!=="opaqueredirect" || manual.status || manual.body ||
+                manual.headers.get("location") || manual.redirected) throw Error();
+            for (const path of ["/route","/blocked","/loop"]) {
+              let rejected=false;
+              try { await fetch(path,{redirect:path==="/route"?"error":"follow"}); }
+              catch(e) { rejected=e instanceof TypeError; }
+              if (!rejected) throw Error();
+            }
+            const result=await fetch("/route",{headers:{Range:"bytes=1-3"}});
+            if (result.type!=="cors" || !result.redirected || result.url!=="EDGE/video" ||
+                result.clone().url!==result.url || await result.text()!=="abc") throw Error();
+            const exhausted=await fetch("/remaining").catch(e=>e);
+            if (!(exhausted instanceof TypeError)) throw Error();
+            r.media.contentUrl=result.url;
+            return r;
+          });
+          c.start();
+        "#
+            .replace("EDGE", &edge.uri()),
+        )
+        .await;
+        for (path_name, target) in [
+            ("/route", format!("{}/next", cdn.uri())),
+            ("/blocked", format!("{}/blocked", cdn.uri())),
+            ("/loop", "/loop".to_owned()),
+            ("/remaining", "/remaining".to_owned()),
+        ] {
+            Mock::given(path(path_name))
+                .respond_with(
+                    ResponseTemplate::new(302)
+                        .insert_header("location", target.as_str())
+                        .insert_header("set-cookie", "page=test; Path=/"),
+                )
+                .mount(&server)
+                .await;
+        }
+        let target = format!("{}/video#ignored", edge.uri());
+        for route in ["/blocked", "/next"] {
+            let mut reply = ResponseTemplate::new(307).insert_header("location", target.as_str());
+            if route == "/next" {
+                reply = reply.insert_header("access-control-allow-origin", server.uri().as_str());
+            }
+            Mock::given(path(route))
+                .respond_with(reply)
+                .mount(&cdn)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/video"))
+            .and(header("range", "bytes=1-3"))
+            .and(header("origin", "null"))
+            .respond_with(
+                ResponseTemplate::new(206)
+                    .insert_header("access-control-allow-origin", "null")
+                    .set_body_string("abc"),
+            )
+            .mount(&edge)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let media = session
+            .resolve_media(&context(), &load("video"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some(format!("{}/video", edge.uri()).as_str())
+        );
+        let requests = cdn.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| !r.headers.contains_key("cookie")));
+        assert_eq!(edge.received_requests().await.unwrap().len(), 1);
+        let local = server.received_requests().await.unwrap();
+        let hits = |path: &str| local.iter().filter(|r| r.url.path() == path).count();
+        assert_eq!(hits("/loop"), 21);
+        // Manual + error + denied chain + loop + successful chain used 28 requests.
+        assert_eq!(hits("/remaining"), 4);
+    }
+
+    #[tokio::test]
+    async fn xhr_redirects_preserve_or_convert_posts_and_preflight_new_origins() {
+        use wiremock::matchers::{body_string, header, method};
+        let cdn = MockServer::start().await;
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            function post(path) {
+              return new Promise((resolve,reject)=>{
+                const x=new XMLHttpRequest();
+                x.open("POST",path);
+                x.setRequestHeader("Content-Type","application/json");
+                x.onload=()=>resolve(x);
+                x.onerror=()=>reject(x);
+                x.send("{}");
+              });
+            }
+            const result=await post("/begin");
+            if (result.responseURL!==location.origin+"/final" || result.responseText!=="ok")
+              throw Error();
+            const failure=await post("/foreign").catch(x=>x);
+            if (failure.status!==0 || failure.responseURL!=="") throw Error();
+            r.media.contentUrl="https://media.example/video";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        for (route, status, target) in [
+            ("/begin", 307, "step".to_owned()),
+            ("/step", 303, "/final".to_owned()),
+            ("/foreign", 308, format!("{}/destination", cdn.uri())),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .and(body_string("{}"))
+                .and(header("content-type", "application/json"))
+                .respond_with(
+                    ResponseTemplate::new(status).insert_header("location", target.as_str()),
+                )
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/final"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let media = session
+            .resolve_media(&context(), &load("video"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some("https://media.example/video")
+        );
+        let requests = server.received_requests().await.unwrap();
+        let last = requests.iter().find(|r| r.url.path() == "/final").unwrap();
+        assert!(last.body.is_empty() && !last.headers.contains_key("content-type"));
+        let remote = cdn.received_requests().await.unwrap();
+        assert_eq!(remote.len(), 1);
+        assert_eq!(remote[0].method, "OPTIONS");
+        assert!(remote[0].body.is_empty());
+    }
+
+    #[tokio::test]
     async fn cross_origin_reads_need_permission_and_bound_response_sizes() {
         let catalog = MockServer::start().await;
         let script = format!(

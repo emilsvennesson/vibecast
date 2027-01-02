@@ -497,6 +497,16 @@ A test server sends one byte and waits for the client to close the socket,
 covering both reader cancellation and signal abort during a pending read.
 Runtime tests also cover a 3 MB binary response, sliced views, Blob uploads,
 response consumption, clones, cross-origin range reads and preflight.
+Fetch and asynchronous XHR follow HTTP redirects, including relative
+locations. Each hop rechecks cookies, CORS and preflight. Cross-origin
+chains follow the [Fetch redirect rules](https://fetch.spec.whatwg.org/#http-redirect-fetch)
+for request origin and method changes. HTTPS downgrades and embedded
+credentials are rejected. The limits are 20 redirects, 65 seconds for
+the transfer and 32 requests per initiating event including preflights.
+Fetch also supports `redirect: "error"` and opaque manual redirects.
+The resulting URL is available as `Response.url` or `XMLHttpRequest.responseURL`.
+Script and license downloads retain separate redirect policies.
+
 Each receiver can have 32 outstanding XHRs, with eight transferring at
 once. Aborting a fetch cancels its queued or active XHR. Tests cancel a
 burst of twelve requests, complete a second burst, expire a slow XHR,
@@ -852,8 +862,7 @@ only DASH. The tests cover separate clear AVC and AAC tracks. They do
 not measure gapless audio at the output or establish compatibility on
 Android TV.
 
-- Add redirect tests.
-  Check app dependencies on persistent storage, DOM events and workers.
+- Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
   playing through unfilled gaps and error recovery.

@@ -73,9 +73,10 @@ impl Requests {
         body: Option<Vec<u8>>,
         mode: &str,
         binary: bool,
+        redirect: &str,
     ) -> Result<()> {
-        let url = media_url(raw).ok_or(Error::Invalid)?;
-        let cross = url.origin() != host.page.origin();
+        let mut url = media_url(raw).ok_or(Error::Invalid)?;
+        url.set_fragment(None);
 
         if host.expired()
             || self.pending.borrow().len() >= 32
@@ -87,21 +88,22 @@ impl Requests {
         if body.as_ref().is_some_and(|s| s.len() > 256 * 1024) {
             return Err(Error::Limit);
         }
-        let headers = super::request_headers(fields)?;
-        let preflight = cross && (body.is_some() || headers.keys().any(|k| k != header::RANGE));
-        let cost = if preflight { 2 } else { 1 };
-        if host.requests.get() + cost > 32 {
-            return Err(Error::Limit);
+        let mut headers = super::request_headers(fields)?;
+        let mut body = body;
+        if !matches!(mode, "include" | "omit" | "same-origin")
+            || !matches!(redirect, "follow" | "manual" | "error")
+        {
+            return Err(Error::Invalid);
         }
-        let jar = match mode {
-            "include" => Some(host.cookies.clone()),
-            "same-origin" if !cross => Some(host.cookies.clone()),
-            "same-origin" | "omit" => None,
-            _ => return Err(Error::Invalid),
-        };
+        let include = mode == "include";
+        let same_origin = mode == "same-origin";
+        let follow = redirect == "follow";
+        let manual = redirect == "manual";
+        let cookies = host.cookies.clone();
+        let budget = host.requests.borrow().clone();
         let client = host.client.clone();
-        let origin = host.page.origin().ascii_serialization();
-        host.requests.set(host.requests.get() + cost);
+        let page = host.page.origin();
+        let mut origin = page.ascii_serialization();
         let tx = self.tx.clone();
         let slots = self.slots.clone();
         let task = host.handle.spawn(async move {
@@ -109,63 +111,94 @@ impl Requests {
                 // Queue bursts behind active transfers. Aborting the task also
                 // cancels a queued acquisition or releases its in-flight slot.
                 let _permit = slots.acquire().await.map_err(|_| Error::Closed)?;
-                if preflight {
-                    super::preflight(
-                        &client,
-                        &url,
-                        &origin,
-                        &headers,
-                        jar.is_some(),
-                        if body.is_some() { "POST" } else { "GET" },
-                    )
-                    .await?;
+                let mut cross = false;
+                for hop in 0..=20 {
+                    cross |= url.origin() != page;
+                    let jar = (include || (!cross && same_origin)).then_some(&cookies);
+                    let preflight =
+                        cross && (body.is_some() || headers.keys().any(|k| k != header::RANGE));
+                    super::charge(&budget, if preflight { 2 } else { 1 })?;
+                    if preflight {
+                        super::preflight(
+                            &client,
+                            &url,
+                            &origin,
+                            &headers,
+                            jar.is_some(),
+                            if body.is_some() { "POST" } else { "GET" },
+                        )
+                        .await?;
+                    }
+                    let mut request = if let Some(bytes) = &body {
+                        client
+                            .post(url.clone())
+                            .header(header::ORIGIN, &origin)
+                            .body(bytes.clone())
+                    } else if cross {
+                        client.get(url.clone()).header(header::ORIGIN, &origin)
+                    } else {
+                        client.get(url.clone())
+                    };
+                    if let Some(value) = jar.and_then(|j| j.cookies(&url)) {
+                        request = request.header(header::COOKIE, value);
+                    }
+                    let response = request
+                        .headers(headers.clone())
+                        .timeout(Duration::from_secs(65))
+                        .send()
+                        .await
+                        .map_err(|_| Error::Fetch)?;
+                    if cross {
+                        super::check_origin(response.headers(), &origin, jar.is_some())?;
+                    }
+                    if let Some(jar) = jar {
+                        jar.set_cookies(
+                            &mut response.headers().get_all(header::SET_COOKIE).iter(),
+                            &url,
+                        );
+                    }
+                    let status = response.status().as_u16();
+                    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                        if manual {
+                            let event = json!({"type":"xhr","id":id,"status":0,"url":url.as_str()});
+                            return tx
+                                .send((id, event.to_string(), None, false))
+                                .await
+                                .map_err(|_| Error::Closed);
+                        }
+                        if !follow {
+                            return Err(Error::Fetch);
+                        }
+                        if let Some(location) = response.headers().get(header::LOCATION) {
+                            if hop == 20 {
+                                return Err(Error::Limit);
+                            }
+                            let target = url
+                                .join(location.to_str().map_err(|_| Error::Invalid)?)
+                                .map_err(|_| Error::Invalid)?;
+                            let mut next = media_url(target.as_str()).ok_or(Error::Invalid)?;
+                            next.set_fragment(None);
+                            if url.scheme() == "https" && next.scheme() != "https" {
+                                return Err(Error::Fetch);
+                            }
+                            // After a foreign origin redirects across origins, Fetch
+                            // serializes the request origin as null for all later hops.
+                            if url.origin() != page && url.origin() != next.origin() {
+                                origin = "null".to_owned();
+                            }
+                            if matches!(status, 301..=303) && body.take().is_some() {
+                                headers.remove(header::CONTENT_TYPE);
+                            }
+                            url = next;
+                            continue;
+                        }
+                    }
+                    return read(response, id, binary, cross, jar.is_some(), hop != 0, &tx).await;
                 }
-                let mut request = if let Some(bytes) = body {
-                    client
-                        .post(url.clone())
-                        .header(header::ORIGIN, &origin)
-                        .body(bytes)
-                } else if cross {
-                    client.get(url.clone()).header(header::ORIGIN, &origin)
-                } else {
-                    client.get(url.clone())
-                };
-                if let Some(value) = jar.as_ref().and_then(|j| j.cookies(&url)) {
-                    request = request.header(header::COOKIE, value);
-                }
-                let response = request
-                    .headers(headers)
-                    .timeout(Duration::from_secs(65))
-                    .send()
-                    .await
-                    .map_err(|_| Error::Fetch)?;
-                if response.status().is_redirection() {
-                    return Err(Error::Fetch);
-                }
-                if cross {
-                    super::check_origin(response.headers(), &origin, jar.is_some())?;
-                }
-                if let Some(jar) = &jar {
-                    jar.set_cookies(
-                        &mut response.headers().get_all(header::SET_COOKIE).iter(),
-                        &url,
-                    );
-                }
-                let expose_range = !cross
-                    || response
-                        .headers()
-                        .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
-                        .iter()
-                        .filter_map(|v| v.to_str().ok())
-                        .flat_map(|v| v.split(','))
-                        .any(|v| {
-                            v.trim().eq_ignore_ascii_case("content-range")
-                                || (v.trim() == "*" && jar.is_none())
-                        });
-                read(response, id, binary, expose_range, &tx).await
-            }
-            .await;
-            let ok = result.is_ok();
+                Err(Error::Limit)
+            };
+            let result = tokio::time::timeout(Duration::from_secs(65), result).await;
+            let ok = matches!(result, Ok(Ok(())));
             let event = json!({"type":"xhr","id":id,"done":true,"ok":ok}).to_string();
             let _ = tx.send((id, event, None, true)).await;
         });
@@ -178,10 +211,21 @@ async fn read(
     mut response: reqwest::Response,
     id: u32,
     binary: bool,
-    expose_range: bool,
+    cross: bool,
+    credentialed: bool,
+    redirected: bool,
     tx: &mpsc::Sender<Event>,
 ) -> Result<()> {
-    let status = response.status().as_u16();
+    let expose_range = !cross
+        || response
+            .headers()
+            .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|v| {
+                v.trim().eq_ignore_ascii_case("content-range") || (v.trim() == "*" && !credentialed)
+            });
     let headers: std::collections::BTreeMap<_, _> = response
         .headers()
         .iter()
@@ -199,7 +243,11 @@ async fn read(
         })
         .filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?)))
         .collect();
-    let event = json!({"type":"xhr","id":id,"status":status,"headers":headers}).to_string();
+    let event = json!({
+        "type":"xhr", "id":id, "status":response.status().as_u16(), "headers":headers,
+        "url":response.url().as_str(), "redirected":redirected, "cors":cross,
+    })
+    .to_string();
     tx.send((id, event, None, false))
         .await
         .map_err(|_| Error::Closed)?;

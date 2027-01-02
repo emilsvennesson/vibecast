@@ -23,6 +23,8 @@
     constructor(url, options = {}) {
       this.url = new URL(url instanceof Request ? url.url : url, location.href).href;
       this.credentials = options.credentials ?? url.credentials ?? "same-origin";
+      this.redirect = options.redirect ?? url.redirect ?? "follow";
+      if (!["follow","error","manual"].includes(this.redirect)) throw TypeError("invalid redirect mode");
       this.method = options.method || url.method || "GET";
       this.headers = new Headers(options.headers || url.headers);
       this.body = options.body ?? url.body;
@@ -60,7 +62,7 @@
     return state;
   }
 
-  function response(url,status,headers,source) {
+  function response(url,status,headers,source,redirected,type) {
     let state = track(source);
     function check() {
       if (state.used || state.body?.locked) throw TypeError("body unavailable");
@@ -75,14 +77,14 @@
       return new Blob(parts,{type:headers.get("content-type") ?? ""});
     }
     return {
-      url, ok:status>=200 && status<300, status, headers,
+      url, redirected, type, ok:status>=200 && status<300, status, headers,
       get body() { return state.body; },
       get bodyUsed() { return state.used; },
       clone() {
         check();
         const [left,right] = state.body?.tee() ?? [null,null];
         state = track(left);
-        return response(url,status,new Headers(headers),right);
+        return response(url,status,new Headers(headers),right,redirected,type);
       },
       blob:consume,
       async arrayBuffer() { return (await consume()).arrayBuffer(); },
@@ -108,7 +110,10 @@
       xhr.onabort = () => fail(req.signal?.reason);
       xhr.onloadend = () => req.signal?.removeEventListener("abort",cancel);
       xhr.onerror = () => fail(new TypeError("fetch failed"));
-      xhr[stream] = bytes => { if (bytes.length) controller?.enqueue(bytes); };
+      xhr[stream] = {
+        redirect:req.redirect,
+        enqueue(bytes) { if (bytes.length) controller?.enqueue(bytes); },
+      };
       xhr.onload = () => { if (controller) finish(controller); };
       xhr.onreadystatechange = () => {
         if (xhr.readyState !== 2) return;
@@ -117,12 +122,13 @@
           const index = line.indexOf(":");
           if (index > 0) headers.set(line.slice(0,index),line.slice(index+1).trim());
         }
-        const body = [204,205,304].includes(xhr.status) ? null : new ReadableStream({
+        const body = [0,204,205,304].includes(xhr.status) ? null : new ReadableStream({
           type:"bytes",
           start(out) { controller = out; },
           cancel() { controller = null; cancel(); },
         });
-        resolve(response(req.url,xhr.status,headers,body));
+        const {redirected,type} = xhr[stream];
+        resolve(response(xhr.responseURL,xhr.status,headers,body,redirected,type));
       };
       xhr.send(req.body,req.credentials);
       req.signal?.addEventListener("abort",cancel);

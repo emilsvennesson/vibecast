@@ -111,6 +111,12 @@ class Origin(BaseHTTPRequestHandler):
                   <MediaFile type="audio/wav"><![CDATA[{root}/second.wav]]></MediaFile>
                 </MediaFiles>
               </Linear></Creative></Creatives></InLine></Ad></VAST>""".encode()
+        elif self.path.startswith("/route/") and self.path[7:] in getattr(self.server, "fragments", {}):
+            self.send_response(307)
+            self.send_header("Location", "../" + self.path[7:])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         elif self.path[1:] in getattr(self.server, "fragments", {}):
             mime, body = "application/octet-stream", self.server.fragments[self.path[1:]]
         elif self.path == "/mse-worker.js":

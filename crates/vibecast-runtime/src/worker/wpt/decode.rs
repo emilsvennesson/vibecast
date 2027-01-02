@@ -48,7 +48,7 @@ fn play_load(ctx: &Ctx<'_>, host: &Host) -> Result<Option<usize>> {
     };
     // A player report starts a new worker dispatch with its own request
     // budget. The driver runs in-process, outside the normal worker loop.
-    host.requests.set(0);
+    host.requests.replace(Default::default());
     host.deadline.set(Instant::now() + TIME);
     times.sort_by(f64::total_cmp);
     let mut index = times.partition_point(|&t| t < start);
