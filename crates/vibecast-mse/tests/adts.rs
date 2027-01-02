@@ -135,6 +135,22 @@ fn decoded_audio_matches_across_fragment_boundaries() {
             .output()
             .unwrap();
         assert!(result.status.success());
+        // Replace the second frame halfway through. The filler must decode
+        // independently with the original layout and end at the replacement.
+        let splice = Presentation::default();
+        assert!(splice.set_sequence("audio", true));
+        splice.append_adts(&result.stdout, WINDOW).unwrap();
+        assert!(splice.set_timestamp_offset("audio", 1536. / rate as f64));
+        splice.append_adts(&result.stdout, WINDOW).unwrap();
+        let mut silent = splice.read("audio.mp4").unwrap().0.to_vec();
+        silent.extend_from_slice(&splice.read("audio-1024.m4s").unwrap().0);
+        let decoded = pcm("mov", &silent);
+        assert_eq!(decoded.len(), 1024 * channels * 4);
+        assert!(decoded
+            .chunks_exact(4)
+            .all(|s| f32::from_le_bytes(s.try_into().unwrap()) == 0.));
+        assert!(splice.read("audio-1536.m4s").is_some());
+
         expected.push((rate, channels, pcm("aac", &result.stdout)));
         for part in result.stdout.chunks(3011) {
             source.append_adts(part, WINDOW).unwrap();

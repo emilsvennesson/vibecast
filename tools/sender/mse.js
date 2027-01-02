@@ -103,6 +103,10 @@ context.addCustomMessageListener(namespace,async event=>{
     if (event.data.splice) {
       step = "audio splice";
       const audio = buffers[1];
+      if (event.data.init) {
+        audio.changeType('audio/mp4; codecs="mp4a.40.2"');
+        await append(audio,await (await fetch("/"+event.data.init)).arrayBuffer());
+      }
       audio.timestampOffset = -1.5;
       await append(audio,await (await fetch("/"+event.data.splice)).arrayBuffer());
       reply({type:"spliced"});

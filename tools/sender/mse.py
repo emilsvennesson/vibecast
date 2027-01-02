@@ -458,6 +458,8 @@ def exercise(cast, origin, player, recover):
             assert time.monotonic() - started >= 42
     elif origin.rate_switch:
         inspect_rate_switch(origin)
+        if origin.surround:
+            check_splice(cast, origin, tracks[1][2], tracks[1][0])
         mc.stop()
     elif origin.switch:
         inspect_switch(origin)
@@ -567,8 +569,8 @@ def check_languages(cast, origin):
             cast.unregister_handler(channel)
 
 
-def check_splice(cast, origin, chunk):
-    channel = send(cast, "urn:x-cast:test.fragments", {"splice": chunk})
+def check_splice(cast, origin, chunk, init=None):
+    channel = send(cast, "urn:x-cast:test.fragments", {"splice": chunk, "init": init})
     try:
         wait_for("audio splice", lambda: bool(channel.received))
         assert "spliced" in channel.received, channel.received
@@ -576,13 +578,23 @@ def check_splice(cast, origin, chunk):
         cast.unregister_handler(channel)
     with urlopen(origin.mpd_url, timeout=5) as response:
         root = ElementTree.fromstring(response.read())
-    template = root.find(".//{*}Representation[@id='audio']/{*}SegmentTemplate")
-    prefix, silence, replacement = template.findall("{*}SegmentTimeline/{*}S")[:3]
+    templates = root.findall(".//{*}Representation[@id='audio']/{*}SegmentTemplate")
+    template = templates[0]
+    prefix, silence = template.findall("{*}SegmentTimeline/{*}S")[:2]
     start = int(silence.attrib["t"])
     duration = int(silence.attrib["d"])
     assert start == int(prefix.attrib["d"]) and start % 1024 == 0
     assert duration == 1024 - (72000 % 1024)
-    assert start + duration == int(replacement.attrib["t"])
+    if init:
+        # Reinitializing the earlier layout creates a new period. Its
+        # presentation offset accounts for the AAC priming packet.
+        period = root.findall("{*}Period")[1]
+        assert float(period.attrib["start"][2:-1]) == (start + duration) / 48000
+        replacement = templates[1].find("{*}SegmentTimeline/{*}S")
+        assert replacement.attrib["t"] == templates[1].attrib["presentationTimeOffset"]
+    else:
+        replacement = template.findall("{*}SegmentTimeline/{*}S")[2]
+        assert start + duration == int(replacement.attrib["t"])
     # Decode only the filler with the original config. Skip the edit list
     # because the encoder priming packet is absent from this isolated input.
     data = bytearray()
@@ -592,7 +604,7 @@ def check_splice(cast, origin, chunk):
     pcm = subprocess.check_output([
         "ffmpeg", "-v", "error", "-xerror", "-ignore_editlist", "1", "-i", "pipe:0", "-f", "s16le", "-",
     ], input=data, timeout=10)
-    assert len(pcm) == 2048 and not any(pcm), (len(pcm), sum(pcm))
+    assert len(pcm) == 2048 * (6 if origin.surround else 1) and not any(pcm), (len(pcm), sum(pcm))
 
 
 def inspect_rate_switch(origin):

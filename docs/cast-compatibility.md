@@ -1258,13 +1258,15 @@ alone. The retained pictures keep their presentation timestamps. A brief
 freeze can still be visible at the switch.
 
 A multiplexed replacement validates both tracks before publishing
-either edit. When a replacement starts inside an existing mono or stereo
-AAC-LC frame, the [non-crossfading splice algorithm](https://www.w3.org/TR/media-source-2/#sourcebuffer-audio-splice-frame-algorithm)
+either edit. When a replacement starts inside a clear AAC-LC frame with
+a standard configuration index from 1 through 7, the [non-crossfading splice algorithm](https://www.w3.org/TR/media-source-2/#sourcebuffer-audio-splice-frame-algorithm)
 replaces the overlapping frame with silence up to the new timestamp.
 The MP4 sample duration sets this boundary. The encoded AAC access unit
 still decodes to a full frame, so the exact rendered length depends on
-player handling of timestamps. Other channel layouts and arbitrary cuts
-through reordered video remain unsupported.
+player handling of timestamps. The sender test checks a 5.1 splice across
+a new DASH period and verifies silence in all six channels. Protected
+tracks reject splices requiring clear silence. Other channel layouts and
+arbitrary cuts through reordered video remain unsupported.
 
 [Append windows](https://www.w3.org/TR/media-source-2/#sourcebuffer-coded-frame-processing)
 filter incoming frames on both buffer types. The receiver drops frames
