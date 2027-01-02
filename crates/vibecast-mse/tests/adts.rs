@@ -237,7 +237,7 @@ fn rounding_at_a_clock_change_does_not_replace_the_last_sample() {
     assert!(source.set_sequence("audio", true));
     let mut lower = FRAME.to_vec();
     lower[2] = 0x50;
-    source.append_adts(&lower.repeat(2), WINDOW).unwrap();
+    source.append_adts(lower.repeat(2), WINDOW).unwrap();
     // 2048 samples at 44.1 kHz end just after tick 2229 at 48 kHz.
     source.append_adts(FRAME, WINDOW).unwrap();
     assert_eq!(source.ranges("audio"), [0., (2230. + 1024.) / 48000.]);
