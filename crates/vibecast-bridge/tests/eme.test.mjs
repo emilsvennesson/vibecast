@@ -77,6 +77,32 @@ test("probe and create require temporary sessions and no identifiers",async()=>{
   assert.equal((await command("load",{keysId:2,handle:1,sessionId:"prior"})).value,"NotSupportedError");
 });
 
+test("the browser advertises only the CENC codecs accepted together by the CDM",async()=>{
+  const {Adapter,navigator} = fixture();
+  for (const kinds of [["audio","video"],["audio"],["video"]]) {
+    navigator.requestMediaKeySystemAccess = async (_,candidates) => {
+      const selected = candidates.find(c => ["audio","video"].every(kind =>
+        Boolean(c[kind+"Capabilities"]?.length) === kinds.includes(kind)));
+      if (!selected) throw new DOMException("Unsupported combination","NotSupportedError");
+      const config = {...selected};
+      for (const kind of kinds) {
+        const name = kind+"Capabilities";
+        const codec = kind === "audio" ? "opus" : "vp09.00.20.08";
+        config[name] = selected[name].filter(c => c.encryptionScheme === "cenc" &&
+          c.contentType === kind+'/mp4; codecs="'+codec+'"');
+        if (!config[name].length) throw new DOMException("Unsupported codec","NotSupportedError");
+      }
+      return {getConfiguration:()=>config};
+    };
+    const profiles = await Adapter.profiles([profile.keySystem]);
+    assert.equal(profiles.length,1,kinds.join("+"));
+    for (const kind of ["audio","video"]) {
+      const accepted = profiles[0].configuration[kind+"Capabilities"] || [];
+      assert.equal(accepted.length,kinds.includes(kind) ? 1 : 0);
+    }
+  }
+});
+
 test("DASH binds only to the same CDM and stops on stale attachments",async()=>{
   const {adapter,attach,command,video,nativeKeys} = fixture();
   await attach();

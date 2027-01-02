@@ -4,19 +4,27 @@ class BrowserEme {
   static async profiles(systems) {
     if (!globalThis.isSecureContext || !navigator.requestMediaKeySystemAccess) return [];
     const profiles = [];
+    const temporary = {
+      initDataTypes:["cenc","keyids"], sessionTypes:["temporary"],
+      distinctiveIdentifier:"not-allowed", persistentState:"not-allowed",
+    };
+    const capabilities = codecs => codecs.map(contentType => ({contentType,encryptionScheme:"cenc"}));
+    const videoCapabilities = capabilities([
+      'video/mp4; codecs="avc1.4d401e"','video/mp4; codecs="avc1.640028"',
+      'video/mp4; codecs="vp09.00.10.08"','video/mp4; codecs="vp09.00.20.08"',
+    ]);
+    const audioCapabilities = capabilities(['audio/mp4; codecs="mp4a.40.2"','audio/mp4; codecs="opus"']);
     for (const keySystem of systems) {
       try {
-        const capabilities = codecs => codecs.map(contentType => ({contentType,encryptionScheme:"cenc"}));
-        const access = await navigator.requestMediaKeySystemAccess(keySystem,[{
-          initDataTypes:["cenc","keyids"], sessionTypes:["temporary"],
-          distinctiveIdentifier:"not-allowed", persistentState:"not-allowed",
-          videoCapabilities:capabilities(['video/mp4; codecs="avc1.4d401e"','video/mp4; codecs="avc1.640028"']),
-          audioCapabilities:capabilities(['audio/mp4; codecs="mp4a.40.2"']),
-        }]);
+        const access = await navigator.requestMediaKeySystemAccess(keySystem,[
+          {...temporary,videoCapabilities,audioCapabilities},
+          {...temporary,audioCapabilities},
+          {...temporary,videoCapabilities},
+        ]);
         const configuration = access.getConfiguration();
         if (BrowserEme.temporary(configuration)) profiles.push({keySystem,configuration});
       } catch {
-        // This player does not offer that joint capability.
+        // This player does not offer a supported configuration.
       }
     }
     return profiles;

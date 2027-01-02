@@ -298,7 +298,10 @@ CDM results. A player can also use the HTTP proxy for license transport.
 
 The [adapter](crates/vibecast-bridge/assets/eme.js) probes key systems
 reported by Shaka using the browser's own EME API in a secure context.
-The initial probe covers CENC, AVC and AAC. It requests temporary sessions
+The CENC probe offers AVC, VP9, AAC and Opus in MP4. It tries combined
+audio and video first, then audio-only and video-only configurations.
+Only the codecs returned together by the browser are advertised.
+It requests temporary sessions
 without persistent state or distinctive identifiers. Downloaded receivers
 share the browser player's web origin, so the adapter declines persistent
 licenses even when the underlying CDM supports them.
