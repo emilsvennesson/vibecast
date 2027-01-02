@@ -107,7 +107,11 @@ Use `[1920, 1080]` for an HD comparison. Overrides affect capability queries
 and can cause a service to select media the player cannot decode. They do not
 guarantee a particular bitrate. Set `model`, `manufacturer` and `locale` in
 `[device]`, `user_agent` and `build_revision` in `[cast]`, and display, input
-and hi-res audio flags in `[cast.device_capabilities]`.
+and hi-res audio flags in `[cast.device_capabilities]`. The same section
+accepts optional booleans `audio_assistant`, `bluetooth_supported` and
+`cast_lite_only`. Omit unknown values so they stay absent from both the
+capability header and receiver JavaScript. An explicit `false` reports
+that the capability is unavailable.
 
 For Android builds, use `./gradlew :app:assembleDebug -PdynamicReceivers=true`
 from `android/`. The build flag controls execution. Opted-in builds read the

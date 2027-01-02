@@ -1565,14 +1565,15 @@ An omitted `switchHistory` keeps the last choices for that load. An empty
 array clears them. The receiver enforces the same limit for other players.
 Each `getStats()` call returns an independent copy.
 
-- [Platform configuration](../crates/vibecast-platform/src/config.rs) and
-  [receiver.js](../crates/vibecast-runtime/src/receiver.js) already influence
-  model and capability probes. Add getDeviceInformation and readiness
-  semantics. Missing capability keys in the probe are AUDIO_ASSISTANT,
-  BLUETOOTH_SUPPORTED, CAST_LITE_ONLY, IS_CBCS_SUPPORTED, IS_DEVICE_REGISTERED,
-  IS_DV_SUPPORTED and IS_GROUP. Distinguish unknown, unavailable and false.
-  A device can supply no identifying details. Do not invent registration,
-  decoder or output protection capabilities.
+The [device profile](../crates/vibecast-platform/src/config.rs) supplies
+the model and brand. After readiness, [device information](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system#DeviceInformationObj)
+uses hyphenated fields, including `model-name` and `device-id`. The ID is
+the installation-scoped player UUID without hyphens. The default environment
+is `home`, OS strings are empty and `metadata-from-firmware` is false.
+Capability names use underscores. Audio assistant, Bluetooth and Cast Lite
+flags are optional. Registration and CBCS stay unknown. A device without a
+display does not necessarily run Cast Lite.
+
 - Align discovery, user agent, screen, device information, canDisplayType,
   canPlayType and MSE type checks. Check codec profile, level, bit depth,
   frame rate, HDR format, multichannel audio, DRM and HDCP as a combination.

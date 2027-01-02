@@ -190,6 +190,15 @@ pub struct CastDeviceCapabilities {
     pub remote_control_input_supported: bool,
     /// Touch input supported.
     pub touch_input_supported: bool,
+    /// Audio assistant availability, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_assistant: Option<bool>,
+    /// Bluetooth availability, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bluetooth_supported: Option<bool>,
+    /// Whether this receiver is restricted to Cast Lite.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cast_lite_only: Option<bool>,
 }
 
 impl Default for CastDeviceCapabilities {
@@ -199,6 +208,9 @@ impl Default for CastDeviceCapabilities {
             hi_res_audio_supported: false,
             remote_control_input_supported: true,
             touch_input_supported: false,
+            audio_assistant: None,
+            bluetooth_supported: None,
+            cast_lite_only: None,
         }
     }
 }
@@ -274,10 +286,18 @@ mod tests {
             user_agent = "Test/1"
             [cast.device_capabilities]
             touch_input_supported = true
+            audio_assistant = false
+            bluetooth_supported = true
+            cast_lite_only = false
             "#,
         )
         .unwrap();
         let profile = config.web_resolver().profile;
+        let flags: serde_json::Value = serde_json::from_str(&profile.device_capabilities).unwrap();
+        assert_eq!(flags["audio_assistant"], false);
+        assert_eq!(flags["bluetooth_supported"], true);
+        assert_eq!(flags["cast_lite_only"], false);
+        assert!(flags.get("is_device_registered").is_none());
         assert_eq!(profile.model, "Test TV");
         assert_eq!(profile.locale, "sv-SE");
         assert_eq!(profile.user_agent, "Test/1");

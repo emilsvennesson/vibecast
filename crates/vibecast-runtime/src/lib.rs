@@ -4800,6 +4800,14 @@ mod tests {
           const c=cast.framework.CastReceiverContext.getInstance();
           c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
             const {model}=await navigator.userAgentData.getHighEntropyValues(["model"]);
+            const info=c.getDeviceInformation(), caps=c.getDeviceCapabilities();
+            if (info["model-name"]!==model || info["brand-name"]!=="Example" ||
+                info.environment!=="home" || info["metadata-from-firmware"]!==false ||
+                typeof info["os-version"]!=="string" || typeof info["os-name"]!=="string" ||
+                typeof info["device-id"]!=="string" || caps.audio_assistant!==false ||
+                caps.bluetooth_supported!==true || caps.is_device_registered!==undefined ||
+                caps.is_cbcs_supported!==undefined || caps.cast_lite_only!==undefined)
+              throw Error("device information");
             if (model!=="Example TV" || navigator.language!=="sv-SE" ||
                 navigator.userAgent!=="Example/2" || !c.getDeviceCapabilities().touch_input_supported ||
                 !c.canDisplayType("video/mp4","hev1.1.6.L120.B0",1920,1080) ||
@@ -4824,7 +4832,7 @@ mod tests {
             user_agent: "Example/2".into(),
             locale: "sv-SE".into(),
             video_codecs: Some(vec!["hevc".into()]),
-            device_capabilities: r#"{"touch_input_supported":true}"#.into(),
+            device_capabilities: r#"{"touch_input_supported":true,"audio_assistant":false,"bluetooth_supported":true}"#.into(),
             ..Default::default()
         };
         for (size, suffix) in [([1920, 1080], "1080/false"), ([3840, 2160], "2160/true")] {

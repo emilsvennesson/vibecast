@@ -37,7 +37,7 @@
   const singleton = instance => ({getInstance: () => instance});
   const names = new Proxy({}, {get: (_, key) => key});
   const values = keys => Object.freeze(Object.fromEntries(keys.split(" ").map(k => [k,k])));
-  const keys = names => Object.freeze(Object.fromEntries(names.split(" ").map(k => [k.toUpperCase(),k])));
+  const keys = names => Object.freeze(Object.fromEntries(names.split(" ").map(k => [k.toUpperCase().replaceAll("-","_"),k])));
   class Listeners extends Map {
     add(types, fn) {
       if (typeof fn !== "function") throw TypeError("expected listener");
@@ -673,12 +673,11 @@
     dpad_input_supported: caps.device.remote_control_input_supported ?? false,
     is_hdr_supported: caps.hdr.length > 0,
     is_dv_supported: caps.hdr.includes("dolbyvision"),
-    cast_lite_only: caps.device.cast_lite_only ?? caps.device.display_supported === false,
     is_group: false,
     is_dolby_atmos_supported: caps.audio.includes("atmos"),
   };
-  const capabilities = keys("audio_assistant bluetooth_supported display_supported hi_res_audio_supported is_dv_supported is_hdr_supported cast_lite_only dpad_input_supported touch_input_supported is_group is_device_registered is_cbcs_supported is_dolby_atmos_supported");
-  const information = keys("model_name brand_name os_name os_version environment device_id metadata_from_firmware");
+  const capabilities = keys("audio_assistant bluetooth_supported display_supported hi_res_audio_supported is_dv_supported is_hdr_supported cast_lite_only dpad_input_supported touch_input_supported is_group remote_control_overlay_supported sleep_timer_overlay_supported app_foreground is_device_registered is_cbcs_supported is_dolby_atmos_supported");
+  const information = keys("model-name brand-name os-name os-version environment device-id metadata-from-firmware");
   const namespaces = () => [...new Set([...Object.keys(declared), ...messages.keys()])];
   const supportsCodec = __codecSupport;
   delete globalThis.__codecSupport;
@@ -887,8 +886,8 @@
       {namespaces:[...namespaces(), mediaNamespace]}) : null,
     getDeviceCapabilities: () => ready ? {...device} : null,
     getDeviceInformation: () => ready ? {
-      model_name:caps.model, brand_name:caps.brand, device_id:caps.deviceId,
-      os_name:"", os_version:"", metadata_from_firmware:false,
+      "model-name":caps.model, "brand-name":caps.brand, "device-id":caps.deviceId.replaceAll("-",""),
+      "os-name":"", "os-version":"", environment:"home", "metadata-from-firmware":false,
     } : null,
     addEventListener: system.add.bind(system),
     removeEventListener: system.remove.bind(system),

@@ -67,6 +67,11 @@ context.addEventListener(cast.framework.system.EventType.READY, event => {
   const {ReadyEvent, ApplicationData, LaunchedFrom} = cast.framework.system;
   if (!(event instanceof ReadyEvent) || !(event.data instanceof ApplicationData) ||
       event.data.launchedFrom !== LaunchedFrom.CAST) throw Error("missing launch data");
+  const info = context.getDeviceInformation();
+  const {DeviceInformation,DeviceCapabilities} = cast.framework.system;
+  if (DeviceInformation.MODEL_NAME !== "model-name" || !info["model-name"] ||
+      !/^[0-9a-f]{32}$/i.test(info["device-id"]) || info["metadata-from-firmware"] !== false ||
+      DeviceCapabilities.APP_FOREGROUND !== "app_foreground") throw Error("device information");
   app = event.data;
   initialDisplay = [context.getVisibilityState(), context.getStandbyState(), document.hidden];
   initialVolume = legacy.getSystemVolume().level;
