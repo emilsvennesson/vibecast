@@ -62,12 +62,14 @@ Other encryption schemes and CDM playback of rotating streams remain unverified.
 
 ## Encrypted WebM input
 
-The [WebM adapter](crates/vibecast-mse/src/webm/encryption.rs) accepts a
-single track with a 16-byte key ID and [WebM AES-CTR encryption](https://www.webmproject.org/docs/webm-encryption/).
+The [WebM adapter](crates/vibecast-mse/src/webm/encryption.rs) accepts
+separate or multiplexed VP9 and Opus with [WebM AES-CTR encryption](https://www.webmproject.org/docs/webm-encryption/).
 VP9 requires partitioned blocks with a clear frame header. Opus uses
 full-sample encryption. The MSE append dispatches the original
 [WebM initialization data](https://www.w3.org/TR/eme-initdata-webm/) as
-one `webm` event per initialization. The DASH output carries the same
+one `webm` event per protected track in header order. WebM track numbers
+associate each 16-byte key ID with its samples, even if the blocks arrive
+in a different order. The DASH output carries the same
 ciphertext, IVs and clear/encrypted byte ranges in CENC MP4. Only the
 test player receives the synthetic key.
 
@@ -76,7 +78,7 @@ duration or the next timestamp in the cluster and rounds to the Opus
 2.5 ms grid. The last packet of each cluster needs a duration. The adapter
 preserves pre-skip and explicit discard padding. A packager that drops
 discard padding can leave an ambiguous partial final packet.
-Encrypted multiplexed input and clear lead blocks remain unsupported. This does not establish
+Clear lead blocks on an encrypted track remain unsupported. This does not establish
 encrypted WebM file playback or add WebM to a player's EME profiles.
 
 ## Encrypted WebCodecs chunks

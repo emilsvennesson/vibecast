@@ -108,11 +108,14 @@ impl Input {
         &mut self,
         header: Bytes,
         codec: WebmCodecs,
-        kid: Option<[u8; 16]>,
+        keys: &[(u32, [u8; 16])],
     ) -> Option<Output> {
         let mkv = reader(&header, &[0x1f, 0x43, 0xb6, 0x75, 0x80])?;
         let mux = codec.kind() == "mux";
-        if kid.is_some() && mux {
+        if keys
+            .iter()
+            .any(|(id, _)| !mkv.tracks().iter().any(|t| t.id == *id))
+        {
             return None;
         }
         if mkv.tracks().len() != 1 + usize::from(mux) {
@@ -124,6 +127,10 @@ impl Input {
         let mut detected = Vec::new();
         let mut tracks = std::collections::BTreeMap::new();
         for track in mkv.tracks() {
+            let kid = keys
+                .iter()
+                .find(|(id, _)| *id == track.id)
+                .map(|(_, key)| *key);
             let audio = track.codec_params.as_ref()?.audio().is_some();
             let kind = if audio { "audio" } else { "video" };
             if (!mux && kind != codec.kind())
@@ -214,7 +221,11 @@ impl Input {
         Some(Output::Media(tracks))
     }
 
-    fn next(&mut self, codec: WebmCodecs) -> Option<Option<Output>> {
+    fn next(
+        &mut self,
+        codec: WebmCodecs,
+        events: &mut super::cenc::InitData,
+    ) -> Option<Option<Output>> {
         while let Some((id, len, prefix)) = element(&self.pending[self.scanned..])? {
             self.scanned += len;
             if self.scanned > 1024 * 1024 && (id == EBML || self.scanned > len) {
@@ -227,8 +238,15 @@ impl Input {
                     // Do not retain the backing allocation of an entire movie.
                     let header = Bytes::copy_from_slice(&self.pending.split_to(self.scanned));
                     self.scanned = 0;
-                    let kid = encryption::key_id(&header[header.len() - len + prefix..])?;
-                    return self.initialize(header, codec, kid).map(Some);
+                    let keys = encryption::key_ids(&header[header.len() - len + prefix..])?;
+                    if events.groups.len() + keys.len() > 128 {
+                        return None;
+                    }
+                    let output = self.initialize(header, codec, &keys)?;
+                    events
+                        .groups
+                        .extend(keys.into_iter().map(|(_, kid)| kid.to_vec()));
+                    return Some(Some(output));
                 }
                 CLUSTER if self.scanned == len => {
                     let cluster = self.pending.split_to(len);
@@ -433,16 +451,6 @@ fn encode(
     super::trim::encode_fragment(moof, data)
 }
 
-fn encounter(events: &mut super::cenc::InitData, init: &Init) -> Option<()> {
-    if let Some(protection) = &init.protection {
-        if events.groups.len() >= 128 {
-            return None;
-        }
-        events.groups.push(protection.identity().0.to_vec());
-    }
-    Some(())
-}
-
 impl Track {
     pub(super) fn append_webm(
         &mut self,
@@ -458,7 +466,7 @@ impl Track {
         loop {
             let input = self.webm.as_mut()?;
             let before = input.len();
-            let next = input.next(codec);
+            let next = input.next(codec, &mut events);
             *used -= before - input.len();
             let Some(output) = next? else {
                 return Some(events);
@@ -473,7 +481,6 @@ impl Track {
                         *input = Input::default();
                         return None;
                     }
-                    encounter(&mut events, &init)?;
                     *used += init.bytes.len();
                     self.initialize(init, used);
                     timeline.pending_init = false;
@@ -524,12 +531,9 @@ impl State {
         window: TimeRange,
     ) -> Option<super::cenc::InitData> {
         let mut events = super::cenc::InitData::default();
-        while let Some(output) = input.next(codec)? {
+        while let Some(output) = input.next(codec, &mut events)? {
             match output {
                 Output::Init(tracks) => {
-                    for init in tracks.values() {
-                        encounter(&mut events, init)?;
-                    }
                     if self.install_mux(tracks, input.len()).is_none() {
                         // A rejected initialization cannot authorize subsequent clusters.
                         *input = Input::default();

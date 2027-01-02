@@ -45,21 +45,35 @@ fn encoding(input: &[u8]) -> Option<Kid> {
     (encrypted && aes && ctr).then_some(kid?)
 }
 
-pub(super) fn key_id(mut tracks: &[u8]) -> Option<Option<Kid>> {
-    let mut key = None;
+// Keep encounter order for encrypted events. Track numbers, not the
+// order of demuxed packets, identify which samples use each key.
+pub(super) fn key_ids(mut tracks: &[u8]) -> Option<Vec<(u32, Kid)>> {
+    let mut keys = Vec::new();
     while !tracks.is_empty() {
         let (id, mut track) = child(&mut tracks)?;
         if id != 0xae {
             continue;
         }
+        let mut key = None;
+        let mut track_id = None;
         while !track.is_empty() {
             let (field, body) = child(&mut track)?;
-            if field == 0x6d80 && key.replace(encoding(body)?).is_some() {
-                return None;
+            match field {
+                0xd7 if track_id.is_none() => track_id = Some(u32::try_from(number(body)?).ok()?),
+                0x6d80 if key.is_none() => key = Some(encoding(body)?),
+                0xd7 | 0x6d80 => return None,
+                _ => (),
             }
         }
+        if let Some(key) = key {
+            let id = track_id?;
+            if keys.len() >= 2 || keys.iter().any(|&(n, _)| n == id) {
+                return None;
+            }
+            keys.push((id, key));
+        }
     }
-    Some(key)
+    Some(keys)
 }
 
 // Partitioned VP9 exposes the uncompressed header needed to identify

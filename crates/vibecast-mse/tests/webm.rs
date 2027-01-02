@@ -968,3 +968,94 @@ fn encrypted_opus_preserves_pcm_and_pre_skip() {
         assert!(actual == expected, "{ms} ms");
     }
 }
+
+#[test]
+fn encrypted_mux_routes_key_ids_and_samples_by_track_number() {
+    // Two independent AES-CTR tracks with one opaque sample per block.
+    fn element(id: &[u8], fields: &[&[u8]]) -> Vec<u8> {
+        let data = fields.concat();
+        let size = u16::try_from(data.len()).unwrap() | 0x4000;
+        [id, &size.to_be_bytes(), &data].concat()
+    }
+    let track = |id, kind, codec: &[u8], metadata: &[u8]| {
+        let enc = element(
+            &[0x6d, 0x80],
+            &[
+                &[
+                    0x62, 0x40, 0xad, 0x50, 0x31, 0x81, 0, 0x50, 0x32, 0x81, 1, 0x50, 0x33, 0x81,
+                    1, 0x50, 0x35, 0x9e, 0x47, 0xe1, 0x81, 5, 0x47, 0xe2, 0x90,
+                ],
+                &[id; 16],
+                &[0x47, 0xe7, 0x84, 0x47, 0xe8, 0x81, 1],
+            ],
+        );
+        element(
+            &[0xae],
+            &[
+                &[0xd7, 0x81, id, 0x73, 0xc5, 0x81, id, 0x83, 0x81, kind],
+                &element(&[0x86], &[codec]),
+                metadata,
+                &enc,
+            ],
+        )
+    };
+    let video = track(
+        7,
+        1,
+        b"V_VP9",
+        &[0xe0, 0x86, 0xb0, 0x81, 160, 0xba, 0x81, 90],
+    );
+    let audio = track(
+        3,
+        2,
+        b"A_OPUS",
+        &[
+            0x63, 0xa2, 0x93, 0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64, 1, 1, 0, 0, 0x80,
+            0xbb, 0, 0, 0, 0, 0, 0xe1, 0x89, 0xb5, 0x84, 0x47, 0x3b, 0x80, 0, 0x9f, 0x81, 1,
+        ],
+    );
+    let block = |id, signal, data: &[u8]| {
+        let b = element(&[0xa1], &[&[0x80 | id, 0, 0, 0, signal], &[id; 8], data]);
+        element(&[0xa0], &[&b, &[0x9b, 0x81, 20]])
+    };
+    let cluster = element(
+        &[0x1f, 0x43, 0xb6, 0x75],
+        &[
+            &[0xe7, 0x81, 0],
+            &block(3, 1, &[3; 32]),
+            &block(7, 3, &[1, 0, 0, 0, 1, 0x82, 7, 7, 7]),
+        ],
+    );
+    for (first, second, ids) in [(&video, &audio, [7, 3]), (&audio, &video, [3, 7])] {
+        let header = [
+            element(&[0x1a, 0x45, 0xdf, 0xa3], &[b"\x42\x82\x84webm"]),
+            vec![0x18, 0x53, 0x80, 0x67, 0xff],
+            element(&[0x15, 0x49, 0xa9, 0x66], &[b"\x4d\x80\x81x\x57\x41\x81x"]),
+            element(&[0x16, 0x54, 0xae, 0x6b], &[first, second]),
+        ]
+        .concat();
+        let source = Presentation::default();
+        let window = TimeRange {
+            start: 0.,
+            end: f64::INFINITY,
+        };
+        let codec = codecs("vp9,opus");
+        assert_eq!(
+            source.append_webm_to("mux", codec, &header, window),
+            Some(ids.map(|i| vec![i; 16]).to_vec())
+        );
+        source.append_webm(codec, &cluster, window).unwrap();
+        source.end().unwrap();
+        for (kind, id, payload) in [
+            ("audio", 3, &[3; 32][..]),
+            ("video", 7, &[0x82, 7, 7, 7][..]),
+        ] {
+            let bytes = single_period(&source, kind);
+            let tenc = bytes.windows(4).position(|b| b == b"tenc").unwrap();
+            assert_eq!(bytes[tenc + 12..tenc + 28], [id; 16]);
+            let senc = bytes.windows(4).position(|b| b == b"senc").unwrap();
+            assert_eq!(bytes[senc + 12..senc + 20], [id; 8]);
+            assert!(bytes.ends_with(payload));
+        }
+    }
+}
