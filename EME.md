@@ -32,7 +32,18 @@ encrypted event and obtains a license through its own temporary session.
 The CDM required two message exchanges in testing. Resolving the first
 `update()` did not imply a usable key. The test waits for a usable status
 and checks decoded frames after seeking into protected video. Shield L1,
-protected UHD, audio and renewal still need device checks.
+protected UHD, Widevine audio and renewal still need device checks.
+
+Step 5 also passes with Chrome's native Clear Key implementation for
+synthetic CBCS AVC/AAC and CENC VP9/Opus. The receiver checks that an
+invalid update rejects with TypeError, recovers on the same session and
+observes usable keys through `keystatuseschange`. The rotation fixture
+opens two temporary sessions on the same MediaKeys and switches video keys
+at 2 and 4 seconds. Chrome's decoded audio byte and video frame counters
+increased across both changes and again after seeking back to 0.5 seconds.
+The receiver closed each session and checked that closing the first left
+the second usable. This verifies key changes across DASH periods, leaving
+intra-fragment rotation and renewal open for browser testing.
 
 ## Current MP4 coverage
 

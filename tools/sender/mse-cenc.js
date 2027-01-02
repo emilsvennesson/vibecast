@@ -2,9 +2,10 @@ const context = cast.framework.CastReceiverContext.getInstance();
 const namespace = "urn:x-cast:test.fragments";
 const video = document.createElement("video");
 const source = new MediaSource();
-let reply;
+let reply, closeSessions;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
+  if (event.data.type === "close") return closeSessions();
   const chunks = event.data.chunks ? chunkFixture(event.data.rotation) : null;
   const surround = event.data.surroundCodec;
   const audioType = `audio/mp4; codecs="${surround || "mp4a.40.2"}"`;
@@ -17,7 +18,7 @@ context.addCustomMessageListener(namespace, async event => {
       item.rotation = true;
     }
     if (event.data.cbcs) item.keys = await (await fetch("/test-keys")).json();
-    await prepareClearKey(item,event.data.cbcs ? "cbcs" : "cenc");
+    await prepareClearKey(item,event.data.cbcs ? "cbcs" : "cenc",event.data.browser);
   } else if (event.data.direct) {
     const late = event.data.late;
     if (late) delete playbackConfig.licenseUrl;
@@ -144,7 +145,7 @@ async function appendChunks(kind,item) {
 }
 
 // Complete the session exchange before the player sees either media track.
-async function prepareClearKey(item,encryptionScheme) {
+async function prepareClearKey(item,encryptionScheme,browser) {
   const system = "org.w3.clearkey";
   const handler = new MessageHandler(system,item);
   const access = await navigator.requestMediaKeySystemAccess(system,[{
@@ -156,25 +157,30 @@ async function prepareClearKey(item,encryptionScheme) {
   const groups = item.rotation ? [item.keys.slice(0,2),item.keys.slice(2)] : [item.keys];
   const usable = (session,group) => session.keyStatuses.size === group.length &&
     group.every(({kid})=>session.keyStatuses.get(new Uint8Array(kid)) === "usable");
-  const sessions = await Promise.all(groups.map(async group=>{
+  const sessions = await Promise.all(groups.map(async (group,index)=>{
     const session = keys.createSession();
     const message = new Promise(resolve => session.onmessage = resolve);
     await session.generateRequest("keyids",getInitData({keys:group},"keyids"));
     const request = await message;
     const response = await handler.messagehandler(request.messageType,request.message);
+    if (browser && index === 0) {
+      // The native CDM must reject malformed input on this session only.
+      let rejected = false;
+      try { await session.update(Uint8Array.of(0xff)); }
+      catch (error) { rejected = error instanceof TypeError; }
+      if (!rejected || usable(session,group)) throw Error("invalid license result");
+    }
+    const changed = new Promise(resolve => {
+      session.onkeystatuseschange = () => { if (usable(session,group)) resolve(); };
+    });
     await session.update(response);
+    if (browser) await changed;
     if (!usable(session,group)) throw Error("missing fixture license");
     return session;
   }));
   await video.setMediaKeys(keys);
-  video.addEventListener("timeupdate",function progress() {
-    if (video.currentTime < 4) return;
-    video.removeEventListener("timeupdate",progress);
-    reply("played");
-  });
-  video.onseeked = async () => {
-    if (video.seeking || video.currentTime < 2 || video.currentTime >= 2.05 ||
-        video.mediaKeys !== keys) return reply("invalidSeek");
+  closeSessions = async () => {
+    if (video.mediaKeys !== keys) return reply("invalidSeek");
     for (const [i,session] of sessions.entries()) {
       if (!usable(session,groups[i])) return reply("invalidSeek");
       await session.close();
@@ -182,5 +188,16 @@ async function prepareClearKey(item,encryptionScheme) {
         return reply("invalidSeek");
     }
     reply("closed");
+  };
+  if (browser) return;
+  video.addEventListener("timeupdate",function progress() {
+    if (video.currentTime < 4) return;
+    video.removeEventListener("timeupdate",progress);
+    reply("played");
+  });
+  video.onseeked = async () => {
+    if (video.seeking || video.currentTime < 2 || video.currentTime >= 2.05)
+      return reply("invalidSeek");
+    await closeSessions();
   };
 }

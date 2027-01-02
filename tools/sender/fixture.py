@@ -2841,7 +2841,8 @@ def run(
             origin.page = "/eme"
             origin.eme_profiles = [eme.PROFILE, eme.SECURE, eme.PERSISTENT]
         elif name in CENC_SCENARIOS:
-            if chrome or kodi or android:
+            browser_supported = name in ("mse-cbcs", "mse-cenc-chunks", "mse-cenc-rotation")
+            if (chrome and not browser_supported) or kodi or android:
                 raise SystemExit(f"{name} requires the headless test player")
             import mse
             origin.page = "/mse-cenc"
@@ -2954,6 +2955,7 @@ def run(
             )
         threading.Thread(target=origin.serve_forever, daemon=True).start()
         stack.callback(origin.shutdown)
+        origin.browser_probe = {} if chrome and name in CENC_SCENARIOS else None
         cast, cast_port = start(
             stack,
             origin,
@@ -2962,6 +2964,7 @@ def run(
             android,
             dynamic or live_receiver,
             force_relay,
+            probe=origin.browser_probe,
         )
         print(
             "live receiver"

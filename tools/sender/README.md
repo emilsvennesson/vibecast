@@ -551,6 +551,25 @@ The fixture compares the CBCS flag in the receiver page request with
 with `is_cbcs_supported = false` under `[cast.device_capabilities]` and
 rerun `mse-cbcs`. Playback should still pass.
 
+To exercise Chrome's native Clear Key sessions with these synthetic
+tracks, set `chrome` to the installed executable and run
+
+```sh
+uv run --locked sender.py test mse-cbcs --chrome "$chrome"
+uv run --locked sender.py test mse-cenc-chunks --chrome "$chrome"
+uv run --locked sender.py test mse-cenc-rotation --chrome "$chrome"
+```
+
+The downloaded receiver sends one invalid license update and requires a
+TypeError before applying the valid response to the same session. Each
+session must deliver a usable key status event. Muted Chrome reports
+`webkitAudioDecodedByteCount` and non-dropped video frames at 1.3, 3.3
+and 4.4 seconds. Both counters must increase at every checkpoint, including
+on the second pass after the sender seeks to 0.5 seconds. The sender checks
+the Cast session ID and the receiver checks each session's keys and closure.
+This covers real browser decoding. The simulated tests separately check
+packet hashes and timestamps. No sound is recorded.
+
 For the surround tests, FFmpeg generates a 48 kHz 5.1 tone.
 Packager applies CENC using the public
 audio test vector from WPT's `mp4-av-multikey`. The receiver verifies the

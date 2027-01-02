@@ -993,6 +993,31 @@ def encrypted_tracks(origin, stream):
         yield kind, track, data
 
 
+def check_browser_keys(cast, channel, read):
+    """Sample both decoder counters across the two- and four-second keyframes."""
+    def play_through(audio=0, frames=0):
+        for position in (1.3, 3.3, 4.4):
+            wait_for(f"encrypted playback at {position}s", lambda: read()["time"] >= position)
+            info = read()
+            assert info["encrypted"] and info["mse"] and info["ready"] >= 3, info
+            assert not info["failedSegments"] and not info["errors"], info
+            assert info["audioBytes"] > audio and info["frames"] - info["dropped"] > frames, info
+            audio, frames = info["audioBytes"], info["frames"] - info["dropped"]
+        print("decoded audio bytes and video frames", audio, frames, flush=True)
+        return audio, frames
+
+    before = play_through()
+    session = cast.media_controller.status.media_session_id
+    media_request(cast, "SEEK", currentTime=0.5)
+    wait_for("backward seek", lambda: 0.4 <= read()["time"] < 1.3)
+    play_through(*before)
+    assert session is not None and session == cast.media_controller.status.media_session_id
+    channel.send_message({"type": "close"}, inc_session_id=True)
+    wait_for("browser session closure", lambda: "closed" in channel.received)
+    media_request(cast, "STOP")
+    print("PASS Chrome Clear Key rejection, recovery, audio and video, backward seek and closure")
+
+
 def exercise_cenc(cast, origin):
     """Check encrypted delivery through the player bridge."""
     from urllib.request import Request
@@ -1001,16 +1026,18 @@ def exercise_cenc(cast, origin):
     clear_key = hasattr(origin, "wpt_scripts")
     channel = send(cast, "urn:x-cast:test.fragments", {
         "chunks": origin.encoded_chunks, "rotation": origin.rotation, "surroundCodec": origin.surround_codec,
-        "sampleGroups": origin.sample_groups, "cbcs": origin.cbcs,
+        "sampleGroups": origin.sample_groups, "cbcs": origin.cbcs, "browser": bool(origin.browser_probe),
         "type": "start", "direct": direct, "late": getattr(origin, "late", False), "clearKey": clear_key,
     })
     try:
         wait_for("initialization data", lambda: bool(channel.received))
         assert "encrypted" in channel.received, "missing or incorrect encrypted events"
         config = getattr(origin, "profile_config", {}).get("cast", {}).get("device_capabilities", {})
-        expected = config.get("is_cbcs_supported", True if origin.cbcs else None)
+        expected = config.get("is_cbcs_supported", True if origin.cbcs or origin.browser_probe else None)
         assert origin.cbcs_header is expected, "CBCS device header"
         assert channel.received["encrypted"].get("cbcs") is expected, "CBCS Cast capability"
+        if origin.browser_probe:
+            return check_browser_keys(cast, channel, origin.browser_probe["read"])
         wait_for("encrypted load", lambda: hasattr(origin, "stream"))
         stream = origin.stream
         if not clear_key:

@@ -119,6 +119,7 @@ def video_info(profile, page):
       }
       return {screen:screen.width+"x"+screen.height, width:v.videoWidth, height:v.videoHeight,
               failedSegments:window.mediaProbe.failedSegments,
+              audioBytes:v.webkitAudioDecodedByteCount,
               frames:q.totalVideoFrames, dropped:q.droppedVideoFrames, encrypted:!!v.mediaKeys,
               mse:v.currentSrc.startsWith("blob:"), time:v.currentTime, ready:v.readyState,
               errors:(document.querySelector("#log").textContent.match(/(?:Shaka error|Load failed)[^0-9]{0,60}[0-9]{4}/g)||[]).map(s=>s.slice(-4))};

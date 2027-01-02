@@ -14,14 +14,14 @@ The counts in that inventory are historical.
 
 The [sender checks](../tools/sender/README.md#decoded-resolution-and-widevine)
 use CastV2 and isolated, muted instances of installed Chrome and Kodi on macOS.
-The results below include the receiver changes through `750d26f`.
+The results below include the receiver changes through `27f3693`.
 
 | Area | Observed | Still to verify or implement |
 | --- | --- | --- |
 | Cast media | A second sender joined the running YouTube session. Pause, seek, resume and stop passed on the 2160p run. | Investigate intermittent startup, second-sender and resume timeouts during live receiver tests. [Status, size and error checks](#remaining-audit-checks) remain open. |
 | CAF | The downloaded YouTube receiver paired without sign-in. A local CAF receiver exercised LOAD and both license hooks. | Test more downloaded receivers, including application-managed EME. Recheck the historical API counts and remaining ad tracking macros. |
 | MSE and DASH | The [fireplace video](https://www.youtube.com/watch?v=qkO2BJFYqvE) advanced from 640×360 through 2560×1440 to 3840×2160. A repeat from 1920×1080 reached 3840×2160 and added 128 frames over 5.11 seconds at UHD with no additional drops. The [3840×2026 test](https://www.youtube.com/watch?v=k2tt-oMTAJI) sustained that size for 60 seconds through eviction with no dropped frames. | Earlier runs hit HTTP 404 on evicted segments and Shaka 1001 during a switch. After the DASH timeline and prefetch fixes, the desktop retest switched from 854×450 through 1920×1012 to 3840×2026 with no failed segment requests during the 60-second UHD check. Verify longer runs, HDR and 60 fps separately. |
-| EME and Widevine | [Direct and generated DASH](../EME.md) decoded encrypted AVC after a seek on Chrome. Kodi reported active 1024×436 video and an advancing player clock beyond 18s on both paths. Both reported a rejected license to the sender. Chrome also passed receiver-managed EME with a temporary session. | Check protected audio, renewal, rotation and Shield L1. The UHD video above was clear. No protected UHD claim follows from these runs. |
+| EME and Widevine | [Direct and generated DASH](../EME.md) decoded encrypted AVC after a seek on Chrome. Kodi reported active 1024×436 video and an advancing player clock beyond 18s on both paths. Both reported a rejected license to the sender. Chrome also passed receiver-managed EME with a temporary session. | Chrome Clear Key passed encrypted AAC and Opus, rejection and recovery, and video key rotation across DASH periods. Check Widevine audio, renewal, rotation and Shield L1. The UHD video above was clear. No protected UHD claim follows from these runs. |
 
 The virtual display size sets the test environment. Video dimensions,
 advancing media time and frame counters come from the player element.
