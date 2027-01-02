@@ -1219,6 +1219,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blob_worker_keeps_script_after_revocation_and_transfers_media() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const url = URL.createObjectURL(new Blob([
+              "const source = new MediaSource();",
+              "source.onsourceopen=()=>postMessage('open');",
+              "postMessage(source.handle,[source.handle]);"
+            ],{type:"text/javascript;charset=utf-8"}));
+            const worker = new Worker(url);
+            URL.revokeObjectURL(url);
+            const video = document.createElement("video");
+            await new Promise((resolve,reject)=>{
+              worker.onerror = reject;
+              worker.onmessage = ({data})=>{
+                if (data === "open") resolve();
+                else video.srcObject = data;
+              };
+            });
+            video.srcObject = null;
+            worker.terminate();
+            const stale = new Worker(url);
+            await new Promise((resolve,reject)=>{
+              stale.onmessage = reject;
+              stale.onerror = resolve;
+            });
+            stale.terminate();
+            r.media.contentUrl="https://cdn.example/ok";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/ok"
+        );
+    }
+
+    #[tokio::test]
     async fn worker_handle_has_one_attachment_and_cannot_outlive_its_owner() {
         let (server,resolver) = fixture(r#"
           const c=cast.framework.CastReceiverContext.getInstance();

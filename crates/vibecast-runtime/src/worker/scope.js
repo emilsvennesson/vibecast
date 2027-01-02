@@ -26,8 +26,7 @@
     return id;
   }
   function clear(id) { if (timers.delete(id)) host.clearTimeout(id); }
-  function load(url) {
-    const source = read(url);
+  function load(url, source = read(url)) {
     if (source == null) throw new DOMException("Cannot load worker script","NetworkError");
     run(source);
   }
@@ -55,7 +54,7 @@
   delete globalThis.__installWorkerMedia;
   return {
     index,realm:messages.realm,
-    start:()=>invoke(()=>load(href)),
+    start:source=>invoke(()=>load(href,source)),
     receive:data=>invoke(()=>messages.dispatch(self,new MessageEvent("message",{data}))),
     xhr:(raw,bytes)=>invoke(()=>xhr(raw,bytes && new Uint8Array(bytes))),
     stop() {

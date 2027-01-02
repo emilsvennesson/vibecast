@@ -1,5 +1,5 @@
 // Cooperative classic workers share the session's scheduler and network quotas.
-globalThis.__installWorkers = (enqueue, messages, media) => {
+globalThis.__installWorkers = (enqueue, messages, media, lookupBlob) => {
   const factories = __workers, receivers = new Map([[0,__xhrEvent]]);
   delete globalThis.__workers;
   delete globalThis.__abortRequests;
@@ -7,6 +7,13 @@ globalThis.__installWorkers = (enqueue, messages, media) => {
     const index = Math.floor(JSON.parse(raw).id / 0x1000000);
     receivers.get(index)?.(raw,bytes);
   };
+  function blobScript(url) {
+    try {
+      const {type,bytes} = lookupBlob(url);
+      if (!/^(application|text)\/(java|ecma)script$/.test(type.split(";")[0].trim())) return null;
+      return __decodeUtf8(bytes.toBase64());
+    } catch { return null; }
+  }
   globalThis.Worker = class Worker extends EventTarget {
     #scope;
     constructor(script, options={}) {
@@ -27,7 +34,9 @@ globalThis.__installWorkers = (enqueue, messages, media) => {
       });
       this.#scope = scope;
       receivers.set(scope.index,scope.xhr);
-      deliver(scope.start);
+      // Resolve before returning. A creator may revoke the URL immediately.
+      const source = url.protocol === "blob:" ? blobScript(url.href) : undefined;
+      deliver(()=>scope.start(source));
     }
     postMessage(data,options=[]) {
       if (!arguments.length) throw TypeError();

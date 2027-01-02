@@ -515,7 +515,7 @@
     }
   });
   delete globalThis.__installMediaSource;
-  __installWorkers(fn => mediaTasks.push(fn), messaging, mediaSource);
+  __installWorkers(fn => mediaTasks.push(fn), messaging, mediaSource, lookupBlob);
   delete globalThis.__installWorkers;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {

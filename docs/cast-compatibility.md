@@ -592,7 +592,10 @@ zero-byte MSE update.
 Classic same-origin dedicated workers have separate QuickJS globals.
 They run cooperatively on the receiver thread and share the session's
 memory, network and execution limits. A document can create up to eight
-workers over its lifetime. Each worker supports same-origin `importScripts`,
+workers over its lifetime. A worker can start from an HTTP(S) script or a
+JavaScript Blob URL created by the window. Revoking the URL after calling
+`new Worker(url)` leaves the new worker's script available. Each worker
+supports same-origin `importScripts`,
 timers, messaging, XHR and fetch. Module, nested, shared and service workers
 remain unsupported.
 
@@ -847,7 +850,7 @@ Android TV.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
   playing through unfilled gaps and error recovery.
-  One audio and one video track per presentation are supported. Measure latency,
+  The presentation currently has two track slots. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide
   a browser key session or a compatible player decryption system. Preserve
