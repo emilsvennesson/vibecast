@@ -814,6 +814,7 @@ impl Handler for DeviceHub {
             )
         };
         tracing::info!(app_id=%request.app_id, app_key,session_id=%session_id,"app launched");
+        channel.set_string_namespaces(app.string_namespaces());
         namespaces.retain(|name| name != ns::MEDIA);
         namespaces.sort();
         namespaces.push(ns::MEDIA.to_string());

@@ -295,6 +295,11 @@ pub trait AppSession: Send + Sync {
         false
     }
 
+    /// Custom namespaces that exchange raw UTF-8 strings instead of JSON.
+    fn string_namespaces(&self) -> &[String] {
+        &[]
+    }
+
     /// Enable ordered interception of standard media traffic. LOAD resolution
     /// stays on its cancellable task so a slow load cannot hold up the router.
     fn intercepts_media(&self) -> bool {

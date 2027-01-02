@@ -45,4 +45,9 @@ context.addEventListener(system.EventType.SHUTDOWN, async event => {
     await fetch("/track/shutdown");
   }
 });
-context.start();
+const text = "urn:x-cast:test.text";
+context.addCustomMessageListener(text, ({senderId, data}) => {
+  context.sendCustomMessage(text, senderId, "raw|" + data);
+  context.sendCustomMessage(text, null, "all|" + data);
+});
+context.start({customNamespaces:{[text]:system.MessageType.STRING}});

@@ -775,9 +775,10 @@
     },
     canDisplayType, getDeviceCapabilities: () => ({...device}),
     getGroupCapabilities: () => [], getSenders: () => [...senders.keys()],
-    getCastMessageBus(namespace) {
+    getCastMessageBus(namespace, messageType) {
       if (!buses.has(namespace)) {
         const bus = {
+          messageType,
           send: (id, data) => context.sendCustomMessage(namespace, id, data),
           broadcast: data => context.sendCustomMessage(namespace, null, data),
         };
@@ -854,6 +855,8 @@
     await system.fire("READY", new SystemEvent("READY"));
   };
   globalThis.__started = () => started;
+  globalThis.__stringNamespaces = () => namespaces().filter(ns =>
+    (declared[ns] ?? buses.get(ns)?.messageType) === "STRING");
   globalThis.__namespaces = () => {
     if (!started) throw Error("receiver did not start");
     return namespaces();

@@ -71,6 +71,7 @@ struct Job {
 
 pub(super) struct Worker {
     pub(super) manages_queue: bool,
+    pub(super) string_namespaces: Vec<String>,
     pub(super) origin: String,
     pub(super) client: Client,
     pub(super) cookies: Arc<Jar>,
@@ -330,6 +331,7 @@ async fn prepare(
     let cookies = Arc::new(Jar::default());
     let mut worker = Worker {
         manages_queue: false,
+        string_namespaces: Vec::new(),
         cookies: cookies.clone(),
         origin: page.origin().ascii_serialization(),
         client: client.clone(),
@@ -387,7 +389,17 @@ async fn prepare(
             let manages_queue = context
                 .with(|ctx| ctx.eval::<bool, _>("__managesQueue()"))
                 .unwrap_or(false);
-            if ready.send(Ok((names.clone(), manages_queue))).is_err() {
+            let Ok(mut strings) =
+                context.with(|ctx| ctx.eval::<Vec<String>, _>("__stringNamespaces()"))
+            else {
+                let _ = ready.send(Err(Error::Invalid));
+                return;
+            };
+            strings.retain(|name| names.contains(name));
+            if ready
+                .send(Ok((names.clone(), manages_queue, strings)))
+                .is_err()
+            {
                 return;
             }
             // Resume background timers once a sender has activated this session.
@@ -514,11 +526,12 @@ async fn prepare(
             }
         })
         .map_err(|_| Error::Closed)?;
-    let (names, manages_queue) = tokio::time::timeout(TIME, rx)
+    let (names, manages_queue, strings) = tokio::time::timeout(TIME, rx)
         .await
         .map_err(|_| Error::Limit)?
         .map_err(|_| Error::Closed)??;
     worker.manages_queue = manages_queue;
+    worker.string_namespaces = strings;
     Ok((worker, name, names))
 }
 

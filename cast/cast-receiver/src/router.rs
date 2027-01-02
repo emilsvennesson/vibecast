@@ -18,6 +18,8 @@ const RECEIVER_0: &str = "receiver-0";
 pub enum SessionError {
     #[error("session or sender disconnected")]
     Closed,
+    #[error("expected a string for this namespace")]
+    ExpectedString,
     #[error("invalid JSON")]
     Json(#[from] serde_json::Error),
     #[error("connection closed")]
@@ -47,9 +49,20 @@ type Outbox =
 
 #[derive(Default)]
 struct ApplicationState {
+    string_namespaces: HashSet<String>,
     text: Option<String>,
     stopping: bool,
     inactivity: Option<Duration>,
+}
+
+impl ApplicationState {
+    fn decode(&self, message: &mut CastMessage) -> Option<Value> {
+        if self.string_namespaces.contains(&message.namespace) {
+            message.payload_utf8.take().map(Value::String)
+        } else {
+            parse_payload(message)
+        }
+    }
 }
 
 /// Cloneable address for a live session. Subscriptions are looked up at send time.
@@ -125,6 +138,37 @@ fn outbound(
 }
 
 impl Channel {
+    /// Configure free-form UTF-8 namespaces during launch. Platform messages stay JSON.
+    pub fn set_string_namespaces(&self, names: &[String]) {
+        self.state.send_modify(|state| {
+            state.string_namespaces = names
+                .iter()
+                .filter(|n| {
+                    n.starts_with("urn:x-cast:") && !n.starts_with("urn:x-cast:com.google.cast.")
+                })
+                .cloned()
+                .collect();
+        });
+    }
+
+    fn encode(
+        &self,
+        dest: &str,
+        namespace: &str,
+        data: &mut Value,
+    ) -> Result<CastMessage, SessionError> {
+        if !self.state.borrow().string_namespaces.contains(namespace) {
+            return outbound(&self.id, dest, namespace, data);
+        }
+        let text = data.as_str().ok_or(SessionError::ExpectedString)?;
+        Ok(cast_transport::message::build_string(
+            &self.id,
+            dest,
+            namespace,
+            text.to_owned(),
+        ))
+    }
+
     /// Update the running application's public status. Empty text restores its name.
     pub fn set_application_state(&self, text: Option<String>) {
         let text = text.filter(|s| !s.is_empty() && s.len() <= cast_proto::MAX_MESSAGE_SIZE);
@@ -189,7 +233,7 @@ impl Channel {
         data: &T,
     ) -> Result<(), SessionError> {
         let mut data = serde_json::to_value(data)?;
-        let message = outbound(&self.id, &to.id, namespace, &mut data)?;
+        let message = self.encode(&to.id, namespace, &mut data)?;
         if let Some(send) = self.outbox(namespace) {
             return send(Some(to.clone()), data);
         }
@@ -204,7 +248,7 @@ impl Channel {
         data: &T,
     ) -> Result<(), SessionError> {
         let mut data = serde_json::to_value(data)?;
-        let message = outbound(&self.id, "*", namespace, &mut data)?;
+        let message = self.encode("*", namespace, &mut data)?;
         if let Some(send) = self.outbox(namespace) {
             return send(None, data);
         }
@@ -723,12 +767,16 @@ impl<H: Handler> Router<H> {
         )
     }
 
-    async fn handle_session_message(&mut self, handle: &ConnectionHandle, message: CastMessage) {
-        let Some(data) = parse_payload(&message) else {
+    async fn handle_session_message(
+        &mut self,
+        handle: &ConnectionHandle,
+        mut message: CastMessage,
+    ) {
+        let session = &self.sessions[&message.destination_id];
+        let Some(data) = session.state.borrow().decode(&mut message) else {
             return;
         };
         let id = message.destination_id;
-        let session = &self.sessions[&id];
         let sender = Sender {
             connection: handle.id(),
             id: message.source_id,
@@ -828,6 +876,35 @@ fn parse_payload(message: &CastMessage) -> Option<serde_json::Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn text_encoding_is_scoped_to_custom_namespaces() {
+        let channel = Channel {
+            id: "session".into(),
+            peers: watch::channel(Peers::new()).1,
+            state: watch::channel(ApplicationState::default()).0,
+            outbox: None,
+        };
+        let ns = "urn:x-cast:test.text";
+        channel.set_string_namespaces(&[ns.into(), ns::MEDIA.into(), ns::CONNECTION.into()]);
+        for text in ["", "hello 🌍", "null", "  [1, 2] ", r#""quoted""#] {
+            let mut frame = channel.encode("phone", ns, &mut json!(text)).unwrap();
+            assert_eq!(frame.payload_utf8.as_deref(), Some(text));
+            assert_eq!(channel.state.borrow().decode(&mut frame), Some(json!(text)));
+            for standard in [ns::MEDIA, ns::CONNECTION] {
+                frame.namespace = standard.into();
+                frame.payload_utf8 = Some(text.into());
+                assert_eq!(
+                    channel.state.borrow().decode(&mut frame),
+                    serde_json::from_str::<Value>(text).ok()
+                );
+            }
+        }
+        assert!(matches!(
+            channel.encode("phone", ns, &mut json!({})),
+            Err(SessionError::ExpectedString)
+        ));
+    }
 
     #[test]
     fn protobuf_envelope_controls_status_paging() {

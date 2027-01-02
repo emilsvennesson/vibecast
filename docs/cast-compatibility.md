@@ -123,10 +123,16 @@ are a shared dependency for custom receivers and Google's default page.
   and shutdown events, plus stats and timed metadata where available.
 - Honor namespace registration and removal, sender properties, targeted
   replies and broadcast, idle timeout, visibility, standby, app stop,
-  status text, volume and disconnect reasons. The current custom listener
-  map replaces a previous callback for the same namespace. Verify legacy
+  status text, volume and disconnect reasons. Verify legacy
   [receiver v2 migration behavior](https://developers.google.com/cast/docs/migrate_v2/receiver)
   separately from CAF.
+
+Custom [message types](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system#MessageType)
+are selected per namespace at launch. CAF customNamespaces and explicitly
+typed legacy message buses can opt into STRING for verbatim UTF-8 input,
+targeted replies and broadcasts. Other namespaces default to JSON. Reserved
+Cast channels always use their own protocol. The runtime snapshots the
+namespace list after READY. Multiple listeners can share a namespace.
 
 [CastReceiverContext.stop](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverContext#stop)
 and the legacy manager's stop request end the application session. Media

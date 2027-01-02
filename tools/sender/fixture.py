@@ -1854,6 +1854,23 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
     ):
         raise RuntimeError("expected both direct and relayed segment transfers")
     if name == "custom" and dynamic and not player and not origin.live_receiver:
+        # PyChromecast sends JSON. A STRING namespace must preserve it verbatim.
+        class Text(BaseController):
+            def receive_message(self, message, data):
+                received.append(message.payload_utf8)
+                return True
+
+        received = []
+        text = Text("urn:x-cast:test.text")
+        cast.register_handler(text)
+        try:
+            payload = {"type": "echo", "value": "☀"}
+            text.send_message(payload)
+            wait_for("raw reply and broadcast", lambda: len(received) >= 2, 5)
+            raw = json.dumps(payload, ensure_ascii=False)
+            assert received == ["raw|" + raw, "all|" + raw], received
+        finally:
+            cast.unregister_handler(text)
         origin.stopped_sessions = []
         transport = cast.status.transport_id
         channel.send_message({"type": "EXIT"})

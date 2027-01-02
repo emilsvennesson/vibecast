@@ -603,6 +603,10 @@ impl AppSession for Session {
         }
     }
 
+    fn string_namespaces(&self) -> &[String] {
+        &self.0.string_namespaces
+    }
+
     fn manages_queue(&self) -> bool {
         self.0.manages_queue
     }
@@ -2548,7 +2552,7 @@ mod tests {
           if(!mgr.getDeviceCapabilities()[display]) throw Error("no display");
           mgr.getCastMessageBus(cast.receiver.media.MEDIA_NAMESPACE,"JSON");
           cast.receiver.CommandAndControlManager.getInstance().onLoadByEntity=()=>{};
-          mgr.onReady=()=>mgr.getCastMessageBus("urn:x-cast:test.ready","JSON");
+          mgr.onReady=()=>mgr.getCastMessageBus("urn:x-cast:test.ready",cast.receiver.CastMessageBus.MessageType.STRING);
           mgr.start();
         "#,
             ))
@@ -2559,6 +2563,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(app.namespaces, ["urn:x-cast:test.ready"]);
+        assert_eq!(app.session.string_namespaces(), app.namespaces);
     }
 
     #[tokio::test]
