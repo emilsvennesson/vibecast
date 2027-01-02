@@ -2,6 +2,8 @@
 //! The local fixture in tools/wpt supplies the upstream scripts and report hook.
 use super::*;
 
+mod decode;
+
 #[test]
 #[ignore = "requires the WPT fixture server (python3 tools/wpt/mse.py)"]
 fn media_source() {
@@ -38,9 +40,18 @@ fn media_source() {
 
 fn run_page(host: Rc<Host>) -> Result<Value> {
     let html = host.read(host.page.clone(), Resource::Document)?;
-    let page = initialize(host, &html)?;
+    let page = initialize(host.clone(), &html)?;
+    let frames = if std::env::var("WPT_DECODE").as_deref() == Ok("1") {
+        page.context.with(|ctx| decode::play(&ctx, &host))?
+    } else {
+        None
+    };
     let report: String = page
         .context
         .with(|ctx| ctx.eval("JSON.stringify(globalThis.wptReport || null)"))?;
-    serde_json::from_str(&report).map_err(|_| Error::Invalid)
+    let mut report: Value = serde_json::from_str(&report).map_err(|_| Error::Invalid)?;
+    if let Some(count) = frames {
+        report["decodedFrames"] = count.into();
+    }
+    Ok(report)
 }

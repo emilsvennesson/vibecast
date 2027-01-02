@@ -5,6 +5,7 @@ Run from the repository root with Python 3 and the workspace Rust toolchain.
 ```sh
 python3 tools/wpt/mse.py
 python3 tools/wpt/mse.py URL-createObjectURL.html
+python3 tools/wpt/mse.py --decode mediasource-play.html mediasource-config-change-mp4-av-framesize.html
 python3 tools/wpt/mse.py mediasource-closed.html mediasource-remove.html
 ```
 
@@ -25,7 +26,19 @@ Rust test stays ignored in ordinary offline Cargo runs.
 
 The default run discovers HTML testharness pages recursively and generates
 window wrappers for .window.js and .any.js. This is a compatibility probe.
-It has no rendering surface, real decoder, worker variants, HTTPS WPT server
-or browser automation. Visual reftests are excluded. Pages awaiting playback
-or browser events may remain incomplete when the receiver finishes startup.
-Use the [sender harness](../sender/README.md) for real decoder checks.
+It excludes visual reftests, worker variants and the HTTPS WPT server.
+
+The default mode stops after receiver startup. Add `--decode` with FFprobe
+on PATH to drive pending playback tests. For a single autoplay load with
+continuous buffered media and a static MPD, the test player reads the
+generated initialization and media segments for each DASH representation.
+FFprobe decodes each track from a temporary file. The runner checks frame
+dimensions and timestamps, then feeds the sorted timestamps through the
+receiver's player state interface. The report includes `decodedFrames`
+when this path runs. Unsupported loads, timeline gaps and decoder failures
+can leave pages incomplete.
+
+This clock advances by decoded timestamps without rendering or recording
+audio or video. It cannot measure output gaps, wall-clock timing or player
+buffering. Use the [sender harness](../sender/README.md) to exercise a
+connected player.

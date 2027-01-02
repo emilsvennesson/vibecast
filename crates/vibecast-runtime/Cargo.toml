@@ -30,4 +30,6 @@ base64.workspace = true
 rquickjs = { workspace = true, features = ["bindgen"] }
 
 [dev-dependencies]
+roxmltree.workspace = true
+tempfile.workspace = true
 wiremock.workspace = true

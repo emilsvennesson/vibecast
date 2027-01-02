@@ -6,6 +6,7 @@ from html import escape
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import threading
 import tempfile
@@ -64,7 +65,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, default=ROOT / "target/wpt" / REVISION)
     parser.add_argument("pages", nargs="*", help="HTML filenames under media-source (default all)")
+    parser.add_argument("--decode", action="store_true", help="decode static DASH tracks with ffprobe")
     args = parser.parse_args()
+    if args.decode and not shutil.which("ffprobe"):
+        parser.error("--decode requires ffprobe")
     checkout(args.checkout)
     root = args.checkout / "media-source"
     pages = [p.relative_to(root).as_posix() for p in root.rglob("*.html")
@@ -86,7 +90,8 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Fixture, directory=args.checkout)) as server:
         server.wrappers = wrappers
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        env = dict(os.environ, WPT_PORT=str(server.server_port), WPT_PAGES="\n".join(selected))
+        env = dict(os.environ, WPT_PORT=str(server.server_port),
+                   WPT_DECODE=str(int(args.decode)), WPT_PAGES="\n".join(selected))
         run = subprocess.run(["cargo", "test", "--locked", "-p", "vibecast-runtime", "--lib",
                               "worker::wpt::media_source", "--", "--ignored", "--exact", "--nocapture"],
                              cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE)
