@@ -21,8 +21,13 @@
   globalThis.__delay = () => mediaTasks.length || launches.size ? 0 : timers.size
     ? Math.max(0, Math.min(...[...timers.values()].map(t => t.due)) - Date.now())
     : null;
+  globalThis.__runMediaTask = () => {
+    const task = mediaTasks.shift();
+    if (!task) return false;
+    task();
+    return true;
+  };
   globalThis.__tick = () => {
-    const tasks = mediaTasks.splice(0);
     const pending = [];
     const now = Date.now();
     for (const [id, timer] of [...timers]) {
@@ -31,7 +36,6 @@
       else timers.delete(id);
       pending.push(timer.fn(...timer.args));
     }
-    for (const task of tasks) task();
     // Script loads are synchronous. Yield between workers so timers and
     // pending media messages can make progress during a burst of launches.
     const launch = launches.entries().next().value;

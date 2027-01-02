@@ -230,10 +230,15 @@ context.addCustomMessageListener(namespace,async event=>{
       if (Number.isNaN(source.duration)) expectError("TypeError",()=>buffers[0].remove(0,1));
       const aborted = [];
       buffers[0].onabort = () => aborted.push("abort");
-      buffers[0].onupdateend = () => aborted.push("end");
+      const ended = new Promise(resolve=>buffers[0].onupdateend = () => {
+        aborted.push("end");
+        resolve();
+      });
       buffers[0].appendBuffer(new Uint8Array([0,1,2]));
       buffers[0].abort();
       await Promise.resolve();
+      if (aborted.length) throw Error("abort delivered as a microtask");
+      await ended;
       if (aborted.join() !== "abort,end") throw Error("abort events");
     }
     for (const [i,buffer] of buffers.entries()) {
@@ -322,13 +327,16 @@ context.addCustomMessageListener(namespace,async event=>{
       secondary.onabort = ()=>events.push("abort");
       secondary.onupdateend = ()=>events.push("end");
       other.activeSourceBuffers.onremovesourcebuffer = ()=>events.push("active");
-      other.sourceBuffers.onremovesourcebuffer = ()=>events.push("removed");
+      const removedBuffer = new Promise(resolve=>other.sourceBuffers.onremovesourcebuffer = ()=>{
+        events.push("removed");
+        resolve();
+      });
       secondary.appendBuffer(new Uint8Array([0,1]));
       other.removeSourceBuffer(secondary);
       expectError("InvalidStateError",()=>secondary.abort());
       expectError("InvalidStateError",()=>secondary.buffered);
       const replacement = other.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
-      await Promise.resolve();
+      await removedBuffer;
       if (events.join() !== "abort,end,active,removed" || other.activeSourceBuffers.length ||
           other.sourceBuffers[0] !== replacement || replacement.buffered.length)
         throw Error("removeSourceBuffer lifecycle");

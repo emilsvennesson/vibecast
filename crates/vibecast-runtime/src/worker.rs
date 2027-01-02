@@ -442,7 +442,7 @@ async fn prepare(
                     tokio::select! {
                         job = jobs.recv() => Ok(job),
                         event = host.next_event(), if active.is_some() => Err(event),
-                        _ = tokio::time::sleep(Duration::from_millis(delay.unwrap_or_default())),
+                        _ = wait_for_timer(Duration::from_millis(delay.unwrap_or_default())),
                             if delay.is_some() => Err((r#"{"type":"timer"}"#.into(), None)),
                     }
                 });
@@ -740,8 +740,7 @@ impl Page {
             Ok(dispatch.call((input, bytes))?)
         })?;
         // Listeners can start promise chains without returning them.
-        self.context
-            .with(|ctx| ctx.drain_jobs().map_err(|_| Error::Script))
+        self.context.with(|ctx| run_media_tasks(&ctx))
     }
 
     fn run(&self, start: impl for<'js> FnOnce(&Ctx<'js>) -> Result<Promise<'js>>) -> Result<()> {
@@ -775,6 +774,13 @@ fn suspend<'js>(
     }
 }
 
+// A zero delay means media tasks are already runnable.
+async fn wait_for_timer(delay: Duration) {
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
+}
+
 fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
     let wait = ctx.eval::<Option<u64>, _>("__delay()")?;
     if wait.is_none()
@@ -783,20 +789,22 @@ fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
     {
         return Err(Error::Script);
     }
-    let until = Instant::now() + Duration::from_millis(wait.unwrap_or(8000).clamp(1, 8000));
+    let until = Instant::now() + Duration::from_millis(wait.unwrap_or(8000).min(8000));
     loop {
         if host.expired() {
             return Err(Error::Limit);
         }
         let delay = until.saturating_duration_since(Instant::now());
-        if delay.is_zero() {
-            ctx.eval::<(), _>("__tick()")?;
-            break;
-        }
+        // Poll ready network and CDM replies even when media tasks are due.
+        // Sleeping for each queued event would add milliseconds per append.
         let event = host.handle.block_on(async {
-            tokio::time::timeout(delay.min(Duration::from_millis(50)), host.next_event()).await
+            tokio::select! {
+                biased;
+                event = host.next_event() => Some(event),
+                _ = wait_for_timer(delay.min(Duration::from_millis(50))) => None,
+            }
         });
-        if let Ok((event, body)) = event {
+        if let Some((event, body)) = event {
             let handler: Function = ctx.globals().get("__asyncEvent")?;
             let bytes = body
                 .map(|v| rquickjs::TypedArray::<u8>::new_copy(ctx.clone(), v))
@@ -809,8 +817,27 @@ fn tick(ctx: &Ctx<'_>, host: &Host) -> Result<()> {
             }
             break;
         }
+        if delay.is_zero() {
+            ctx.eval::<(), _>("__tick()")?;
+            break;
+        }
     }
-    ctx.drain_jobs().map_err(|_| Error::Script)
+    run_media_tasks(ctx)
+}
+
+// Give each media event its own microtask checkpoint before handing queued
+// actions to a player that can answer immediately. Bound the batch so an
+// append loop cannot starve timers, network replies or sender commands.
+fn run_media_tasks(ctx: &Ctx<'_>) -> Result<()> {
+    ctx.drain_jobs().map_err(|_| Error::Script)?;
+    let next: Function = ctx.globals().get("__runMediaTask")?;
+    for _ in 0..32 {
+        if !next.call::<_, bool>(())? {
+            break;
+        }
+        ctx.drain_jobs().map_err(|_| Error::Script)?;
+    }
+    Ok(())
 }
 
 // Preserve the original query bytes until the script mutates searchParams.

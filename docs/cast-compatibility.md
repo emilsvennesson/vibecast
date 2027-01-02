@@ -1259,7 +1259,10 @@ additional dependent frames. Protected cuts preserve inline encryption
 records and sample group mappings. Other sample-indexed auxiliary boxes
 remain unsupported. The runtime schedules buffer mutations on its event
 loop so timers and network callbacks can run during long chains of appends.
-It queues the associated update events as microtasks.
+It queues [SourceBuffer update events](https://www.w3.org/TR/media-source-2/#sourcebuffer-buffer-append)
+as separate tasks. QuickJS drains promise reactions after each task, including
+nested reactions from event handlers. A batch handles at most 32 media tasks
+before yielding to timers, network activity and sender commands.
 Removal cannot revoke data already decoded
 or cached by a player.
 

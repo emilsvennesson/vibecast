@@ -23,7 +23,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   delete globalThis.__timeRanges;
   const fire = (target,type) => dispatch(target,new Event(type));
   const invalidState = () => new DOMException("Invalid media state","InvalidStateError");
-  const queue = (target,type) => Promise.resolve().then(()=>fire(target,type));
+  const queue = (target,type) => scheduleMedia(()=>fire(target,type));
   const expose = __exposeMedia;
   class MediaEncryptedEvent extends Event {
     #data;
@@ -411,7 +411,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
           const event = new MediaEncryptedEvent("encrypted",{
             initDataType:"cenc",initData:Uint8Array.fromBase64(group).buffer,
           });
-          Promise.resolve().then(()=>{
+          scheduleMedia(()=>{
             if (attached.get(element) === source) dispatch(element,event);
           });
         }
@@ -690,7 +690,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     managed.monitor(source);
     if (source.sent) stop(el);
     queue(el,"error");
-    if (unsupported) Promise.resolve().then(() => {
+    if (unsupported) scheduleMedia(() => {
       if (attached.get(el) === source && el.error) detach(el);
     });
   }
@@ -723,7 +723,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       el.readyState = 0;
       el.duration = NaN;
       el.buffered = el.seekable = ranges();
-      Promise.resolve().then(()=>fire(old,"sourceclose"));
+      queue(old,"sourceclose");
     }
   }
   const providers = new WeakMap();
@@ -765,7 +765,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       const error = new MediaError(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
       el.error = error;
       el.networkState = HTMLMediaElement.NETWORK_NO_SOURCE;
-      Promise.resolve().then(() => {
+      scheduleMedia(() => {
         if (el.error === error) fire(el,"error");
       });
       return;
@@ -795,7 +795,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     source.requested = el.autoplay || el.hasAttribute("autoplay");
     source.sent = false;
     source.refill = null;
-    Promise.resolve().then(() => {
+    scheduleMedia(() => {
       if (attached.get(el) !== source || source.id !== id) return;
       el.networkState = HTMLMediaElement.NETWORK_LOADING;
       if (provider) {

@@ -1561,6 +1561,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mse_events_allow_microtask_checkpoints_between_tasks() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const el=new Audio(), source=new MediaSource(), order=[];
+            const opened=new Promise(resolve=>source.onsourceopen=resolve);
+            el.src=URL.createObjectURL(source);
+            await opened;
+            const buffer=source.addSourceBuffer("audio/aac");
+            const ended=new Promise(resolve=>buffer.onupdateend=()=>{
+              order.push("end");
+              resolve();
+            });
+            buffer.onupdatestart=()=>order.push("start");
+            buffer.onupdate=()=>{
+              order.push("update");
+              Promise.resolve().then(()=>Promise.resolve().then(()=>order.push("checkpoint")));
+            };
+            buffer.appendBuffer(new Uint8Array([0xff,0xf1,0x4c,0x40,1,0x7f,0xfc,1,0x18,0x20,7]));
+            await Promise.resolve();
+            order.push("caller");
+            await ended;
+            r.media.contentUrl="https://cdn.example/"+order.join("-");
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let media = app
+            .session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/caller-start-update-checkpoint-end"
+        );
+    }
+
+    #[tokio::test]
     async fn mse_reports_follow_their_attachment_across_other_loads_and_detach() {
         use vibecast_sdk::{PlaybackController, PlayerState};
         let (_server, resolver) = fixture(
