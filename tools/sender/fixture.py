@@ -2017,7 +2017,10 @@ def exercise_cloud(cast, cast_port, origin, player):
         def command(client, kind, error=None, **fields):
             payload = {"type": kind, **fields}
             channel = send(client, "urn:x-cast:com.google.cast.cac", payload)
-            wait_for(kind, lambda: channel.replies)
+            try:
+                wait_for(kind, lambda: channel.replies)
+            finally:
+                client.unregister_handler(channel)
             expected = {"type": "SUCCESS", "requestId": payload["requestId"]}
             if error:
                 expected.update(type="ERROR", code=error)
@@ -2038,12 +2041,28 @@ def exercise_cloud(cast, cast_port, origin, player):
         command(cast, "SET_CREDENTIALS", credentials="")
         command(cast, "LOAD_BY_ENTITY", entity="cleared")
         wait_for("cleared credentials", lambda: mc.status.title == "resolved-cleared")
+        from_session = mc.status.media_session_id
         command(cast, "LOAD_BY_ENTITY", entity="playlist")
         wait_for("entity playlist", lambda: mc.status.title == "Episode 602"
                  and mc.status.player_state == "PLAYING")
         playlist = media_request(peer, "GET_STATUS")["status"][0]
         assert playlist["currentItemId"] == 602 and playlist["currentTime"] >= 5
         assert playlist["queueData"]["id"] == "catalogue"
+        command(cast, "DISPLAY_STATUS")
+        command(peer, "CUSTOM_COMMAND", "INVALID_REQUEST", data={"count": 0})
+        command(peer, "CUSTOM_COMMAND", "APP_ERROR", data='{"count":3}')
+        command(peer, "USER_ACTION", "INVALID_REQUEST", userAction="UNKNOWN")
+        like = {"userAction": "LIKE", "userActionContext": "EPISODE"}
+        assert not playlist["supportedMediaCommands"] & 16384
+        assert media_request(cast, "GET_STATUS")["status"][0]["supportedMediaCommands"] & 16384
+        media_request(peer, "USER_ACTION", "INVALID_REQUEST", mediaSessionId=from_session, **like)
+        command(peer, "CUSTOM_COMMAND", data='{"count":0}')
+        command(peer, "USER_ACTION", **like)
+        liked = media_request(cast, "GET_STATUS")["status"][0]["media"]
+        assert liked["userActionStates"] == [{"userAction": "LIKE", "customData": {"count": 1}}]
+        cleared = media_request(cast, "USER_ACTION", clear=True, **like)["status"][0]
+        assert cleared["media"]["userActionStates"] == []
+        command(peer, "CUSTOM_COMMAND", data='{"count":2}')
         command(cast, "LOAD_BY_ENTITY", "APP_ERROR", entity="invalid")
         items = media_request(peer, "QUEUE_GET_ITEMS", "QUEUE_ITEMS", itemIds=[601,602,603])
         assert [item["itemId"] for item in items["items"]] == [601,602,603]
@@ -2051,6 +2070,7 @@ def exercise_cloud(cast, cast_port, origin, player):
         media_request(peer, "QUEUE_NEXT")
         wait_for("next entity item", lambda: mc.status.title == "Episode 603")
         assert mc.status.media_session_id == playlist["mediaSessionId"]
+        assert "userActionStates" not in media_request(peer, "GET_STATUS")["status"][0]["media"]
     print("PASS receiver queue, asynchronous pages, entity loads and isolated senders")
 
 

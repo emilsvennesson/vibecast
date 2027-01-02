@@ -1024,9 +1024,22 @@ impl Handler for DeviceHub {
                     let Some(sender_id) = session.sender_ids.get(&sender).cloned() else {
                         return;
                     };
+                    let kind = data["type"].as_str().unwrap_or_default();
+                    // An action may update an external account before native media dispatch.
+                    if kind == "USER_ACTION"
+                        && data.get("mediaSessionId").is_some_and(|id| {
+                            id.as_i64() != Some(session.coordinator.media_session_id)
+                        })
+                    {
+                        let error = cast_messages::MediaInvalidRequestResponse::new(
+                            cast_messages::extract_request_id(&data),
+                            "INVALID_MEDIA_SESSION_ID",
+                        );
+                        let _ = session.channel.reply(&sender, ns::MEDIA, &error).await;
+                        return;
+                    }
                     // Invalidate outstanding page requests at receipt. The ordered
                     // worker may still be awaiting HTTP when another sender replaces the queue.
-                    let kind = data["type"].as_str().unwrap_or_default();
                     if matches!(kind, "LOAD" | "QUEUE_LOAD" | "STOP") {
                         session.queue_epoch += 1;
                     }

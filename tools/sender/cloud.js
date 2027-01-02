@@ -139,4 +139,31 @@ player.setMessageInterceptor("MEDIA_STATUS", status => {
   }
   return status;
 });
+let lastEvent, actions = 0;
+for (const type of ["USER_ACTION","CUSTOM_COMMAND","DISPLAY_STATUS"])
+  player.addEventListener("REQUEST_" + type, event => {
+    lastEvent = [type,event.requestData.requestId];
+  });
+function checkEvent(request) {
+  if (lastEvent?.[0] !== request.type || lastEvent[1] !== request.requestId) throw Error();
+}
+player.setMessageInterceptor("USER_ACTION", async request => {
+  checkEvent(request);
+  if (request.userAction !== f.messages.UserAction.LIKE ||
+      request.userActionContext !== f.messages.UserActionContext.EPISODE) throw Error();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const info = player.getMediaInformation();
+  const state = new f.messages.UserActionState(request.userAction);
+  state.customData = {count:++actions};
+  info.userActionStates = request.clear ? [] : [state];
+  player.setMediaInformation(info, true);
+});
+player.setMessageInterceptor("CUSTOM_COMMAND", async request => {
+  checkEvent(request);
+  if (JSON.parse(request.data).count !== actions) throw Error();
+});
+player.setMessageInterceptor("DISPLAY_STATUS", request => {
+  checkEvent(request);
+  player.addSupportedMediaCommands(f.messages.Command.LIKE);
+});
 context.start({queue:new Collection()});

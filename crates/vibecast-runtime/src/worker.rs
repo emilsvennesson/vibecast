@@ -447,7 +447,7 @@ async fn prepare(
             // namespace out of the allowlist for script-generated messages.
             let mut advertised = names.clone();
             if context
-                .with(|ctx| ctx.eval::<bool, _>("__handlesEntities()"))
+                .with(|ctx| ctx.eval::<bool, _>("__handlesCommands()"))
                 .unwrap_or(false)
             {
                 advertised.push(super::COMMAND_AND_CONTROL.to_owned());

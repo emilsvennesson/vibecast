@@ -276,8 +276,9 @@ Cast command would produce incorrect behavior.
 
 ### Entity playback since the audit
 
-Dynamic receivers with a LOAD, LOAD_BY_ENTITY or SET_CREDENTIALS interceptor
-or a media URL resolver advertise `urn:x-cast:com.google.cast.cac`. The host
+Dynamic receivers advertise `urn:x-cast:com.google.cast.cac` when they
+register a media URL resolver or an interceptor for LOAD, LOAD_BY_ENTITY,
+SET_CREDENTIALS, USER_ACTION, CUSTOM_COMMAND or DISPLAY_STATUS. The host
 handles this JSON channel separately from custom namespaces. A connected
 sender can supply [credentials](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.SetCredentialsRequestData)
 and request [playback by entity](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.LoadByEntityRequestData).
@@ -299,12 +300,25 @@ test checks the start position, rejection of duplicate IDs, item lookup and
 a second sender advancing within the same media session. Receiver-created
 playlists on this channel start at normal playback speed.
 
-### Remaining audit checks
+### Receiver interactions since the audit
 
-A custom namespace handler does not implement CUSTOM_COMMAND. A media entity
-field alone does not implement LOAD_BY_ENTITY. For each missing path establish
-the origin, recipient, callback, status changes and error reply before
-enabling the corresponding feature.
+[User actions](https://developers.google.com/cast/docs/web_receiver/core_features)
+can arrive on the media channel or the command channel. Each dispatches
+REQUEST_USER_ACTION before the app interceptor. A successful media request
+broadcasts a correlated MEDIA_STATUS. The command channel replies to its
+sender. The app owns the action and any backend changes. Its
+[UserActionState](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.UserActionState)
+entries appear on the matching public media item. Requests carrying a stale
+media session ID on the media channel are rejected before app dispatch.
+
+[Custom commands](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.CustomCommandRequestData)
+carry an opaque string. [Display status](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.DisplayStatusRequestData)
+requests reach the app without changing device visibility. Both use the
+command channel and require an interceptor to acknowledge the request.
+The headless sender tests cover dispatch and responses. Display rendering
+and platform focus notifications remain outside this coverage.
+
+### Remaining audit checks
 
 - **Status and errors.** Preserve request correlation, distinguish unsolicited
   updates, validate session IDs and duplicate requests, and test invalid

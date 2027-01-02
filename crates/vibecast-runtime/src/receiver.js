@@ -318,12 +318,23 @@
     EDIT_TRACKS:4096, PLAYBACK_RATE:8192, LIKE:16384, DISLIKE:32768,
     FOLLOW:65536, UNFOLLOW:131072, STREAM_TRANSFER:262144, LYRICS:524288,
   });
+  const requestClass = type => class {
+    constructor() { this.type = type; this.requestId = 0; }
+  };
+  const UserAction = values("LIKE DISLIKE FOLLOW UNFOLLOW FLAG SKIP_AD LYRICS");
+  const UserActionContext = values("UNKNOWN_CONTEXT TRACK ALBUM ARTIST PLAYLIST EPISODE SERIES MOVIE CHANNEL TEAM PLAYER COACH");
+  const actionCommands = Command.LIKE | Command.DISLIKE | Command.FOLLOW | Command.UNFOLLOW | Command.LYRICS;
+  class UserActionState {
+    constructor(userAction) { this.userAction = userAction; }
+  }
   let supported = 0, available = null, configured = false, enforce = false;
   function currentCommands() {
     if (!started) return 0;
     if (available == null) return supported;
     // In the absence of app policy, the host also manages queue navigation.
-    return configured ? available & supported : available;
+    // User actions are implemented by the receiver, independently of decoder capabilities.
+    const actions = interceptors.has("USER_ACTION") ? supported & actionCommands : 0;
+    return configured ? (available & supported) | actions : available;
   }
   function setCommands(mask, broadcast = true) {
     if (!Number.isInteger(mask) || mask < 0) throw TypeError("invalid command mask");
@@ -380,6 +391,9 @@
         await ads.status(entry,requestId);
         available = entry.supportedMediaCommands;
         entry.supportedMediaCommands = currentCommands();
+        if (entry.media && publicId === entry.media.contentId && Array.isArray(media?.userActionStates))
+          entry.media.userActionStates = media.userActionStates.map(({userAction,customData}) =>
+            ({userAction,customData}));
         const updated = intercept ? await intercept(entry) : entry;
         if (updated === null) return null;
         if (!updated || typeof updated !== "object") throw TypeError("invalid media status");
@@ -387,6 +401,12 @@
         status.push({...updated,mediaSessionId:id});
       }
       return {...data, status};
+    }
+    if (senderId != null && type === "USER_ACTION") {
+      const error = await interaction(data, senderId);
+      if (error) return error;
+      player.broadcastStatus(true, requestId);
+      return null;
     }
     if (senderId != null) {
       if (denied(data)) return unsupported();
@@ -482,8 +502,38 @@
   };
   const senders = new Map();
   const credentials = new Map();
-  globalThis.__handlesEntities = () => !!urlResolver ||
-    ["LOAD", "LOAD_BY_ENTITY", "SET_CREDENTIALS"].some(type => interceptors.has(type));
+  const interactions = ["USER_ACTION","CUSTOM_COMMAND","DISPLAY_STATUS"];
+  globalThis.__handlesCommands = () => !!urlResolver ||
+    ["LOAD", "LOAD_BY_ENTITY", "SET_CREDENTIALS", ...interactions].some(type => interceptors.has(type));
+
+  function validUserAction({userAction, userActionContext, clear}) {
+    return typeof userAction === "string" && Object.hasOwn(UserAction,userAction) &&
+      (clear === undefined || typeof clear === "boolean") &&
+      (userActionContext === undefined || (typeof userActionContext === "string" &&
+        Object.hasOwn(UserActionContext,userActionContext)));
+  }
+
+  async function interaction(data, senderId) {
+    const {type} = data;
+    if (type === "USER_ACTION" && !validUserAction(data))
+      return Object.assign(new ErrorData("INVALID_REQUEST"),{reason:"INVALID_REQUEST"});
+    if (denied(data)) return unsupported();
+    await emit(new events.RequestEvent("REQUEST_" + type, data, senderId));
+    const intercept = interceptors.get(type);
+    if (!intercept) return unsupported();
+    let failure;
+    try {
+      // A fulfilled promise with no return value acknowledges the action.
+      const reply = await intercept(data);
+      if (!(reply instanceof ErrorData)) return null;
+      failure = reply;
+    } catch (error) {
+      failure = error;
+    }
+    const reason = failure instanceof ErrorData && typeof failure.reason === "string"
+      ? failure.reason : "APP_ERROR";
+    return Object.assign(new ErrorData("ERROR"),{reason});
+  }
 
   async function senderLoad(data, senderId, contentId) {
     await emit(new events.RequestEvent("REQUEST_LOAD", data, senderId));
@@ -494,6 +544,10 @@
 
   async function command(data, senderId) {
     const {type, requestId} = data;
+    if (interactions.includes(type)) {
+      const error = await interaction(data,senderId);
+      return error ? {receiverError:error} : {accepted:true};
+    }
     await emit(new events.RequestEvent("REQUEST_" + type, data, senderId));
     const intercept = interceptors.get(type);
     const request = intercept ? await intercept(data) : data;
@@ -901,9 +955,13 @@
         GetStatusOptions: Object.freeze({NO_METADATA:1, NO_QUEUE_ITEMS:2}),
         MessageType: messageTypes, StreamType: names, MediaInformation: Empty,
         MovieMediaMetadata: Empty, TvShowMediaMetadata: Empty, GenericMediaMetadata: Empty, LoadRequestData: Empty, Command,
+        UserAction, UserActionContext, UserActionState,
+        UserActionRequestData: requestClass("USER_ACTION"),
+        CustomCommandRequestData: requestClass("CUSTOM_COMMAND"),
+        DisplayStatusRequestData: requestClass("DISPLAY_STATUS"),
         LoadOptions: Empty, ContentFilteringMode:values("FILTER_EXPLICIT"),
-        LoadByEntityRequestData: class { constructor() { this.type = "LOAD_BY_ENTITY"; this.requestId = 0; } },
-        SetCredentialsRequestData: class { constructor() { this.type = "SET_CREDENTIALS"; this.requestId = 0; } },
+        LoadByEntityRequestData: requestClass("LOAD_BY_ENTITY"),
+        SetCredentialsRequestData: requestClass("SET_CREDENTIALS"),
         ErrorType: names, ErrorReason: names, ErrorData,
       },
     },

@@ -300,6 +300,8 @@ fn valid_command(data: &Value) -> bool {
         return false;
     }
     match data["type"].as_str() {
+        Some("USER_ACTION" | "DISPLAY_STATUS") => true,
+        Some("CUSTOM_COMMAND") => data["data"].is_string(),
         Some("SET_CREDENTIALS") => data["credentials"].is_string(),
         Some("LOAD_BY_ENTITY") => {
             data["entity"]
@@ -1104,6 +1106,55 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(out["type"], "SEEK");
+    }
+
+    #[tokio::test]
+    async fn receiver_actions_respect_policy_and_report_only_public_failures() {
+        let (_server, resolver) = fixture(
+            r#"
+          const f=cast.framework, c=f.CastReceiverContext.getInstance();
+          const p=c.getPlayerManager(), m=f.messages;
+          p.setMessageInterceptor("USER_ACTION", async request => {
+            if (request.clear) throw Error("private diagnostic");
+            const error = new m.ErrorData("BAD_REQUEST");
+            error.reason = "NOT_AUTHORIZED";
+            throw error;
+          });
+          c.start({enforceSupportedCommands:true,
+            supportedCommands:m.Command.LIKE|m.Command.PAUSE|m.Command.SEEK});
+        "#,
+        )
+        .await;
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        assert_eq!(app.namespaces, [COMMAND_AND_CONTROL]);
+        let ctx = context();
+        let status = json!({"type":"MEDIA_STATUS","status":[{"mediaSessionId":1,"supportedMediaCommands":1}]});
+        let out = app
+            .session
+            .intercept_media(&ctx, None, status)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(out["status"][0]["supportedMediaCommands"], 16385);
+        for (action, clear, reason) in [
+            ("DISLIKE", json!(false), "NOT_SUPPORTED"),
+            ("PAUSE", json!(false), "INVALID_REQUEST"),
+            ("LIKE", json!("false"), "INVALID_REQUEST"),
+            ("LIKE", json!(false), "NOT_AUTHORIZED"),
+            ("LIKE", json!(true), "APP_ERROR"),
+        ] {
+            let request =
+                json!({"type":"USER_ACTION","requestId":1,"userAction":action,"clear":clear});
+            let error = app
+                .session
+                .intercept_media(&ctx, Some("sender"), request)
+                .await
+                .unwrap_err();
+            assert_eq!(error.response.unwrap().reason.as_deref(), Some(reason));
+        }
     }
 
     struct Replies(&'static str, tokio::sync::mpsc::UnboundedSender<Value>);
