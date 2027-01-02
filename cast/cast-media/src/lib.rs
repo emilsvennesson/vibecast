@@ -95,6 +95,8 @@ pub struct MediaSession {
     pub current_media: Option<MediaInfo>,
     pub volume: Volume,
     queue: Queue,
+    // Keep only the original item so replay can resolve a fresh stream.
+    finished_item: Option<Box<QueueItem>>,
     pub prepared: Option<PreloadKey>,
     pub buffered_until: Option<f64>,
     skipped_until: Option<f64>,
@@ -128,6 +130,7 @@ impl MediaSession {
             current_media: None,
             volume,
             queue: Queue::default(),
+            finished_item: None,
             prepared: None,
             buffered_until: None,
             skipped_until: None,
@@ -172,6 +175,15 @@ impl MediaSession {
 
     /// Clear the current media descriptors.
     pub fn clear_media(&mut self) {
+        self.finished_item = if self.idle_reason == Some(IdleReason::Finished) {
+            self.queue.active().cloned().map(|mut item| {
+                item.autoplay = true;
+                item.custom_data = item.custom_data.or_else(|| self.queue.custom_data.take());
+                Box::new(item)
+            })
+        } else {
+            None
+        };
         self.current_media = None;
         self.client_break = None;
         self.live_seekable_range = None;
@@ -476,9 +488,9 @@ impl MediaSession {
     }
 
     pub fn begin_app_load(&mut self) {
+        self.idle_reason = None;
         self.clear_media();
         self.media_session_id += 1;
-        self.idle_reason = None;
     }
 
     /// Install a resolved playlist without creating a pending sender media request.
@@ -492,6 +504,7 @@ impl MediaSession {
     }
 
     fn begin_item(&mut self, load: &LoadRequest) {
+        self.finished_item = None;
         self.generation += 1;
         self.previous_caption = None;
         self.forced_subtitles.clear();
@@ -597,6 +610,24 @@ impl MediaSession {
     pub fn clip_end(&self) -> Option<f64> {
         let item = self.queue.active()?;
         Some(item.start_time.unwrap_or_default() + item.playback_duration?)
+    }
+
+    fn play_again(&mut self, id: i64) -> Option<Action> {
+        if self.loading || self.client_break.is_some() {
+            return None;
+        }
+        if self.current_media.is_some() {
+            if self.live_seekable_range.is_some_and(|r| r.start == r.end) {
+                return None;
+            }
+            let start = self.queue.active().and_then(|item| item.start_time);
+            return Some(Action::Seek(start.unwrap_or_default()));
+        }
+        let item = self.finished_item.take()?;
+        let load = self.queue.item_load(&item, id, None)?;
+        self.queue = Queue::single_item(*item, None);
+        self.media_session_id += 1;
+        Some(Action::Load(Box::new(load)))
     }
 
     fn queue_load(&mut self, request: QueueLoadRequest) -> Option<Action> {
@@ -750,6 +781,10 @@ impl MediaSession {
                     return None;
                 }
                 None
+            }
+            R::PlayAgain(_) => {
+                resume = Some(true);
+                self.play_again(id)
             }
             _ if self.current_media.is_none() => None,
             R::Play(_) => return Some(Command::Play(id)),
@@ -1023,6 +1058,47 @@ mod tests {
         assert_ne!(at(17.)["supportedMediaCommands"].as_i64().unwrap() & 512, 0);
         assert!(at(22.)["breakStatus"].is_null());
         assert_eq!(at(23.)["media"]["duration"], 90.);
+    }
+
+    #[test]
+    fn replay_keeps_the_clip_but_discards_the_resolved_source_and_old_queue() {
+        let mut session = MediaSession::new(Volume::default());
+        let request = serde_json::from_value(json!({"requestId":1,"startIndex":1,
+        "customData":{"collection":7},"items":[
+            {"media":{"contentId":"first"}},
+            {"media":{"contentId":"last"},"startTime":5,"playbackDuration":8,"autoplay":false}
+        ]}))
+        .unwrap();
+        let Some(Action::Load(load)) = session.queue_load(request) else {
+            panic!("queue")
+        };
+        session.begin_item(&load);
+        let id = session.media_session_id;
+        assert!(session.play_again(2).is_none());
+        session.report(PlayerState::Paused, 9.0, Some(60.0), None, 0);
+        assert!(matches!(session.play_again(3), Some(Action::Seek(5.0))));
+        assert_eq!(id, session.media_session_id);
+        session.current_media.as_mut().unwrap().content_url =
+            Some("https://expired.invalid".into());
+        session.report(PlayerState::Idle, 13.0, None, Some(IdleReason::Finished), 0);
+        session.clear_media();
+        assert!(session.queue.ids().is_empty());
+        let Some(Action::Load(replay)) = session.play_again(4) else {
+            panic!("expected replay")
+        };
+        assert_eq!(replay.request_id, 4);
+        assert_eq!(replay.media.content_id, "last");
+        assert!(replay.media.content_url.is_none());
+        assert_eq!(replay.current_time, Some(5.0));
+        assert_eq!(replay.custom_data, Some(json!({"collection":7})));
+        assert!(replay.autoplay);
+        assert_eq!(session.clip_end(), Some(13.0));
+        assert_eq!(session.media_session_id, id + 1);
+        assert_eq!(session.queue.ids(), [1]);
+        session.begin_item(&replay);
+        session.report(PlayerState::Idle, 6.0, None, Some(IdleReason::Error), 0);
+        session.clear_media();
+        assert!(session.play_again(5).is_none());
     }
 
     #[test]

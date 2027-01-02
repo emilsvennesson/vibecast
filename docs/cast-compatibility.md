@@ -318,6 +318,22 @@ command channel and require an interceptor to acknowledge the request.
 The headless sender tests cover dispatch and responses. Display rendering
 and platform focus notifications remain outside this coverage.
 
+### Replay since the audit
+
+The shared media session accepts PLAY_AGAIN with an optional media session
+ID. A supplied ID must match. During playback the receiver seeks to the
+beginning of the current clip and resumes in the same session. A pending
+load, client ad or live range without a seek window prevents this seek.
+
+After natural completion, the receiver retains the final queue item for the
+lifetime of the application or until replacement. Replay starts a new media
+session, resolves the original descriptor again and preserves the clip bounds.
+A stopped or failed item cannot be replayed. The receiver discards the old
+player routes and does not retain top-level sender credentials. A source
+that requires new authorization may therefore require a fresh LOAD.
+Playback created directly by a script without a Cast queue item has no
+descriptor to resolve after completion.
+
 ### Remaining audit checks
 
 - **Status and errors.** Preserve request correlation, distinguish unsolicited

@@ -82,6 +82,12 @@ player.setMessageInterceptor("PRELOAD", async request => {
   if (request.media.contentId === "episode-402") request.media.metadata.title = "Prepared 402";
   return request;
 });
+let replayEvent, replayed = false;
+player.addEventListener("REQUEST_PLAY_AGAIN", event => { replayEvent = event.requestData.requestId; });
+player.setMessageInterceptor("PLAY_AGAIN", async request => {
+  replayed = request.requestId === replayEvent;
+  return request;
+});
 let entityRequest;
 player.addEventListener("REQUEST_LOAD_BY_ENTITY", event => {
   entityRequest = event.requestData.entity;
@@ -133,6 +139,7 @@ player.setMessageInterceptor("MEDIA_STATUS", status => {
   status.customData = {current,loads,changes,index:manager.getCurrentItemIndex(),
     active:manager.getCurrentItem()?.itemId, title:manager.getContainerMetadata()?.title,
     order:manager.getItems().map(item=>item.itemId)};
+  if (replayed) status.customData.replayed = true;
   if ([401,402].includes(status.currentItemId)) {
     status.customData.trace = trace;
     status.customData.visible = player.getMediaInformation()?.contentId;

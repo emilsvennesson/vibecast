@@ -76,8 +76,8 @@ impl Queue {
     }
 
     pub fn single(load: &LoadRequest) -> Self {
-        Self {
-            items: vec![QueueItem {
+        Self::single_item(
+            QueueItem {
                 media: load.media.clone(),
                 item_id: 1,
                 autoplay: load.autoplay,
@@ -86,10 +86,18 @@ impl Queue {
                 playback_duration: None,
                 active_track_ids: load.active_track_ids.clone(),
                 custom_data: None,
-            }],
+            },
+            load.custom_data.clone(),
+        )
+    }
+
+    pub fn single_item(mut item: QueueItem, custom_data: Option<Value>) -> Self {
+        item.item_id = 1;
+        Self {
+            items: vec![item],
             current: 1,
             next_id: 2,
-            custom_data: load.custom_data.clone(),
+            custom_data,
             ..Self::default()
         }
     }

@@ -696,7 +696,7 @@ def controls(cast, app, cast_port, player, dynamic):
 def media_request(cast, kind, expect="MEDIA_STATUS", **fields):
     """Match the solicited reply, ignoring periodic status broadcasts."""
     request = {"type": kind, **fields}
-    if kind not in ("QUEUE_LOAD", "LOAD"):
+    if kind not in ("QUEUE_LOAD", "LOAD", "PLAY_AGAIN"):
         request.setdefault(
             "mediaSessionId", cast.media_controller.status.media_session_id
         )
@@ -1640,11 +1640,27 @@ def exercise_queue(cast, origin, player, cast_port):
         lambda: mc.status.title == "Last" and mc.status.player_state == "PAUSED",
         25,
     )
-    mc.play()
-    playing("Last")
+    if not player:
+        session_id = mc.status.media_session_id
+        media_request(cast, "SEEK", currentTime=15, resumeState="PLAYBACK_PAUSE")
+        media_request(cast, "PLAY_AGAIN", "INVALID_REQUEST", mediaSessionId=session_id + 1)
+        restarted = media_request(cast, "PLAY_AGAIN", mediaSessionId=session_id)["status"][0]
+        assert restarted["mediaSessionId"] == session_id and restarted["currentTime"] == 0
+        assert restarted["playerState"] == "PLAYING"
+        mc.seek(60)
+        wait_for("finished last item", lambda: mc.status.idle_reason == "FINISHED")
+        assert ids() == []
+        media_request(cast, "PLAY_AGAIN")
+        playing("Last")
+        assert mc.status.media_session_id != session_id
+        assert mc.status.current_time == 0
+    else:
+        mc.play()
+        playing("Last")
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
     assert ids() == []
+    media_request(cast, "PLAY_AGAIN", "INVALID_REQUEST")
     print(
         "PASS queue, two senders, edits, repeat, invalid commands, auto-advance and stop",
         player or "simulated",
@@ -2071,6 +2087,16 @@ def exercise_cloud(cast, cast_port, origin, player):
         wait_for("next entity item", lambda: mc.status.title == "Episode 603")
         assert mc.status.media_session_id == playlist["mediaSessionId"]
         assert "userActionStates" not in media_request(peer, "GET_STATUS")["status"][0]["media"]
+        if not player:
+            before = media_request(peer, "GET_STATUS")["status"][0]["customData"]["loads"]
+            mc.seek(60)
+            wait_for("finished receiver playlist", lambda: mc.status.idle_reason == "FINISHED")
+            media_request(peer, "PLAY_AGAIN")
+            wait_for("resolved replay", lambda: mc.status.title == "Episode 603"
+                     and mc.status.player_state == "PLAYING")
+            replay = media_request(cast, "GET_STATUS")["status"][0]
+            assert replay["customData"]["loads"] == before + 1
+            assert replay["customData"]["replayed"] and "/audio.wav" not in json.dumps(replay)
     print("PASS receiver queue, asynchronous pages, entity loads and isolated senders")
 
 

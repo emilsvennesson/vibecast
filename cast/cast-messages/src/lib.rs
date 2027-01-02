@@ -34,9 +34,9 @@ pub use discovery::{DeviceInfoResponse, GetDeviceInfoRequest};
 pub use media::{
     media_command, ExtendedStatus, LiveSeekableRange, LoadFailedResponse, LoadRequest,
     MediaGetStatusRequest, MediaInvalidRequestResponse, MediaRequest, MediaSetVolumeRequest,
-    MediaStatus, MediaStatusResponse, MediaStopRequest, PauseRequest, PlayRequest,
-    QueueGetItemIdsRequest, QueueItem, QueueItemIdsResponse, QueueLoadRequest, QueueRequest,
-    RateRequest, RepeatMode, SeekRequest, TrackRequest,
+    MediaStatus, MediaStatusResponse, MediaStopRequest, PauseRequest, PlayAgainRequest,
+    PlayRequest, QueueGetItemIdsRequest, QueueItem, QueueItemIdsResponse, QueueLoadRequest,
+    QueueRequest, RateRequest, RepeatMode, SeekRequest, TrackRequest,
 };
 pub use multizone::{MultizoneGetStatusRequest, MultizoneStatus, MultizoneStatusResponse};
 pub use patch::Patch;

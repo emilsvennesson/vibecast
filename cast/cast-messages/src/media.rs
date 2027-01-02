@@ -119,6 +119,14 @@ pub struct PlayRequest {
     pub media_session_id: i64,
 }
 
+/// PLAY_AGAIN can also arrive after a media session has finished.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayAgainRequest {
+    pub request_id: i64,
+    pub media_session_id: Option<i64>,
+}
+
 /// PAUSE request.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,6 +303,8 @@ pub enum MediaRequest {
     Load(Box<LoadRequest>),
     /// PLAY.
     Play(PlayRequest),
+    /// Restart the current or recently finished item.
+    PlayAgain(PlayAgainRequest),
     /// PAUSE.
     Pause(PauseRequest),
     /// SEEK.
@@ -331,6 +341,7 @@ impl MediaRequest {
             MediaRequest::GetStatus(r) => r.request_id,
             MediaRequest::Load(r) => r.request_id,
             MediaRequest::Play(r) => r.request_id,
+            MediaRequest::PlayAgain(r) => r.request_id,
             MediaRequest::Pause(r) => r.request_id,
             MediaRequest::SkipAd(r) => r.request_id,
             MediaRequest::Seek(r) => r.request_id,
