@@ -593,9 +593,16 @@ Classic same-origin dedicated workers have separate QuickJS globals.
 They run cooperatively on the receiver thread and share the session's
 memory, network and execution limits. A document can create up to eight
 workers over its lifetime. Each worker supports same-origin `importScripts`,
-timers, messaging, XHR and fetch. Module workers, nested workers and
-transferable `MediaSourceHandle` objects remain unsupported. The runtime exposes empty
-`textTracks` lists for MSE. It does not parse in-band text tracks.
+timers, messaging, XHR and fetch. Module, nested, shared and service workers
+remain unsupported.
+
+A dedicated worker can construct a MediaSource or ManagedMediaSource,
+transfer its handle to the window and append media for a player using
+the same DASH presentation as a window-created source. The window sets
+`video.srcObject` to the handle. Only one attachment can start. Assignment
+permanently prevents further transfers, including after detachment.
+Worker-created object URLs cannot attach to a window. The runtime exposes
+empty `textTracks` lists for MSE. It does not parse in-band text tracks.
 
 The current engine stores at most two tracks per presentation. Alongside
 the usual audio/video pair, a single MP4 SourceBuffer can carry two audio

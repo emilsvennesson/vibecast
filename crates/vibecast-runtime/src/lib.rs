@@ -247,7 +247,9 @@ fn playback(
     let item = load.media;
     let url = item.content_url.as_deref().unwrap_or(&item.content_id);
     let invalid = || MediaResolveError::invalid_request("INVALID_RECEIVER_MEDIA");
-    let stream = if url.starts_with("blob:") {
+    // srcObject playback has no URL. A local presentation bound to this
+    // action by the host supplies the media in both MSE attachment modes.
+    let stream = if matches!(source, Some(StreamSource::Files(_))) || url.starts_with("blob:") {
         PlaybackStream {
             source: source.ok_or_else(invalid)?,
             ..PlaybackStream::url("", item.content_type)
@@ -1213,6 +1215,57 @@ mod tests {
         assert_eq!(
             result.streams[0].source.as_url().unwrap(),
             "https://cdn.example/abc"
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_handle_has_one_attachment_and_cannot_outlive_its_owner() {
+        let (server,resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const once=(target,type)=>new Promise(resolve=>target.addEventListener(type,resolve,{once:true}));
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const worker = new Worker("source.js");
+            const {data:[first,second]} = await once(worker,"message");
+            const video = document.createElement("video");
+            video.srcObject = first;
+            await once(video,"loadstart");
+            if (video.currentSrc !== "" || video.srcObject !== first) throw Error("handle");
+            video.srcObject = null;
+            try { worker.postMessage(first,[first]); throw Error("transfer"); }
+            catch(e) { if(e.name !== "DataCloneError") throw e; }
+            video.srcObject = first;
+            await once(video,"error");
+            if (video.error.code !== MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED) throw Error("reuse");
+            worker.terminate();
+            video.srcObject = second;
+            await once(video,"error");
+            if (video.readyState !== video.HAVE_NOTHING) throw Error("terminated");
+            r.media.contentUrl="https://cdn.example/ok";
+            return r;
+          });
+          c.start();
+        "#).await;
+        Mock::given(path("/source.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"
+          const pair = [new MediaSource().handle,new ManagedMediaSource().handle];
+          postMessage(pair,pair);
+        "#,
+            ))
+            .mount(&server)
+            .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/ok"
         );
     }
 

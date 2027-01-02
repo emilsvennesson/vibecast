@@ -54,9 +54,9 @@ class Fixture(SimpleHTTPRequestHandler):
         elif self.path == "/resources/testharness.js":
             # Use WPT's JS shell environment, which needs no browser window
             # hierarchy. Restore the receiver document before running tests.
-            body = (b"globalThis.wptDoc = document; delete globalThis.document;\n"
+            body = (b"if ('document' in globalThis) {globalThis.wptDoc = document; delete globalThis.document;}\n"
                     + (Path(self.directory) / "resources/testharness.js").read_bytes()
-                    + b"\nglobalThis.document = globalThis.wptDoc; delete globalThis.wptDoc;")
+                    + b"\nif ('wptDoc' in globalThis) {globalThis.document = globalThis.wptDoc; delete globalThis.wptDoc;}")
         elif self.path == "/resources/testharnessreport.js":
             body = Path(__file__).with_name("report.js").read_bytes()
             if self.server.batch:

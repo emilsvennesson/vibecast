@@ -25,7 +25,9 @@ pub(super) fn install(
                         .set("__runScript", Function::new(ctx.clone(), run_script)?)?;
                     ctx.eval::<(), _>(include_str!("../browser.js"))?;
                     ctx.eval::<(), _>(include_str!("../fetch.js"))?;
-                    ctx.eval::<(), _>(include_str!("../messaging.js"))
+                    ctx.eval::<(), _>(include_str!("../messaging.js"))?;
+                    ctx.eval::<(), _>(include_str!("../managed_mse.js"))?;
+                    ctx.eval::<(), _>(include_str!("media.js"))
                 })?,
             )?;
             let factory: Function = ctx.eval(include_str!("scope.js"))?;

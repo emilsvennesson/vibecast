@@ -51,6 +51,8 @@
       if (!stopped) host.send(messages.snapshot(data,transfer,host.destination));
     },
   });
+  const release = __installWorkerMedia(host,messages,invoke);
+  delete globalThis.__installWorkerMedia;
   return {
     index,realm:messages.realm,
     start:()=>invoke(()=>load(href)),
@@ -60,6 +62,7 @@
       stopped = true;
       for (const id of timers) clear(id);
       abort();
+      release();
     },
   };
 })

@@ -1,6 +1,6 @@
 // MSE 2 managed buffering uses the same presentation and eviction budget
 // as MediaSource. Only the notifications and fetch policy differ.
-globalThis.__installManaged = (MediaSource,SourceBuffer,ranges,dispatch,coversPosition,expose) => {
+globalThis.__bufferedChangeEvent = ranges => {
   class BufferedChangeEvent extends Event {
     #added;
     #removed;
@@ -17,6 +17,11 @@ globalThis.__installManaged = (MediaSource,SourceBuffer,ranges,dispatch,coversPo
       this.#removed = removedRanges;
     }
   }
+  return BufferedChangeEvent;
+};
+globalThis.__installManaged = (MediaSource,SourceBuffer,ranges,dispatch,coversPosition,expose) => {
+  const BufferedChangeEvent = __bufferedChangeEvent(ranges);
+  delete globalThis.__bufferedChangeEvent;
   class ManagedSourceBuffer extends SourceBuffer {
     get [Symbol.toStringTag]() { return "ManagedSourceBuffer"; }
   }

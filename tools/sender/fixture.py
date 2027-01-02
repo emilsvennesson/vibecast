@@ -113,6 +113,10 @@ class Origin(BaseHTTPRequestHandler):
               </Linear></Creative></Creatives></InLine></Ad></VAST>""".encode()
         elif self.path[1:] in getattr(self.server, "fragments", {}):
             mime, body = "application/octet-stream", self.server.fragments[self.path[1:]]
+        elif self.path == "/mse-worker.js":
+            mime, body = "application/javascript", Path(__file__).with_name("mse-worker.js").read_bytes()
+        elif self.path == "/mse" and self.server.worker:
+            mime, body = "text/html", b'<script src="/mse-worker.js"></script>'
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
@@ -1688,7 +1692,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_cloud(cast, cast_port, origin, player)
     if name == "load":
         return exercise_load(cast, origin, cast_port)
-    if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-window", "mse-seek"):
+    if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"):
         import mse
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1908,6 +1912,7 @@ def run(
         origin.meter = {}
         origin.measure_switch = name == "mse-audio"
         origin.rate_switch = name == "mse-rate"
+        origin.worker = name == "mse-worker"
         origin.webm = name == "mse-webm"
         origin.vp9 = name in ("mse-vp9", "mse-webm")
         origin.gaps = {} if name in ("gap", "gapless", "mse-audio") else None
@@ -1927,11 +1932,11 @@ def run(
         origin.dash = None
         origin.force_relay = force_relay
         origin.media, origin.mime = "/audio.wav", "audio/wav"
-        if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-window", "mse-seek"):
+        if name in ("mse", "mse-switch", "mse-vp9", "mse-webm", "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek"):
             import mse
             origin.page = "/mse"
             mse.generate(stack, origin, name in ("mse-window", "mse-seek"),
-                         name == "mse-mux", name in ("mse-switch", "mse-vp9", "mse-webm", "mse-audio"))
+                         name in ("mse-worker", "mse-mux"), name in ("mse-switch", "mse-vp9", "mse-webm", "mse-audio"))
         elif name == "live" and (chrome or kodi):
             origin.event = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             origin.media, origin.mime = "/event.m3u8", "application/vnd.apple.mpegurl"

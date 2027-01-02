@@ -13,13 +13,32 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
   globalThis.MessageEvent = MessageEvent;
   const views = [DataView, Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array,
     Uint32Array, Int32Array, Float32Array, Float64Array, BigUint64Array, BigInt64Array];
-  const realm = {Array,Object,Map,Set,Date,RegExp,Uint8Array,views};
+  // A transfer moves the right to attach a particular MediaSource. Each
+  // realm has its own handle identity and the underlying resource is shared.
+  const handles = new WeakMap();
+  class MediaSourceHandle {
+    constructor() { throw TypeError("Illegal constructor"); }
+    get [Symbol.toStringTag]() { return "MediaSourceHandle"; }
+  }
+  Object.defineProperty(globalThis,"MediaSourceHandle",{value:MediaSourceHandle,writable:true,configurable:true});
+  function handle(resource) {
+    const value = Object.create(MediaSourceHandle.prototype);
+    handles.set(value,{resource,assigned:false});
+    return value;
+  }
+  const realm = {Array,Object,Map,Set,Date,RegExp,Uint8Array,views,handle};
   // Snapshot the graph before
   // detaching any buffers so a failed clone leaves the sender intact.
   function snapshot(value, transfer, target=realm) {
     const invalid = () => new DOMException("Cannot clone message","DataCloneError");
-    const buffers = new Set();
+    const buffers = new Set(), moved = new Map();
     for (const buffer of transfer) {
+      const entry = handles.get(buffer);
+      if (entry) {
+        if (entry.assigned || !entry.resource || moved.has(buffer)) throw invalid();
+        moved.set(buffer,entry);
+        continue;
+      }
       if (!(buffer instanceof ArrayBuffer) || buffer.detached || buffers.has(buffer)) throw invalid();
       buffers.add(buffer);
     }
@@ -29,7 +48,10 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
       if (v === null || typeof v !== "object") return v;
       if (seen.has(v)) return seen.get(v);
       let result;
-      if (v instanceof ArrayBuffer) {
+      if (handles.has(v)) {
+        if (!moved.has(v)) throw invalid();
+        result = target.handle(moved.get(v).resource);
+      } else if (v instanceof ArrayBuffer) {
         if (v.detached) throw invalid();
         result = new target.Uint8Array(new Uint8Array(v)).buffer;
       } else if (ArrayBuffer.isView(v)) {
@@ -54,10 +76,12 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
     }
     const data = copy(value);
     for (const buffer of buffers) if (buffer.detached) throw invalid();
+    for (const entry of moved.values()) if (entry.assigned || !entry.resource) throw invalid();
     for (const buffer of buffers) buffer.transfer(0);
+    for (const entry of moved.values()) entry.resource = null;
     return data;
   }
-  const messaging = {snapshot,realm,dispatch};
+  const messaging = {snapshot,realm,dispatch,handles};
   if (globalThis.__workerIndex) return messaging;
   globalThis.postMessage = function(message, target="/", transfer=[]) {
     if (!arguments.length) throw TypeError();

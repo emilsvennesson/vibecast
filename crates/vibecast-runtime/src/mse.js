@@ -1,5 +1,5 @@
 // Object URL revocation does not detach an already attached source.
-globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load, durationChanged, stop) => {
+globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, position, load, durationChanged, stop) => {
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
@@ -460,7 +460,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
       if (!arguments.length) throw TypeError();
       return !!bufferKind(type, false);
     }
-    static get canConstructInDedicatedWorker() { return false; }
+    static get canConstructInDedicatedWorker() { return true; }
     [state] = "closed";
     get readyState() {
       if (!(this instanceof MediaSource)) throw TypeError();
@@ -596,6 +596,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     if (old) {
       finishPlay(el,"AbortError");
       attached.delete(el);
+      old.resource?.owner.active.delete(old.resource);
       awaitingSeek.delete(el);
       endSeeks.delete(el);
       el.seeking = false;
@@ -616,11 +617,42 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
       Promise.resolve().then(()=>fire(old,"sourceclose"));
     }
   }
+  const providers = new WeakMap();
+  Object.defineProperty(proto,"srcObject",{
+    configurable:true,enumerable:true,
+    get() { return providers.get(this)?.handle ?? null; },
+    set(handle) {
+      const entry = handles.get(handle);
+      if (handle != null && !entry) throw TypeError();
+      if (entry) entry.assigned = true;
+      if (attached.has(this)) stop(this);
+      if (entry) providers.set(this,{handle,resource:entry.resource});
+      else providers.delete(this);
+      attach(this);
+    },
+  });
   function attach(el) {
-    const url = el.src, source = lookup(url);
+    const provider = providers.get(el);
+    const url = provider ? "" : el.src;
+    const source = provider ? provider.resource?.source : lookup(url);
     detach(el);
     el.error = null;
     el.networkState = HTMLMediaElement.NETWORK_EMPTY;
+    if (provider && (!source || provider.resource.owner.closed || provider.resource.used || source.element)) {
+      el.networkState = HTMLMediaElement.NETWORK_NO_SOURCE;
+      Promise.resolve().then(()=>{
+        if (providers.get(el) !== provider) return;
+        el.networkState = HTMLMediaElement.NETWORK_LOADING;
+        fire(el,"loadstart");
+        scheduleMedia(()=>{
+          if (providers.get(el) !== provider) return;
+          el.networkState = HTMLMediaElement.NETWORK_NO_SOURCE;
+          el.error = new MediaError(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+          fire(el,"error");
+        });
+      });
+      return;
+    }
     if ((!source && url.startsWith("blob:")) || (source instanceof MediaSource && source.element)) {
       const error = new MediaError(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
       el.error = error;
@@ -633,6 +665,10 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     if (!(source instanceof MediaSource)) return;
     const id = open();
     if (!id) throw new QuotaExceededError("Too many attached sources");
+    if (provider) {
+      source.resource = provider.resource;
+      source.resource.owner.active.add(source.resource);
+    }
     attached.set(el, source);
     source.id = id;
     source.element = el;
@@ -648,6 +684,11 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     Promise.resolve().then(() => {
       if (attached.get(el) !== source || source.id !== id) return;
       el.networkState = HTMLMediaElement.NETWORK_LOADING;
+      if (provider) {
+        provider.resource.used = true;
+        fire(el,"loadstart");
+        if (attached.get(el) !== source || source.id !== id) return;
+      }
       source[state] = "open";
       fire(source,"sourceopen");
       managed.monitor(source);
@@ -655,11 +696,11 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
   }
   proto.setAttribute = function(key,value) {
     set.call(this,key,value);
-    if (key === "src") attach(this);
+    if (key === "src" && !providers.has(this)) attach(this);
   };
   proto.removeAttribute = function(key) {
     remove.call(this,key);
-    if (key === "src") attach(this);
+    if (key === "src" && !providers.has(this)) attach(this);
   };
   expose(MediaSource,["sourceopen","sourceended","sourceclose"]);
   for (const key of ["isTypeSupported","canConstructInDedicatedWorker"])
@@ -765,5 +806,14 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     attach(el);
   }
   const monitor = el => managed.monitor(attached.get(el));
-  return {play,pause,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor};
+  function release(resource) {
+    const el = resource.source.element;
+    if (!el) return;
+    stop(el);
+    el.error = new MediaError(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+    finishPlay(el,"NotSupportedError");
+    detach(el);
+    queue(el,"error");
+  }
+  return {play,pause,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release};
 };

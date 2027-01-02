@@ -478,7 +478,7 @@
   }
   let activeElement, elementMedia, statusContentId, nextLoad = 1;
   const proto = HTMLMediaElement.prototype;
-  const mediaSource = __installMediaSource(fn => mediaTasks.push(fn),canDisplayType,
+  const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
     if (refill != null) {
       enqueue({type:"load",presentation:id,refill,data:{data:{media,currentTime:el.currentTime,autoplay:!el.paused}}});
@@ -504,7 +504,7 @@
     }
   });
   delete globalThis.__installMediaSource;
-  __installWorkers(fn => mediaTasks.push(fn), messaging);
+  __installWorkers(fn => mediaTasks.push(fn), messaging, mediaSource);
   delete globalThis.__installWorkers;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {
