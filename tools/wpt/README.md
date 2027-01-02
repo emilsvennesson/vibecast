@@ -63,8 +63,10 @@ WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test -
 The CENC integration tests use the pinned encrypted AAC and AVC clips.
 They compare each emitted initialization and all media fragments byte for
 byte with the input, verify DASH key IDs and PSSH boxes and reject invalid
-sample metadata. These tests require no license or content keys and do
-not exercise a CDM.
+sample metadata. For removal and shifted append windows they compare each
+retained sample and encryption record to the original. Unsupported splices
+must leave the buffered fragment intact. These tests require no license
+or content keys and do not exercise a CDM.
 
 ```sh
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test cenc -- --ignored

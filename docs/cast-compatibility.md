@@ -941,13 +941,14 @@ STOP supersedes the request. The 30-second timeout covers both appends and
 decoder startup.
 
 The runtime supports [range removal](https://www.w3.org/TR/media-source-2/#sourcebuffer-range-removal)
-for clear fMP4 with contiguous samples in decode order. `SourceBuffer.remove(start, end)`
+for clear and [supported CENC](../EME.md) fMP4 with contiguous samples in decode order. `SourceBuffer.remove(start, end)`
 cuts at sample timestamps and resumes at the next sync sample at or after
 the end. The writer rebuilds boundary boxes and copies compressed samples.
 The sender verifies a cut from 2.5 to 3 seconds removes 36 video frames
 through the next keyframe and 23 AAC frames. Reordered video can lose
-additional dependent frames. Partial cuts with sample-indexed auxiliary
-boxes are unsupported. The runtime schedules buffer mutations on its event
+additional dependent frames. Protected cuts preserve inline encryption
+records and sample group mappings. Other sample-indexed auxiliary boxes
+remain unsupported. The runtime schedules buffer mutations on its event
 loop so timers and network callbacks can run during long chains of appends.
 It queues the associated update events as microtasks.
 Removal cannot revoke data already decoded

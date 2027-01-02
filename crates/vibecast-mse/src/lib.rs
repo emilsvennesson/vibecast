@@ -635,6 +635,11 @@ impl Track {
                     let bytes = self.pending.split_to(self.scanned).freeze();
                     self.scanned = 0;
                     *used -= bytes.len();
+                    if self.init.as_ref()?.protection.is_some()
+                        && (rewrite || !payload.contiguous(body.clone()))
+                    {
+                        return None;
+                    }
                     let bytes = if !payload.contiguous(body.clone()) {
                         trim::encode_fragment(moof, &payload.collect(0, &bytes))?
                     } else if rewrite {

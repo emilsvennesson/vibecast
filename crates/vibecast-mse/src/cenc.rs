@@ -151,11 +151,9 @@ impl Protection {
             return None;
         };
         let raw = child(child(child(moof, b"moof")?, b"traf")?, b"senc")?;
-        let records = raw.get(8..)?;
-        let offset = records.as_ptr() as usize - moof.as_ptr() as usize;
         if senc.version != SencBoxVersion::V0
             || raw.get(..4)? != [0, 0, 0, if senc.use_subsamples { 2 } else { 0 }]
-            || offsets.offsets != [offset as u64]
+            || offsets.offsets != [records_offset(moof)?]
             || sizes.aux_info != offsets.aux_info
             || sizes.aux_info.as_ref().is_some_and(|a| {
                 a.aux_info_type != FourCC::new(b"cenc") || a.aux_info_type_parameter != 0
@@ -220,4 +218,92 @@ impl Protection {
         }
         (input.is_empty() && index == count as usize).then_some(())
     }
+}
+
+// mp4-atom skips unknown boxes on re-encode. Keep such fragments intact
+// (including fragment-local PSSH) instead of silently losing metadata.
+pub(super) fn editable(mut moof: &[u8]) -> Option<()> {
+    while !moof.is_empty() {
+        let (tag, mut body) = next(&mut moof)?;
+        match &tag {
+            b"mfhd" => (),
+            b"traf" => {
+                while !body.is_empty() {
+                    let (tag, _) = next(&mut body)?;
+                    if !matches!(
+                        &tag,
+                        b"tfhd"
+                            | b"tfdt"
+                            | b"trun"
+                            | b"sgpd"
+                            | b"sbgp"
+                            | b"saiz"
+                            | b"saio"
+                            | b"senc"
+                    ) {
+                        return None;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+// The first IV follows the full box header and sample count. Use the
+// encoded layout because box order and offset widths can change on write.
+pub(super) fn records_offset(moof: &[u8]) -> Option<u64> {
+    let raw = child(child(child(moof, b"moof")?, b"traf")?, b"senc")?;
+    let records = raw.get(8..)?;
+    Some((records.as_ptr() as usize - moof.as_ptr() as usize) as u64)
+}
+
+pub(super) fn retain_samples(traf: &mut Traf, skip: usize, count: usize) -> Option<()> {
+    let [sizes] = traf.saiz.as_mut_slice() else {
+        return None;
+    };
+    let senc = traf.senc.as_mut()?;
+    let total = sizes.sample_count as usize;
+    let end = skip.checked_add(count.min(total.checked_sub(skip)?))?;
+    let offset = |index: usize| {
+        if sizes.default_sample_info_size == 0 {
+            sizes
+                .sample_info_size
+                .get(..index)?
+                .iter()
+                .try_fold(4usize, |sum, &n| sum.checked_add(usize::from(n)))
+        } else {
+            index
+                .checked_mul(usize::from(sizes.default_sample_info_size))?
+                .checked_add(4)
+        }
+    };
+    let records = offset(skip)?..offset(end)?;
+    let retained = u32::try_from(end - skip).ok()?;
+    let mut data = retained.to_be_bytes().to_vec();
+    data.extend_from_slice(senc.data.get(records)?);
+    senc.data = data;
+    if sizes.default_sample_info_size == 0 {
+        sizes.sample_info_size = sizes.sample_info_size.get(skip..end)?.to_vec();
+    }
+    sizes.sample_count = retained;
+    // Keep the description table and its indices. Intersect each mapping
+    // run with the retained sample interval, including ungrouped samples.
+    for group in &mut traf.sbgp {
+        if group.grouping_type != FourCC::new(b"seig") {
+            return None;
+        }
+        let mut start = 0u64;
+        group.entries.retain_mut(|run| {
+            let stop = start + u64::from(run.sample_count);
+            run.sample_count = stop.min(end as u64).saturating_sub(start.max(skip as u64)) as u32;
+            start = stop;
+            run.sample_count != 0
+        });
+        if start != total as u64 {
+            return None;
+        }
+    }
+    Some(())
 }

@@ -14,9 +14,14 @@ PSSH boxes under their system UUIDs. The parser checks inline version 0
 sizes. The tests verify 8-byte IVs, subsample mappings, distinct audio
 and video KIDs and rejection of corrupt metadata. See the [test command](tools/wpt/README.md).
 
-Protected mux splitting, partial edits, retiming, other encryption schemes,
-key rotation and CDM playback still need work. Unsupported rewrites fail
-without publishing a fragment with stale auxiliary offsets.
+For supported single-track fragments, removal and append windows keep each
+sample with its IV, subsample record and `seig` group mapping. Timestamp
+offsets and cuts rebuild media and auxiliary offsets. A cut that would lose
+fragment-local PSSH data or require clear AAC silence fails without
+replacing the buffered media.
+
+Protected mux splitting, other encryption schemes, key rotation and CDM
+playback still need work.
 
 ## Decision
 

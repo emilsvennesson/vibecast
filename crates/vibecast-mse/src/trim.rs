@@ -1,6 +1,6 @@
-//! Append windows and coded frame removal for clear fragmented MP4. Only re-encode the boxes at
+//! Append windows and coded frame removal for fragmented MP4. Only re-encode the boxes at
 //! the cut boundaries. Compressed samples remain byte-for-byte unchanged.
-use super::{Bytes, Fragment, Init, TimeRange, Track, LIMIT, MAX_SEGMENTS};
+use super::{cenc, Bytes, Fragment, Init, TimeRange, Track, LIMIT, MAX_SEGMENTS};
 use mp4_atom::{Codec, Decode, Encode, Header, Mdat, Moof, Tfdt, Tfhd, Traf, Trun, TrunSamples};
 
 #[derive(Clone, Copy)]
@@ -173,9 +173,6 @@ impl Track {
             return None;
         }
         let init = self.config(f.init_id)?;
-        if init.protection.is_some() {
-            return None;
-        }
         let (moof, payload) = parse(bytes)?;
         let mut first = None;
         let mut stop = None;
@@ -482,7 +479,11 @@ pub(super) fn parse(mut bytes: &[u8]) -> Option<(Moof, &[u8])> {
         match &<[u8; 4]>::from(h.kind) {
             b"moof" => {
                 moof_start = atom.len();
-                moof = Some(Moof::decode(&mut atom).ok()?);
+                let parsed = Moof::decode(&mut atom).ok()?;
+                if parsed.traf.iter().any(|t| t.senc.is_some()) {
+                    cenc::editable(body)?;
+                }
+                moof = Some(parsed);
             }
             b"mdat" => {
                 let moof = moof?;
@@ -513,7 +514,9 @@ fn piece(
     let mut moof = original.clone();
     let traf = moof.traf.first_mut()?;
     // Sample-indexed auxiliary boxes would also need to be sliced.
-    if !traf.sbgp.is_empty()
+    if init.protection.is_some() {
+        cenc::retain_samples(traf, from.map_or(0, |s| s.index), count)?;
+    } else if !traf.sbgp.is_empty()
         || !traf.sgpd.is_empty()
         || !traf.subs.is_empty()
         || !traf.saiz.is_empty()
@@ -550,7 +553,7 @@ pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
     // The first trun addresses mdat relative to moof. Subsequent runs follow
     // the previous run's data. Measure with the fixed-width offset present.
     let traf = moof.traf.first_mut()?;
-    if !traf.saio.is_empty() {
+    if !traf.saio.is_empty() && traf.senc.is_none() {
         return None;
     }
     for run in &mut traf.trun {
@@ -560,8 +563,18 @@ pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
     let mut bytes = Vec::new();
     moof.encode(&mut bytes).ok()?;
     moof.traf[0].trun[0].data_offset = Some(i32::try_from(bytes.len() + 8).ok()?);
+    if moof.traf[0].senc.is_some() {
+        let [saio] = moof.traf[0].saio.as_mut_slice() else {
+            return None;
+        };
+        saio.offsets = vec![cenc::records_offset(&bytes)?];
+    }
+    let size = bytes.len();
     bytes.clear();
     moof.encode(&mut bytes).ok()?;
+    if bytes.len() != size {
+        return None;
+    }
     Mdat {
         data: data.to_vec(),
     }

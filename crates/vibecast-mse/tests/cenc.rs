@@ -1,5 +1,6 @@
 //! WPT streams remain encrypted. No license service or content keys are needed.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use mp4_atom::{Decode, Moof};
 use std::path::PathBuf;
 use uuid::Uuid;
 use vibecast_mse::Presentation;
@@ -132,15 +133,159 @@ fn malformed_auxiliary_metadata_never_reaches_the_player() {
 
 #[test]
 #[ignore = "requires WPT_ROOT"]
-fn unsupported_encrypted_edits_leave_existing_fragments_intact() {
+fn encrypted_edits_keep_sample_mapping_and_offsets() {
+    for kind in ["audio", "video"] {
+        let input = clip(kind);
+        let source = Presentation::default();
+        source.append(kind, &input).unwrap();
+        let original = &input[offset(&input, b"moof")..];
+        let (start, end, keep) = if kind == "audio" {
+            // 48 kHz AAC with two priming packets in the edit list.
+            (0.512, 1.024, vec![0..26, 50..93])
+        } else {
+            // The next random access point is at two seconds.
+            (0.5, 1.0, std::iter::once(0..12).collect())
+        };
+        assert!(source.remove(kind, start, end));
+        let mpd = source.read(source.entry()).unwrap().0;
+        let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+        let template = doc
+            .descendants()
+            .find(|n| n.has_tag_name("SegmentTemplate"))
+            .unwrap();
+        let mut segments = template.descendants().filter(|n| n.has_tag_name("S"));
+        let (samples, group) = records(original);
+        let replay = Presentation::default();
+        replay
+            .append(kind, &input[..offset(&input, b"sidx")])
+            .unwrap();
+        for range in keep {
+            let time = segments.next().unwrap().attribute("t").unwrap();
+            let url = template.attribute("media").unwrap().replace("$Time$", time);
+            let output = source.read(&url).unwrap().0;
+            replay.append(kind, &output).unwrap();
+            assert!(box_bytes(&output, b"sgpd") == box_bytes(original, b"sgpd"));
+            let (retained, mapping) = records(&output);
+            assert_eq!(mapping, group);
+            assert_eq!(retained.len(), range.len());
+            assert!(retained == samples[range]);
+        }
+    }
+}
+
+fn box_bytes<'a>(input: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+    let pos = offset(input, tag);
+    let len = u32::from_be_bytes(input[pos..pos + 4].try_into().unwrap()) as usize;
+    &input[pos..pos + len]
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn fragment_local_pssh_survives_unsupported_cut() {
+    let input = clip("audio");
+    let pssh = box_bytes(&input, b"pssh");
+    let mut fragment = box_bytes(&input, b"moof").to_vec();
+    let data_offset = offset(&fragment, b"trun") + 16;
+    fragment.extend_from_slice(pssh);
+    let size = fragment.len() as u32;
+    fragment[..4].copy_from_slice(&size.to_be_bytes());
+    fragment[data_offset..data_offset + 4].copy_from_slice(&(size + 8).to_be_bytes());
+    fragment.extend_from_slice(box_bytes(&input, b"mdat"));
+    let source = Presentation::default();
+    source
+        .append("audio", &input[..offset(&input, b"sidx")])
+        .unwrap();
+    source.append("audio", &fragment).unwrap();
+    let ranges = source.ranges("audio");
+    let bytes = source.retained_bytes();
+    assert!(!source.remove("audio", 0.512, 1.024));
+    assert_eq!(ranges, source.ranges("audio"));
+    assert_eq!(bytes, source.retained_bytes());
+    assert!(first_segment(&source)[..] == fragment);
+}
+
+fn first_segment(source: &Presentation) -> Vec<u8> {
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let template = doc
+        .descendants()
+        .find(|n| n.has_tag_name("SegmentTemplate"))
+        .unwrap();
+    let time = template
+        .descendants()
+        .find(|n| n.has_tag_name("S"))
+        .unwrap()
+        .attribute("t")
+        .unwrap();
+    source
+        .read(&template.attribute("media").unwrap().replace("$Time$", time))
+        .unwrap()
+        .0
+        .to_vec()
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn shifted_append_window_keeps_only_matching_audio_records() {
+    let input = clip("audio");
+    let source = Presentation::default();
+    assert!(source.set_timestamp_offset("audio", 1.0));
+    let window = vibecast_mse::TimeRange {
+        start: 1.512,
+        end: 2.024,
+    };
+    source.append_window("audio", &input, window).unwrap();
+    assert_eq!(source.ranges("audio"), vec![window.start, window.end]);
+    let output = first_segment(&source);
+    assert!(records(&output).0 == records(&input[offset(&input, b"moof")..]).0[26..50]);
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn overlapping_audio_never_inserts_unprotected_silence() {
     let input = clip("audio");
     let source = Presentation::default();
     source.append("audio", &input).unwrap();
-    let before = source.ranges("audio");
-    assert!(!source.remove("audio", 0.5, 1.0));
-    assert_eq!(source.ranges("audio"), before);
-    assert_eq!(source.retained_bytes(), input.len());
-    assert!(source.read(source.entry()).is_some());
+    let ranges = source.ranges("audio");
+    let original = first_segment(&source);
+    assert!(source.set_timestamp_offset("audio", 0.51));
+    assert!(source
+        .append("audio", &input[offset(&input, b"moof")..])
+        .is_none());
+    assert_eq!(source.ranges("audio"), ranges);
+    assert!(first_segment(&source) == original);
+}
+
+type Record<'a> = (&'a [u8], &'a [u8]);
+
+fn records(fragment: &[u8]) -> (Vec<Record<'_>>, u32) {
+    let moof = Moof::decode(&mut &fragment[..]).unwrap();
+    let traf = &moof.traf[0];
+    let senc = traf.senc.as_ref().unwrap();
+    let sizes = &traf.saiz[0];
+    let mut pos = traf.saio[0].offsets[0] as usize;
+    assert_eq!(pos, offset(fragment, b"senc") + 16);
+    let mut media = traf.trun[0].data_offset.unwrap() as usize;
+    assert_eq!(media, offset(fragment, b"mdat") + 8);
+    let mut records = Vec::new();
+    for sample in traf.trun.iter().flat_map(|run| run.samples.iter()) {
+        let size = sample.size.or(traf.tfhd.default_sample_size).unwrap() as usize;
+        let aux = match sizes.default_sample_info_size {
+            0 => sizes.sample_info_size[records.len()],
+            n => n,
+        } as usize;
+        records.push((&fragment[media..media + size], &fragment[pos..pos + aux]));
+        media += size;
+        pos += aux;
+    }
+    assert_eq!(pos, offset(fragment, b"senc") + 12 + senc.data.len());
+    assert_eq!(
+        records.len(),
+        u32::from_be_bytes(senc.data[..4].try_into().unwrap()) as usize
+    );
+    assert_eq!(records.len(), sizes.sample_count as usize);
+    assert_eq!(records.len(), traf.sbgp[0].entries[0].sample_count as usize);
+    (records, traf.sbgp[0].entries[0].group_description_index)
 }
 
 #[test]
