@@ -1,4 +1,4 @@
-// Same-window messaging for receiver applications.
+// Message data is constructed with the receiving realm’s prototypes.
 globalThis.__installMessaging = (enqueue, dispatch) => {
   class MessageEvent extends Event {
     constructor(type, init={}) {
@@ -11,9 +11,12 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
     }
   }
   globalThis.MessageEvent = MessageEvent;
-  // Receiver messages stay in this window. Snapshot the graph before
+  const views = [DataView, Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array,
+    Uint32Array, Int32Array, Float32Array, Float64Array, BigUint64Array, BigInt64Array];
+  const realm = {Array,Object,Map,Set,Date,RegExp,Uint8Array,views};
+  // Snapshot the graph before
   // detaching any buffers so a failed clone leaves the sender intact.
-  function snapshot(value, transfer) {
+  function snapshot(value, transfer, target=realm) {
     const invalid = () => new DOMException("Cannot clone message","DataCloneError");
     const buffers = new Set();
     for (const buffer of transfer) {
@@ -28,18 +31,20 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
       let result;
       if (v instanceof ArrayBuffer) {
         if (v.detached) throw invalid();
-        result = v.slice(0);
+        result = new target.Uint8Array(new Uint8Array(v)).buffer;
       } else if (ArrayBuffer.isView(v)) {
-        result = new v.constructor(copy(v.buffer),v.byteOffset,v instanceof DataView ? v.byteLength : v.length);
-      } else if (v instanceof Date) result = new Date(v.getTime());
-      else if (v instanceof RegExp) result = new RegExp(v.source,v.flags);
+        const Type = target.views[views.findIndex(Type=>v instanceof Type)];
+        if (!Type || v.buffer.detached) throw invalid();
+        result = new Type(copy(v.buffer),v.byteOffset,v instanceof DataView ? v.byteLength : v.length);
+      } else if (v instanceof Date) result = new target.Date(v.getTime());
+      else if (v instanceof RegExp) result = new target.RegExp(v.source,v.flags);
       else if (v instanceof Map || v instanceof Set) {
-        result = v instanceof Map ? new Map() : new Set();
+        result = v instanceof Map ? new target.Map() : new target.Set();
         seen.set(v,result);
         v.forEach((item,key)=> v instanceof Map ? result.set(copy(key),copy(item)) : result.add(copy(item)));
       } else {
         if (v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet) throw invalid();
-        result = Array.isArray(v) ? new Array(v.length) : {};
+        result = Array.isArray(v) ? new target.Array(v.length) : new target.Object();
         seen.set(v,result);
         for (const key of Object.keys(v))
           Object.defineProperty(result,key,{value:copy(v[key]),writable:true,enumerable:true,configurable:true});
@@ -52,6 +57,8 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
     for (const buffer of buffers) buffer.transfer(0);
     return data;
   }
+  const messaging = {snapshot,realm,dispatch};
+  if (globalThis.__workerIndex) return messaging;
   globalThis.postMessage = function(message, target="/", transfer=[]) {
     if (!arguments.length) throw TypeError();
     if (target && typeof target === "object") {
@@ -71,4 +78,5 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
       dispatch(window,event);
     });
   };
+  return messaging;
 };

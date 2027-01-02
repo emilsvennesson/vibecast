@@ -1,5 +1,6 @@
 //! One isolated JS heap on a dedicated thread per web receiver. Media bytes travel
 //! separately from JSON. Never propagate script messages or URLs into logs.
+mod dedicated;
 mod mse;
 #[cfg(test)]
 mod wpt;
@@ -350,13 +351,14 @@ async fn prepare(
                 deadline: Cell::new(Instant::now() + TIME),
                 requests: Cell::new(0),
             });
-            let (host, _runtime, context, names) = match navigate(host, html) {
+            let (host, page, names) = match navigate(host, html) {
                 Ok(v) => v,
                 Err(e) => {
                     let _ = ready.send(Err(e));
                     return;
                 }
             };
+            let context = &page.context;
             let manages_queue = context
                 .with(|ctx| ctx.eval::<bool, _>("__managesQueue()"))
                 .unwrap_or(false);
@@ -573,15 +575,13 @@ impl Loader for Imports {
 }
 
 struct Page {
-    runtime: Runtime,
     context: Context,
+    // Keep each context's native callback data alive as long as its JS functions.
+    _workers: Vec<Context>,
     location: Url,
 }
 
-fn navigate(
-    mut host: Rc<Host>,
-    mut html: String,
-) -> Result<(Rc<Host>, Runtime, Context, Vec<String>)> {
+fn navigate(mut host: Rc<Host>, mut html: String) -> Result<(Rc<Host>, Page, Vec<String>)> {
     // Landing pages sometimes select a version by assigning location.href.
     // Always discard the old JS realm before evaluating a new document.
     for hop in 0..=3 {
@@ -600,7 +600,7 @@ fn navigate(
             {
                 return Err(Error::Invalid);
             }
-            return Ok((host, page.runtime, page.context, names));
+            return Ok((host, page, names));
         }
         if hop == 3 {
             return Err(Error::Limit);
@@ -748,6 +748,75 @@ fn encode_utf8(ctx: Ctx<'_>, value: String) -> rquickjs::Result<rquickjs::TypedA
     rquickjs::TypedArray::new_copy(ctx, value.as_bytes())
 }
 
+fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
+    ctx.globals().set(
+        "__uuid",
+        Function::new(ctx.clone(), || uuid::Uuid::new_v4().to_string())?,
+    )?;
+    ctx.globals().set(
+        "__byteRange",
+        Function::new(ctx.clone(), |value: String, size: usize| {
+            vibecast_sdk::InlineMedia::byte_range(&value, size)
+                .map(|range| vec![range.start, range.end])
+        })?,
+    )?;
+    ctx.globals()
+        .set("__url", Function::new(ctx.clone(), parse_url)?)?;
+    ctx.globals()
+        .set("__encodeUtf8", Function::new(ctx.clone(), encode_utf8)?)?;
+    ctx.globals().set(
+        "__utf8Prefix",
+        Function::new(ctx.clone(), |text: String, capacity: usize| {
+            text[..text.floor_char_boundary(capacity)]
+                .encode_utf16()
+                .count()
+        })?,
+    )?;
+    ctx.globals().set(
+        "__decodeUtf8",
+        Function::new(ctx.clone(), |encoded: String| {
+            STANDARD
+                .decode(encoded)
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        })?,
+    )?;
+    let xhr = host.clone();
+    ctx.globals().set(
+        "__xhrStart",
+        Function::new(
+            ctx.clone(),
+            move |id: u32,
+                  raw: String,
+                  fields: String,
+                  body: Option<String>,
+                  mode: String,
+                  binary: bool| {
+                let Ok(bytes) = body.map(|s| STANDARD.decode(s)).transpose() else {
+                    return false;
+                };
+                xhr.xhr
+                    .start(&xhr, id, &raw, &fields, bytes, &mode, binary)
+                    .is_ok()
+            },
+        )?,
+    )?;
+    let xhr = host.clone();
+    ctx.globals().set(
+        "__xhrAbort",
+        Function::new(ctx.clone(), move |id: u32| xhr.xhr.abort(id))?,
+    )?;
+    let scripts = host.clone();
+    ctx.globals().set(
+        "__script",
+        Function::new(ctx.clone(), move |src: String| {
+            let url = scripts.page.join(&src).ok()?;
+            scripts.read(url, Resource::Module).ok()
+        })?,
+    )?;
+    Ok(())
+}
+
 fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(64 * 1024 * 1024);
@@ -756,83 +825,22 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
     rt.set_interrupt_handler(Some(Box::new(move || guard.expired())));
     rt.set_loader(Imports(host.clone()), Imports(host.clone()));
     let context = Context::full(&rt)?;
+    let workers = dedicated::install(&rt, &context, &host)?;
     let location = context.with(|ctx| -> Result<Url> {
         let location = rquickjs::Object::new(ctx.clone())?;
         location.set("href", host.page.as_str())?;
         ctx.globals().set("location", location)?;
         mse::install(&ctx, &host)?;
-        ctx.globals().set(
-            "__uuid",
-            Function::new(ctx.clone(), || uuid::Uuid::new_v4().to_string())?,
-        )?;
-        ctx.globals().set(
-            "__byteRange",
-            Function::new(ctx.clone(), |value: String, size: usize| {
-                vibecast_sdk::InlineMedia::byte_range(&value, size)
-                    .map(|range| vec![range.start, range.end])
-            })?,
-        )?;
+        install_web(&ctx, &host)?;
         ctx.globals()
             .set("__capabilities", host.capabilities.as_str())?;
-        ctx.globals()
-            .set("__url", Function::new(ctx.clone(), parse_url)?)?;
-        ctx.globals()
-            .set("__encodeUtf8", Function::new(ctx.clone(), encode_utf8)?)?;
-        ctx.globals().set(
-            "__utf8Prefix",
-            Function::new(ctx.clone(), |text: String, capacity: usize| {
-                text[..text.floor_char_boundary(capacity)]
-                    .encode_utf16()
-                    .count()
-            })?,
-        )?;
-        ctx.globals().set(
-            "__decodeUtf8",
-            Function::new(ctx.clone(), |encoded: String| {
-                STANDARD
-                    .decode(encoded)
-                    .ok()
-                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            })?,
-        )?;
-        let xhr = host.clone();
-        ctx.globals().set(
-            "__xhrStart",
-            Function::new(
-                ctx.clone(),
-                move |id: u32,
-                      raw: String,
-                      fields: String,
-                      body: Option<String>,
-                      mode: String,
-                      binary: bool| {
-                    let Ok(bytes) = body.map(|s| STANDARD.decode(s)).transpose() else {
-                        return false;
-                    };
-                    xhr.xhr
-                        .start(&xhr, id, &raw, &fields, bytes, &mode, binary)
-                        .is_ok()
-                },
-            )?,
-        )?;
-        let xhr = host.clone();
-        ctx.globals().set(
-            "__xhrAbort",
-            Function::new(ctx.clone(), move |id: u32| xhr.xhr.abort(id))?,
-        )?;
-        let scripts = host.clone();
-        ctx.globals().set(
-            "__script",
-            Function::new(ctx.clone(), move |src: String| {
-                let url = scripts.page.join(&src).ok()?;
-                scripts.read(url, Resource::Module).ok()
-            })?,
-        )?;
         let document = Html::parse_document(html);
         let elements = elements(&document)?;
         ctx.globals().set("__elements", elements)?;
         ctx.eval::<(), _>(include_str!("browser.js"))?;
+        ctx.eval::<(), _>(include_str!("fetch.js"))?;
         ctx.eval::<(), _>(include_str!("messaging.js"))?;
+        ctx.eval::<(), _>(include_str!("dedicated.js"))?;
         ctx.eval::<(), _>(include_str!("events.js"))?;
         ctx.eval::<(), _>(include_str!("tracks.js"))?;
         ctx.eval::<(), _>(include_str!("breaks.js"))?;
@@ -913,7 +921,7 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         host.page.join(&href).map_err(|_| Error::Invalid)
     })?;
     Ok(Page {
-        runtime: rt,
+        _workers: workers,
         context,
         location,
     })

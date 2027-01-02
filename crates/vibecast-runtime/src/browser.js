@@ -3,7 +3,8 @@
 (() => {
   const codes = new Map([
     ["IndexSizeError",1], ["NotFoundError",8], ["NotSupportedError",9],
-    ["InvalidStateError",11], ["SyntaxError",12], ["QuotaExceededError",22], ["DataCloneError",25],
+    ["InvalidStateError",11], ["SyntaxError",12], ["SecurityError",18], ["NetworkError",19],
+    ["QuotaExceededError",22], ["DataCloneError",25],
   ]);
   class DOMException extends Error {
     constructor(message="", name="Error") {
@@ -21,38 +22,41 @@
   }
   Object.assign(globalThis,{DOMException,QuotaExceededError});
 
-  class Storage {
-    #values = new Map();
-    get length() { return this.#values.size; }
-    key(index) { return [...this.#values.keys()][index] ?? null; }
-    getItem(key) { return this.#values.get(String(key)) ?? null; }
-    setItem(key, value) { this.#values.set(String(key), String(value)); }
-    removeItem(key) { this.#values.delete(String(key)); }
-    clear() { this.#values.clear(); }
-  }
-  globalThis.Intl ??= {};
-  const start = Math.floor(performance.timeOrigin ?? Date.now() - performance.now());
-  performance.timing ??= {navigationStart: start, responseStart: Date.now()};
-  performance.navigation ??= {type:0, redirectCount:0};
   Object.assign(location, JSON.parse(__url(location.href, "")));
-  globalThis.history = {
-    length: 1, state: null,
-    pushState(state, title, url) {
-      this.replaceState(state, title, url);
-      this.length++;
-    },
-    replaceState(state, title, url) {
-      if (url != null) {
-        const next = new URL(url, location.href);
-        if (next.origin !== location.origin) throw Error("cross-origin history");
-        Object.assign(location, JSON.parse(__url(next.href,"")));
-        document.URL = location.href = next.href;
-      }
-      this.state = state;
-    },
-  };
-  globalThis.sessionStorage = new Storage();
-  globalThis.localStorage = new Storage();
+  if (!globalThis.__workerIndex) installWindowStorage();
+  function installWindowStorage() {
+    class Storage {
+      #values = new Map();
+      get length() { return this.#values.size; }
+      key(index) { return [...this.#values.keys()][index] ?? null; }
+      getItem(key) { return this.#values.get(String(key)) ?? null; }
+      setItem(key, value) { this.#values.set(String(key), String(value)); }
+      removeItem(key) { this.#values.delete(String(key)); }
+      clear() { this.#values.clear(); }
+    }
+    globalThis.Intl ??= {};
+    const start = Math.floor(performance.timeOrigin ?? Date.now() - performance.now());
+    performance.timing ??= {navigationStart: start, responseStart: Date.now()};
+    performance.navigation ??= {type:0, redirectCount:0};
+    globalThis.history = {
+      length: 1, state: null,
+      pushState(state, title, url) {
+        this.replaceState(state, title, url);
+        this.length++;
+      },
+      replaceState(state, title, url) {
+        if (url != null) {
+          const next = new URL(url, location.href);
+          if (next.origin !== location.origin) throw Error("cross-origin history");
+          Object.assign(location, JSON.parse(__url(next.href,"")));
+          document.URL = location.href = next.href;
+        }
+        this.state = state;
+      },
+    };
+    globalThis.sessionStorage = new Storage();
+    globalThis.localStorage = new Storage();
+  }
 
   const trusted = new WeakSet();
   class Event {
@@ -122,6 +126,7 @@
   globalThis.TimeRanges = TimeRanges;
   globalThis.__timeRanges = ranges;
   globalThis.EventTarget = EventTarget;
+  if (globalThis.__workerIndex) return;
   class Window extends EventTarget {
     constructor() { throw TypeError("Illegal constructor"); }
     get [Symbol.toStringTag]() { return "Window"; }
@@ -367,7 +372,8 @@
 // A same-origin response may span many receiver turns (e.g. a long poll).
 (() => {
   const pending = new Map();
-  let nextId = 1;
+  // Reserve a disjoint request ID range for each cooperative worker.
+  let nextId = (globalThis.__workerIndex ?? 0) * 0x1000000 + 1;
   const blobs = new WeakMap();
   globalThis.TextEncoder = class TextEncoder {
     get encoding() { return "utf-8"; }
@@ -428,6 +434,10 @@
     const blob = lookup(url);
     if (!blobs.has(blob)) throw TypeError("unknown object URL");
     return {type:blob.type, bytes:blobs.get(blob)};
+  };
+  globalThis.__abortRequests = () => {
+    for (const id of pending.keys()) __xhrAbort(id);
+    pending.clear();
   };
   globalThis.__xhrEvent = (raw, bytes) => {
     const event = JSON.parse(raw);

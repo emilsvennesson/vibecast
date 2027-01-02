@@ -587,8 +587,14 @@ origin checks, asynchronous delivery and ArrayBuffer transfer. It snapshots
 plain records, arrays, maps, sets, dates, regular expressions and binary
 views. Message ports and full structured cloning of platform objects
 remain unsupported. Appending a detached buffer or typed array runs a
-zero-byte MSE update. Dedicated workers and transferable
-`MediaSourceHandle` objects remain unsupported. The runtime exposes empty
+zero-byte MSE update.
+
+Classic same-origin dedicated workers have separate QuickJS globals.
+They run cooperatively on the receiver thread and share the session's
+memory, network and execution limits. A document can create up to eight
+workers over its lifetime. Each worker supports same-origin `importScripts`,
+timers, messaging, XHR and fetch. Module workers, nested workers and
+transferable `MediaSourceHandle` objects remain unsupported. The runtime exposes empty
 `textTracks` lists for MSE. It does not parse in-band text tracks.
 
 The current engine stores at most two tracks per presentation. Alongside

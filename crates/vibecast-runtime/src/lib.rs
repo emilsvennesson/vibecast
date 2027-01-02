@@ -1085,6 +1085,138 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dedicated_worker_imports_fetches_and_transfers_across_isolated_globals() {
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const hidden = 42;
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const worker = new Worker("tasks/main.js",{name:"media"});
+            const bytes = new Uint8Array([5,6]);
+            const result = new Promise((resolve,reject)=>{
+              worker.onmessage = e => resolve(e.data);
+              worker.onerror = reject;
+            });
+            worker.postMessage({bytes}, [bytes.buffer]);
+            if (bytes.length) throw Error("not transferred");
+            const received = await result;
+            if (!(received instanceof Uint8Array) || received[0] !== 11 ||
+                typeof fromWorker !== "undefined") throw Error("realm");
+            worker.terminate();
+            r.media.contentUrl="https://cdn.example/"+received[1];
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        for (route, body) in [
+            (
+                "/tasks/main.js",
+                r#"
+              if (typeof document !== "undefined" || typeof hidden !== "undefined" ||
+                  !(self instanceof DedicatedWorkerGlobalScope) || name !== "media")
+                throw Error("global");
+              importScripts("helper.js");
+              onmessage = async e => {
+                const {bytes} = e.data;
+                if (!(bytes instanceof Uint8Array)) throw Error("view");
+                bytes[0] += fromWorker;
+                bytes[1] = Number(await (await fetch("value")).text());
+                postMessage(bytes,{transfer:[bytes.buffer]});
+              };
+            "#,
+            ),
+            ("/tasks/helper.js", "const fromWorker = 6;"),
+            ("/tasks/value", "7"),
+        ] {
+            Mock::given(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/7"
+        );
+    }
+
+    #[tokio::test]
+    async fn dedicated_worker_termination_cancels_pending_delivery_and_isolates_requests() {
+        let (server,resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            try { new Worker("https://other.invalid/main.js"); throw Error(); }
+            catch(e) { if(e.name !== "SecurityError") throw e; }
+            const cancelled = new Worker("never.js");
+            cancelled.terminate();
+            let extra = 0;
+            const launch = name=>new Promise((resolve,reject)=>{
+              const w = new Worker("task.js",{name});
+              w.onerror = reject;
+              w.onmessage = e=>{
+                if(e.data === "extra") extra++;
+                w.terminate();
+                resolve(e.data);
+              };
+            });
+            const values = await Promise.all([launch("a"),launch("b"),fetch("c").then(r=>r.text())]);
+            if (extra) throw Error("cancelled message");
+            r.media.contentUrl="https://cdn.example/"+values.join("");
+            return r;
+          });
+          c.start();
+        "#).await;
+        Mock::given(path("/never.js"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(path("/task.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"
+          fetch(name).then(r=>r.text()).then(value=>{
+            postMessage(value);
+            postMessage("extra");
+          });
+        "#,
+            ))
+            .expect(2)
+            .mount(&server)
+            .await;
+        for key in ["a", "b", "c"] {
+            Mock::given(path(format!("/{key}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(key))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let result = session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/abc"
+        );
+    }
+
+    #[tokio::test]
     async fn window_messages_snapshot_data_and_transfer_buffers_before_delivery() {
         let (_server, resolver) = fixture(
             r#"
