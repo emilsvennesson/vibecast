@@ -79,7 +79,9 @@ done
 
 The separate-track MSE fixtures also append 48 ADTS audio frames across
 arbitrary byte boundaries on a second media element. They check the
-generated clock, sequence mode and switching back to MP4. To compare the
+generated clock, sequence mode and switching back to MP4. They also check
+Opus playback ranges across multiple WebM clusters on the second element.
+These tests require FFmpeg with libopus. To compare the
 decoded samples of mono and stereo AAC before and after remuxing, run
 `cargo test --locked -p vibecast-mse --test adts -- --include-ignored`
 from the repository root with FFmpeg on PATH.

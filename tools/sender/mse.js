@@ -284,6 +284,18 @@ context.addCustomMessageListener(namespace,async event=>{
       if (replacement.mode !== "sequence") throw Error("lost sequence mode");
       replacement.mode = "segments";
       other.removeSourceBuffer(replacement);
+      step = "WebM audio";
+      const opusType = 'audio/webm; codecs="opus"';
+      if (!MediaSource.isTypeSupported(opusType) || MediaSource.isTypeSupported('audio/webm; codecs="vorbis"'))
+        throw Error("WebM codec support");
+      const opus = other.addSourceBuffer(opusType);
+      const bytes = new Uint8Array(await (await fetch("/audio.webm")).arrayBuffer());
+      await append(opus,bytes.subarray(0,53));
+      await append(opus,bytes.subarray(53));
+      if (opus.audioTracks.length !== 1 || opus.buffered.length !== 1 ||
+          opus.buffered.start(0) !== 0 || opus.buffered.end(0) !== 1.231)
+        throw Error("Opus clock");
+      other.removeSourceBuffer(opus);
       const picture = other.addSourceBuffer("video/mp4");
       for (const name of event.data.tracks[0].slice(0,2))
         await append(picture,await (await fetch("/"+name)).arrayBuffer());

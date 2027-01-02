@@ -367,6 +367,9 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
   delete globalThis.__installMediaTracks;
   function webmCodec(type, allowUnspecified = true) {
     const mime = type.trim().toLowerCase();
+    if ((allowUnspecified && mime === "audio/webm") ||
+        /^(?:audio|video)\/webm\s*;\s*codecs\s*=\s*(?:"opus"|opus)$/.test(mime))
+      return canDisplayType("audio/webm","opus") ? "opus" : null;
     if (mime !== "video/webm" || !allowUnspecified) {
       if (!/^video\/webm\s*;\s*codecs\s*=\s*(?:"vp[89]"|vp[89])$/.test(mime) ||
           !canDisplayType(mime)) return null;
@@ -379,7 +382,8 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
   function bufferKind(type, allowUnspecified = true) {
     if (typeof type !== "string") return;
     const mime = type.trim().toLowerCase();
-    if (webmCodec(type, allowUnspecified)) return "video";
+    const webm = webmCodec(type, allowUnspecified);
+    if (webm) return webm === "opus" ? "audio" : "video";
     if (mime === "audio/aac") return canDisplayType(mime,"aac") ? "audio" : undefined;
     if (mime === "audio/mp4") return canDisplayType(mime,"mp4a.40.2") ? "audio" : undefined;
     if (mime === "video/mp4") {
@@ -389,7 +393,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     const match = /^(video|audio)\/mp4\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))$/.exec(mime);
     if (!match || !canDisplayType(type.trim())) return;
     const codecs = (match[2] ?? match[3]).split(",").map(c=>c.trim());
-    const audio = codecs.includes("mp4a.40.2");
+    const audio = codecs.includes("mp4a.40.2") || codecs.includes("opus");
     const video = codecs.some(c=>/^avc1(\.[\da-f]{6})?$/.test(c) ||
       /^vp0[89]\.0[0-3]\.\d{2}\.(08|10|12)(?:(?:\.\d{2}){4}\.0[01])?$/.test(c));
     if (codecs.length !== Number(audio) + Number(video)) return;

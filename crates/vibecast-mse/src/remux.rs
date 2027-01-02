@@ -1,8 +1,8 @@
 //! Shared single-track fragmented MP4 output for elementary inputs.
 use super::{trim::encode_fragment, Bytes};
 use mp4_atom::{
-    Codec, Encode, Ftyp, Mfhd, Moof, Moov, Mvex, Tfdt, Tfhd, Traf, Trak, Trex, Trun, TrunEntry,
-    TrunSamples, Url,
+    Codec, Edts, Elst, ElstEntry, Encode, Ftyp, Mfhd, Moof, Moov, Mvex, Tfdt, Tfhd, Traf, Trak,
+    Trex, Trun, TrunEntry, TrunSamples, Url,
 };
 
 pub(super) fn initialization(
@@ -25,6 +25,19 @@ pub(super) fn initialization(
         trak.mdia.hdlr.handler = b"soun".into();
         trak.tkhd.volume = 1u8.into();
         trak.mdia.minf.smhd = Some(Default::default());
+    }
+    if let Codec::Opus(opus) = &codec {
+        if opus.dops.pre_skip > 0 {
+            trak.edts = Some(Edts {
+                elst: Some(Elst {
+                    entries: vec![ElstEntry {
+                        segment_duration: 0,
+                        media_time: Some(opus.dops.pre_skip.into()),
+                        media_rate: 1i16.into(),
+                    }],
+                }),
+            });
+        }
     }
     trak.mdia.mdhd.timescale = timescale;
     trak.mdia.mdhd.language = "und".into();

@@ -1,10 +1,11 @@
 //! Run after tools/wpt/mse.py with WPT_ROOT set to its pinned checkout.
+mod common;
 use std::{
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
 };
-use vibecast_mse::{Presentation, TimeRange, WebmVideo};
+use vibecast_mse::{Presentation, TimeRange, WebmCodec};
 
 fn packets(data: &[u8]) -> String {
     let mut child = Command::new("ffprobe")
@@ -38,13 +39,13 @@ fn packets(data: &[u8]) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
-fn single_period_video(source: &Presentation) -> Vec<u8> {
-    let mut bytes = source.read("video.mp4").unwrap().0.to_vec();
+fn single_period(source: &Presentation, kind: &str) -> Vec<u8> {
+    let mut bytes = source.read(&format!("{kind}.mp4")).unwrap().0.to_vec();
     let mpd = source.read(source.entry()).unwrap().0;
     let xml = std::str::from_utf8(&mpd).unwrap();
     for segment in xml.split("<S t=\"").skip(1) {
         let time = segment.split('"').next().unwrap();
-        bytes.extend_from_slice(&source.read(&format!("video-{time}.m4s")).unwrap().0);
+        bytes.extend_from_slice(&source.read(&format!("{kind}-{time}.m4s")).unwrap().0);
     }
     bytes
 }
@@ -54,14 +55,14 @@ fn single_period_video(source: &Presentation) -> Vec<u8> {
 fn preserves_webm_video_samples() {
     let dir = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/webm");
     for (name, codec) in [
-        ("test-v-128k-320x240-24fps-8kfr.webm", WebmVideo::Vp8),
-        ("test-vp9.webm", WebmVideo::Vp9),
+        ("test-v-128k-320x240-24fps-8kfr.webm", WebmCodec::Vp8),
+        ("test-vp9.webm", WebmCodec::Vp9),
     ] {
         let data = std::fs::read(dir.join(name)).unwrap();
         let source = Presentation::default();
         for (index, chunk) in data.chunks(37).enumerate() {
             source
-                .append_webm_video(
+                .append_webm(
                     codec,
                     chunk,
                     TimeRange {
@@ -73,7 +74,7 @@ fn preserves_webm_video_samples() {
         }
         let duration = source.end().unwrap();
         assert!((duration - 2.).abs() < 0.01, "{name}: {duration}");
-        let bytes = single_period_video(&source);
+        let bytes = single_period(&source, "video");
         let original = packets(&data);
         let converted = packets(&bytes);
         assert_eq!(original.matches("frame|").count(), 48);
@@ -90,8 +91,8 @@ fn preserves_webm_video_samples() {
 fn webm_aborts_and_invalid_lengths_release_partial_input() {
     let source = Presentation::default();
     let append = |data: &[u8]| {
-        source.append_webm_video(
-            WebmVideo::Vp9,
+        source.append_webm(
+            WebmCodec::Vp9,
             data,
             TimeRange {
                 start: 0.,
@@ -125,17 +126,15 @@ fn webm_sniffs_each_initialization_within_player_capabilities() {
     };
     assert!(source.set_sequence("video", true));
     for (name, unsupported) in [
-        ("test-v-128k-320x240-24fps-8kfr.webm", WebmVideo::Vp9),
-        ("test-vp9.webm", WebmVideo::Vp8),
+        ("test-v-128k-320x240-24fps-8kfr.webm", WebmCodec::Vp9),
+        ("test-vp9.webm", WebmCodec::Vp8),
     ] {
         let data = std::fs::read(dir.join(name)).unwrap();
         let restricted = Presentation::default();
-        assert!(restricted
-            .append_webm_video(unsupported, &data, window)
-            .is_none());
+        assert!(restricted.append_webm(unsupported, &data, window).is_none());
         assert_eq!(restricted.retained_bytes(), 0);
         source
-            .append_webm_video(WebmVideo::Vp8OrVp9, &data, window)
+            .append_webm(WebmCodec::Vp8OrVp9, &data, window)
             .unwrap();
     }
     let duration = source.end().unwrap();
@@ -166,7 +165,7 @@ fn overlap_across_webm_codecs_keeps_the_preceding_frame_until_the_cut() {
     ] {
         assert!(source.set_timestamp_offset("video", offset));
         source
-            .append_webm_video(WebmVideo::Vp8OrVp9, data, window)
+            .append_webm(WebmCodec::Vp8OrVp9, data, window)
             .unwrap_or_else(|| panic!("append at {offset}"));
     }
     let ranges = source.buffered().unwrap();
@@ -187,12 +186,10 @@ fn video_replacement_shortens_display_without_changing_coded_samples() {
     };
     for offset in [0., 1.3] {
         assert!(source.set_timestamp_offset("video", offset));
-        source
-            .append_webm_video(WebmVideo::Vp8, &data, window)
-            .unwrap();
+        source.append_webm(WebmCodec::Vp8, &data, window).unwrap();
     }
     source.end().unwrap();
-    let output = packets(&single_period_video(&source));
+    let output = packets(&single_period(&source, "video"));
     let input = packets(&data);
     let hashes = |text: &str| {
         text.lines()
@@ -207,4 +204,78 @@ fn video_replacement_shortens_display_without_changing_coded_samples() {
     assert_eq!(output.matches("frame|").count(), 32 + 48);
     assert_eq!(hashes(&output), [&original[..32], &original[..]].concat());
     assert!(output.contains("frame|key_frame=1|pts_time=1.300000"));
+}
+
+fn verify_opus(input: &[u8], channels: usize) {
+    let source = Presentation::default();
+    let window = TimeRange {
+        start: 0.,
+        end: f64::INFINITY,
+    };
+    for (index, chunk) in input.chunks(137).enumerate() {
+        source
+            .append_webm(WebmCodec::Opus, chunk, window)
+            .unwrap_or_else(|| panic!("chunk {index}"));
+    }
+    let duration = source.end().unwrap();
+    let expected = common::pcm("webm", input);
+    assert_eq!(
+        (duration * 48000.).round() as usize,
+        expected.len() / (4 * channels)
+    );
+    let actual = common::pcm("mp4", &single_period(&source, "audio"));
+    // A raw MP4 decode may include the final packet's padding beyond the DASH end.
+    assert!(
+        actual.starts_with(&expected),
+        "decoded {} expected {}",
+        actual.len(),
+        expected.len()
+    );
+    source.remove_track("audio");
+    assert_eq!(source.retained_bytes(), 0);
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT and ffmpeg"]
+fn opus_preserves_wpt_samples_and_end_padding() {
+    let path = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap())
+        .join("media-source/webm/test-a-1s.webm");
+    verify_opus(&std::fs::read(path).unwrap(), 1);
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libopus"]
+fn opus_keeps_sample_clock_across_clusters() {
+    for ms in ["10", "20", "40"] {
+        let result = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=523:sample_rate=48000",
+                "-t",
+                "1.231",
+                "-ac",
+                "2",
+                "-c:a",
+                "libopus",
+                "-frame_duration",
+                ms,
+                "-cluster_time_limit",
+                "143",
+                "-f",
+                "webm",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        verify_opus(&result.stdout, 2);
+    }
 }

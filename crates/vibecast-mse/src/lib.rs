@@ -13,11 +13,11 @@ use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use timing::Timeline;
-pub use webm::WebmVideo;
+pub use webm::WebmCodec;
 
 enum InputFormat {
     Mp4,
-    Webm(WebmVideo),
+    Webm(WebmCodec),
     Adts,
 }
 
@@ -136,6 +136,13 @@ impl Init {
             )
         };
         let codec = match (kind, track.mdia.minf.stbl.stsd.codecs.as_slice()) {
+            ("audio", [Codec::Opus(a)])
+                if scale == 48000
+                    && matches!(a.dops.output_channel_count, 1 | 2)
+                    && a.dops.channel_mapping.is_none() =>
+            {
+                "Opus".into()
+            }
             ("audio", [Codec::Mp4a(a)]) => {
                 let config = &a.esds.es_desc.dec_config;
                 if config.object_type_indication != 0x40
@@ -191,6 +198,7 @@ impl Init {
             Codec::Avc1(v) => v.btrt = None,
             Codec::Vp08(v) => v.btrt = None,
             Codec::Vp09(v) => v.btrt = None,
+            Codec::Opus(a) => a.btrt = None,
             Codec::Mp4a(a) => {
                 a.btrt = None;
                 let config = &mut a.esds.es_desc.dec_config;
@@ -707,14 +715,9 @@ impl Presentation {
         self.append_input(kind, data, window, InputFormat::Mp4)
     }
 
-    /// Convert one elementary WebM video SourceBuffer into fragmented MP4.
-    pub fn append_webm_video(
-        &self,
-        codec: WebmVideo,
-        data: &[u8],
-        window: TimeRange,
-    ) -> Option<()> {
-        self.append_input("video", data, window, InputFormat::Webm(codec))
+    /// Convert one elementary WebM SourceBuffer into fragmented MP4.
+    pub fn append_webm(&self, codec: WebmCodec, data: &[u8], window: TimeRange) -> Option<()> {
+        self.append_input(codec.kind(), data, window, InputFormat::Webm(codec))
     }
 
     /// Append ADTS-framed AAC-LC and generate timestamps in sequence mode.

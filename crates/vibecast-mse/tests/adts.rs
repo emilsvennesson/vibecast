@@ -1,7 +1,6 @@
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
+mod common;
+use common::pcm;
+use std::process::Command;
 use vibecast_mse::{Presentation, TimeRange};
 
 const WINDOW: TimeRange = TimeRange {
@@ -58,35 +57,6 @@ fn rejects_bad_headers_without_retaining_bytes() {
         assert!(source.append_adts(&frame, WINDOW).is_none());
         assert_eq!(source.retained_bytes(), 0);
     }
-}
-
-fn pcm(format: &str, data: &[u8]) -> Vec<u8> {
-    let mut child = Command::new("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-xerror",
-            "-protocol_whitelist",
-            "pipe",
-            "-f",
-            format,
-            "-i",
-            "pipe:0",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut pipe = child.stdin.take().unwrap();
-    let result = std::thread::scope(|scope| {
-        scope.spawn(move || pipe.write_all(data).unwrap());
-        child.wait_with_output().unwrap()
-    });
-    assert!(result.status.success());
-    result.stdout
 }
 
 #[test]
@@ -166,7 +136,7 @@ fn decoded_audio_matches_across_fragment_boundaries() {
         let converted = pcm("mov", &bytes);
         assert!(previous_end - start > 1.25);
         assert_eq!(
-            ((previous_end - start) * rate as f64).round() as usize * 2 * channels,
+            ((previous_end - start) * rate as f64).round() as usize * 4 * channels,
             original.len()
         );
         assert_eq!(converted.len(), original.len());

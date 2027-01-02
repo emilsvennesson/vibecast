@@ -204,12 +204,13 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                     source.append_adts(&bytes, window)?;
                 } else if let Some(codec) = input {
                     let codec = match codec.as_str() {
-                        "vp8" => vibecast_mse::WebmVideo::Vp8,
-                        "vp9" => vibecast_mse::WebmVideo::Vp9,
-                        "vp8,vp9" => vibecast_mse::WebmVideo::Vp8OrVp9,
+                        "opus" => vibecast_mse::WebmCodec::Opus,
+                        "vp8" => vibecast_mse::WebmCodec::Vp8,
+                        "vp9" => vibecast_mse::WebmCodec::Vp9,
+                        "vp8,vp9" => vibecast_mse::WebmCodec::Vp8OrVp9,
                         _ => return None,
                     };
-                    source.append_webm_video(codec, &bytes, window)?;
+                    source.append_webm(codec, &bytes, window)?;
                 } else {
                     source.append_window(&kind, &bytes, window)?;
                 }

@@ -53,7 +53,7 @@ impl State {
                     let mut total = self.used;
                     for trak in &moov.trak {
                         let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
-                            [Codec::Mp4a(_)] => "audio",
+                            [Codec::Mp4a(_) | Codec::Opus(_)] => "audio",
                             [Codec::Avc1(_) | Codec::Vp08(_) | Codec::Vp09(_)] => "video",
                             _ => return None,
                         };

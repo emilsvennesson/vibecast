@@ -15,7 +15,7 @@ fn media_source() {
         let host = Rc::new(Host {
             page: base.join(name).unwrap(),
             capabilities: serde_json::json!({
-                "device": {}, "hdr": [], "audio":["aac"], "video":["h264","vp8","vp9"],
+                "device": {}, "hdr": [], "audio":["aac","opus"], "video":["h264","vp8","vp9"],
                 "width":1920, "height":1080, "frameRates":[60], "language":"en"
             })
             .to_string(),

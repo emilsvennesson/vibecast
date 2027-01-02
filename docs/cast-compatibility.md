@@ -512,7 +512,7 @@ tests use decoded frame timestamps from FFprobe by default. Pass
 `--no-decode` for startup checks without FFprobe.
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)
-accepts clear AVC, VP8, VP9 and AAC-LC fMP4 in separate buffers or one multiplexed
+accepts clear AVC, VP8, VP9, Opus and AAC-LC fMP4 in separate buffers or one multiplexed
 video buffer. Without a codecs parameter, `audio/mp4` uses AAC-LC and
 `video/mp4` accepts AVC with optional AAC according to player capabilities.
 On an AVC/AAC player the latter reserves both track slots. Use explicit
@@ -523,11 +523,16 @@ frame, sample rates up to 48 kHz and no codecs parameter. It generates
 timestamps in sequence mode, skips ID3 and Icecast metadata and uses the
 same fMP4 DASH output. MPEG Layer I/II/III input remains unsupported.
 
-Single-track `video/webm` supports VP8 and VP9. Use explicit codecs for
+Single-track WebM supports VP8, VP9 and mono or stereo Opus. Opus uses
+`audio/webm` or an explicit Opus codec on `video/webm`. Its 48 kHz sample
+clock accounts for encoder delay and positive final packet discard padding.
+The MPD bounds playback. Decoding the raw MP4 without the presentation
+end can expose trailing padding from the last compressed packet.
+Use explicit codecs for
 `isTypeSupported()`. When adding a buffer or calling `changeType()`, the
 codec can be omitted. The receiver checks each initialization against the
 player's supported codecs, including during implicit switches. It uses
-[Symphonia](../crates/vibecast-mse/src/webm.rs) to demux clear video.
+[Symphonia](../crates/vibecast-mse/src/webm.rs) to demux clear media.
 The receiver repackages compressed frames as fMP4 for the same DASH output.
 This path requires sized clusters, initialization metadata up to 1 MiB,
 increasing timestamps, a time base with numerator one and profile 0 for VP9.
@@ -783,7 +788,7 @@ Android TV.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
-  playing through unfilled gaps, WebM audio, multiplexed WebM and error recovery.
+  playing through unfilled gaps, Vorbis, multiplexed WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide
