@@ -710,13 +710,14 @@ Encoder priming and padding remain in the MP3 audio sample count.
 Windows and dedicated workers support a subset of the tentative
 [MSE for WebCodecs proposal](https://github.com/wolenetz/mse-for-webcodecs/blob/main/explainer.md).
 A decoder configuration passed to `addSourceBuffer` or `changeType` selects
-`appendEncodedChunks`. Clear profile 0 VP9 (`vp09.00.LL.08`) and raw 48 kHz
+`appendEncodedChunks`. Profile 0 VP9 (`vp09.00.LL.08`) and raw 48 kHz
 mono or stereo Opus use the same fragmented MP4 and DASH pipeline as
-container appends. VP9 key frames supply dimensions. Opus packet timing
-must agree with the declared duration. Supply nonnegative timestamps
-and positive durations in microseconds, in decode order without presentation
-reordering. Decoder descriptions, encrypted chunks and the general WebCodecs
-decoder API are unsupported.
+container appends. Supply nonnegative timestamps and positive durations
+in microseconds, in decode order without presentation reordering.
+The runtime reads VP9 dimensions and checks Opus timing when the headers
+are clear. [CENC chunks](../EME.md#encrypted-webcodecs-chunks) with opaque
+VP9 headers require coded dimensions in the decoder configuration.
+Decoder descriptions and the general WebCodecs decoder API are unsupported.
 
 WebM accepts VP8 or VP9 video with Vorbis or mono or stereo Opus. A multiplexed
 SourceBuffer requires an explicit codec pair, for example

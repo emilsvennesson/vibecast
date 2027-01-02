@@ -1,13 +1,18 @@
-//! Package clear WebCodecs chunks in decode order for the MP4 append path.
+//! Package WebCodecs chunks in decode order for the MP4 append path.
 //! The supported codecs have no presentation reordering in this mode.
-use super::{remux, Presentation, TimeRange, LIMIT, MAX_SEGMENTS};
+use super::{remux, CencSample, Presentation, TimeRange, LIMIT, MAX_SEGMENTS};
 use mp4_atom::{Codec, Dops, TrunEntry, Visual, Vp09, VpcC};
 use symphonia_core::io::{BitReaderLtr, ReadBitsLtr};
 
 #[derive(Clone, Copy)]
 pub enum ChunkConfig {
-    Vp9 { level: u8 },
-    Opus { channels: u8 },
+    Vp9 {
+        level: u8,
+        coded_size: Option<(u16, u16)>,
+    },
+    Opus {
+        channels: u8,
+    },
 }
 
 pub struct EncodedChunk {
@@ -15,6 +20,7 @@ pub struct EncodedChunk {
     pub timestamp_us: u64,
     pub duration_us: u32,
     pub data: Vec<u8>,
+    pub protection: Option<CencSample>,
 }
 
 // VP9 uncompressed key frame header, profile 0 (8-bit 4:2:0).
@@ -25,10 +31,14 @@ fn vp9(data: &[u8], level: u8) -> Option<Codec> {
     }
     let full = bits.read_bits_leq32(1).ok()? != 0;
     let mut dimension = || u16::try_from(bits.read_bits_leq32(16).ok()? + 1).ok();
-    Some(Codec::Vp09(Vp09 {
+    Some(video(level, (dimension()?, dimension()?), full))
+}
+
+fn video(level: u8, (width, height): (u16, u16), full: bool) -> Codec {
+    Codec::Vp09(Vp09 {
         visual: Visual {
-            width: dimension()?,
-            height: dimension()?,
+            width,
+            height,
             ..Default::default()
         },
         vpcc: VpcC {
@@ -38,7 +48,7 @@ fn vp9(data: &[u8], level: u8) -> Option<Codec> {
             ..Default::default()
         },
         ..Default::default()
-    }))
+    })
 }
 
 impl Presentation {
@@ -63,6 +73,10 @@ impl Presentation {
         let id = track
             .and_then(|t| t.init.as_ref())
             .map_or(id, |init| init.defaults.track_id);
+        let mut protection = track
+            .and_then(|t| t.init.as_ref())
+            .and_then(|i| i.protection.as_ref())
+            .map(|p| p.identity());
         let mut sequence = track.map_or(0, |t| t.chunk_sequence);
         let mut bytes = Vec::new();
         for (i, chunk) in chunks.iter().enumerate() {
@@ -79,23 +93,58 @@ impl Presentation {
             };
             let first = ticks(chunk.timestamp_us)?;
             let duration = u32::try_from(ticks(chunk.duration_us.into())?).ok()?;
+            let sample = chunk.protection.as_ref();
+            let identity = sample.map(|s| (s.key_id, s.iv.len()));
+            if !chunk.key && identity != protection {
+                return None;
+            }
+            let clear = match sample {
+                None => chunk.data.as_slice(),
+                Some(s) => chunk
+                    .data
+                    .get(..s.subsamples.first().map_or(0, |pair| usize::from(pair.0)))?,
+            };
             let codec = match config {
-                ChunkConfig::Vp9 { level } => {
-                    let tag = chunk.data[0];
-                    if tag & 0xf8 != 0x80 || chunk.key != (tag & 4 == 0) {
-                        return None;
+                ChunkConfig::Vp9 { level, coded_size } => {
+                    if let Some(&tag) = clear.first() {
+                        if tag & 0xf8 != 0x80 || chunk.key != (tag & 4 == 0) {
+                            return None;
+                        }
                     }
-                    if chunk.key {
-                        Some(vp9(&chunk.data, level)?)
-                    } else {
+                    if !chunk.key {
                         None
+                    } else if clear.len() >= 9 {
+                        let codec = vp9(clear, level)?;
+                        let v = codec.visual()?;
+                        if coded_size.is_some_and(|s| s != (v.width, v.height)) {
+                            return None;
+                        }
+                        Some(codec)
+                    } else if sample.is_some() {
+                        // Never interpret ciphertext as a VP9 frame header.
+                        let (w, h) = coded_size?;
+                        if w == 0 || h == 0 {
+                            return None;
+                        }
+                        Some(video(level, (w, h), false))
+                    } else {
+                        return None;
                     }
                 }
                 ChunkConfig::Opus { channels } => {
-                    if !chunk.key || remux::opus_samples(&chunk.data)? != duration {
+                    // Opus code 3 carries the packet frame count in a second byte.
+                    let header_visible = clear
+                        .first()
+                        .is_some_and(|tag| tag & 3 != 3 || clear.len() >= 2);
+                    if !chunk.key
+                        || !matches!(duration, 120..=5760)
+                        || duration % 120 != 0
+                        || ((sample.is_none() || header_visible)
+                            && remux::opus_samples(clear)? != duration)
+                    {
                         return None;
                     }
-                    (i == 0).then(|| {
+                    (i == 0 || identity != protection).then(|| {
                         remux::opus(Dops {
                             output_channel_count: channels,
                             pre_skip: 0,
@@ -108,8 +157,13 @@ impl Presentation {
             };
             if let Some(codec) = codec {
                 let dimensions = codec.visual().map(|v| (v.width, v.height));
-                bytes
-                    .extend_from_slice(&remux::initialization(id, scale, None, codec, dimensions)?);
+                let init = remux::initialization(id, scale, None, codec, dimensions)?;
+                if let Some(sample) = sample {
+                    bytes.extend(sample.initialization(&init)?);
+                } else {
+                    bytes.extend_from_slice(&init);
+                }
+                protection = identity;
             }
             let entry = TrunEntry {
                 size: Some(chunk.data.len().try_into().ok()?),
@@ -118,13 +172,11 @@ impl Presentation {
                 cts: None,
             };
             sequence = sequence.checked_add(1)?;
-            bytes.extend_from_slice(&remux::fragment(
-                id,
-                sequence,
-                first,
-                vec![entry],
-                &chunk.data,
-            )?);
+            let mut moof = remux::movie_fragment(id, sequence, first, vec![entry]);
+            if let Some(sample) = sample {
+                sample.attach(&mut moof.traf[0], chunk.data.len())?;
+            }
+            bytes.extend_from_slice(&super::trim::encode_fragment(moof, &chunk.data)?);
         }
         Self::append_locked(&mut state, kind, &bytes, window, super::InputFormat::Mp4)?;
         state.tracks.get_mut(kind)?.chunk_sequence = sequence;
@@ -144,6 +196,7 @@ mod tests {
             timestamp_us,
             duration_us,
             data: vec![0xfc, 0xff, 0xfe],
+            protection: None,
         };
         let window = TimeRange { start: 0., end: 1. };
         assert!(p

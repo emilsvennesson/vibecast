@@ -51,6 +51,25 @@ It cannot verify CDM behavior or successful license installation.
 
 Other encryption schemes, key rotation and CDM playback still need work.
 
+## Encrypted WebCodecs chunks
+
+Window and dedicated worker scripts can select `encryptionScheme: "cenc"`
+on a VP9 or Opus decoder configuration. Each encoded chunk supplies its
+own `decryptConfig` with a 16-byte MP4 key ID, an 8- or 16-byte IV and an
+optional subsample layout. Pairs must cover the whole packet and fit a
+one-byte `saiz` record size. An omitted or empty layout means the entire
+packet is encrypted. VP9 key frames need either a clear frame header or
+explicit `codedWidth` and `codedHeight`. Changes of key ID or IV size
+require a key frame and start a new DASH period.
+
+The [packager](crates/vibecast-mse/src/cenc/chunks.rs) preserves the
+ciphertext, writes the protected sample entry and adds `senc`, `saiz` and
+`saio` to each fragment. The script must arrange its own EME session.
+The packager receives no content keys and synthesizes no PSSH.
+The [sender test](tools/sender/README.md) exercises the path with
+synthetic VP9 and Opus, a temporary Clear Key session and decoded
+timestamps checked against both source clocks.
+
 ## Initialization data events
 
 The MP4 parser collects [consecutive PSSH boxes](https://www.w3.org/TR/eme-stream-mp4/)

@@ -1735,6 +1735,18 @@ mod tests {
             catch(e) { if (e.name !== "InvalidStateError") throw e; }
             buffer.changeType(config);
             await buffer.appendEncodedChunks(first);
+            const decryptConfig = {encryptionScheme:"cenc",keyId:new Uint8Array(16),
+              initializationVector:new Uint8Array(8),subsampleLayout:[{clearBytes:0,cypherBytes:3}]};
+            const payload = {data:Uint8Array.of(87,91,92),type:"key",timestamp:40000,duration:20000};
+            const protectedChunk = new EncodedAudioChunk({...payload,decryptConfig});
+            decryptConfig.subsampleLayout[0].cypherBytes = 1;
+            try { new EncodedAudioChunk({...payload,decryptConfig}); throw Error("layout"); }
+            catch(e) { if (e.name !== "TypeError") throw e; }
+            try { await buffer.appendEncodedChunks(protectedChunk); throw Error("scheme"); }
+            catch(e) { if (e.name !== "TypeError" || buffer.updating) throw e; }
+            buffer.changeType({audioConfig:{...config.audioConfig,encryptionScheme:"cenc"}});
+            await buffer.appendEncodedChunks(protectedChunk);
+            if (buffer.buffered.end(buffer.buffered.length-1) !== 0.06) throw Error("CENC range");
           }
           if (typeof window==="undefined") {
             const source=new MediaSource();

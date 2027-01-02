@@ -7,6 +7,27 @@ globalThis.__installChunks = bytes => {
     if (!Number.isSafeInteger(n)) throw TypeError("Invalid chunk time");
     return n;
   }
+  function protection(config,size) {
+    if (config == null) return null;
+    if (config.encryptionScheme !== "cenc")
+      throw new DOMException("Unsupported encryption scheme","NotSupportedError");
+    const id = bytes(config.keyId), iv = bytes(config.initializationVector);
+    if (id.length !== 16 || ![8,16].includes(iv.length))
+      throw new DOMException("Unsupported MP4 key ID or IV size","NotSupportedError");
+    const pairs = [];
+    let remaining = size;
+    for (const entry of config.subsampleLayout ?? []) {
+      const clear = integer(entry.clearBytes), encrypted = integer(entry.cypherBytes ?? entry.cipherBytes);
+      if (clear < 0 || clear > 65535 || encrypted < 0 || clear + encrypted > remaining)
+        throw TypeError("Invalid subsample size");
+      remaining -= clear + encrypted;
+      pairs.push([clear,encrypted]);
+      if (iv.length + 2 + pairs.length*6 > 255)
+        throw new DOMException("Sample auxiliary data too large","NotSupportedError");
+    }
+    if (pairs.length && remaining) throw TypeError("Incomplete subsamples");
+    return [Array.from(id),Array.from(iv),pairs];
+  }
   function define(kind,name) {
     const Type = class {
       constructor(init) {
@@ -15,13 +36,13 @@ globalThis.__installChunks = bytes => {
         const timestamp = integer(init.timestamp);
         const duration = init.duration === undefined ? null : integer(init.duration);
         if (duration < 0) throw TypeError("Negative duration");
-        if (init.decryptConfig != null) throw new DOMException("Encrypted chunks","NotSupportedError");
         const buffers = Array.from(transfer);
         if (new Set(buffers).size !== buffers.length || buffers.some(b=>bytes.fixed(b).detached))
           throw new DOMException("Invalid transfer","DataCloneError");
         const payload = bytes(data).slice();
+        const cenc = protection(init.decryptConfig,payload.length);
         for (const buffer of buffers) buffer.transfer(0);
-        values.set(this,{kind,type,timestamp,duration,payload});
+        values.set(this,{kind,type,timestamp,duration,payload,cenc});
       }
       get type() { return values.get(this).type; }
       get timestamp() { return values.get(this).timestamp; }
@@ -43,17 +64,19 @@ globalThis.__installChunks = bytes => {
     const list = values.has(input) ? [input] : [...input];
     if (list.length > 4096) throw new QuotaExceededError("Too many chunks");
     if (!list.length) throw TypeError("Empty chunk sequence");
-    let size = 0;
+    let size = 0, encrypted;
     const records = list.map(chunk=>{
       const value = values.get(chunk);
       if (!value || value.kind !== kind || !value.duration) throw TypeError("Invalid encoded chunk");
       if (value.timestamp < 0 || value.duration > 0xffffffff)
         throw new DOMException("Chunk time out of range","NotSupportedError");
+      encrypted ??= value.cenc !== null;
+      if (encrypted !== (value.cenc !== null)) throw TypeError("Mixed encryption schemes");
       size += value.payload.length;
       if (size > 16*1024*1024) throw new QuotaExceededError("Append too large");
-      return [value.type === "key",value.timestamp,value.duration,value.payload.toBase64()];
+      return [value.type === "key",value.timestamp,value.duration,value.payload.toBase64(),value.cenc];
     });
-    return {size,records};
+    return {size,records,encrypted};
   }
   function config(input) {
     // Preserve the core MSE DOMString overload for null.
@@ -65,11 +88,17 @@ globalThis.__installChunks = bytes => {
     if (audio && (!(audio.sampleRate > 0) || !(audio.numberOfChannels > 0))) throw TypeError("Invalid audio config");
     const codec = options.codec.toLowerCase();
     const vp9 = /^vp09\.00\.(\d{2})\.08$/.exec(codec);
-    if (options.encryptionScheme || options.description != null ||
+    if ((options.encryptionScheme != null && options.encryptionScheme !== "cenc") || options.description != null ||
         (audio ? codec !== "opus" || audio.sampleRate !== 48000 || ![1,2].includes(audio.numberOfChannels) : !vp9))
       throw new DOMException("Unsupported decoder configuration","NotSupportedError");
     const kind = audio ? "audio" : "video";
-    return {kind,parameter:audio ? audio.numberOfChannels : Number(vp9[1]),mime:kind+'/mp4; codecs="'+codec+'"'};
+    let dimensions = null;
+    if (video && (video.codedWidth !== undefined || video.codedHeight !== undefined)) {
+      dimensions = [integer(video.codedWidth),integer(video.codedHeight)];
+      if (dimensions.some(n=>n<1 || n>65535)) throw TypeError("Invalid coded dimensions");
+    }
+    const parameter = [audio ? audio.numberOfChannels : Number(vp9[1]),dimensions];
+    return {kind,parameter,encrypted:options.encryptionScheme === "cenc",mime:kind+'/mp4; codecs="'+codec+'"'};
   }
   return {batch,config};
 };

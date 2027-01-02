@@ -5,6 +5,10 @@ use rquickjs::{convert::List, Ctx, Function};
 use std::{rc::Rc, sync::Arc};
 use vibecast_sdk::{MediaBuffer, MediaResources};
 
+type ChunkParameters = List<(u8, Option<List<(u16, u16)>>)>;
+type SampleProtection = List<(Vec<u8>, Vec<u8>, Vec<List<(u16, u32)>>)>;
+type ChunkRecord = List<(bool, u64, u32, String, Option<SampleProtection>)>;
+
 pub(super) struct Files {
     pub id: String,
     pub source: Arc<vibecast_mse::Presentation>,
@@ -235,8 +239,8 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
             ctx.clone(),
             move |id: String,
                   kind: String,
-                  parameter: u8,
-                  records: Vec<List<(bool, u64, u32, String)>>,
+                  List((parameter, dimensions)): ChunkParameters,
+                  records: Vec<ChunkRecord>,
                   start: f64,
                   end: f64| {
                 use vibecast_mse::{ChunkConfig, EncodedChunk, TimeRange};
@@ -244,17 +248,29 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                     "audio" => ChunkConfig::Opus {
                         channels: parameter,
                     },
-                    "video" => ChunkConfig::Vp9 { level: parameter },
+                    "video" => ChunkConfig::Vp9 {
+                        level: parameter,
+                        coded_size: dimensions.map(|List(size)| size),
+                    },
                     _ => return None,
                 };
                 let sources = owner.presentations.borrow();
                 let source = sources.get(&id)?;
                 let mut chunks = Vec::new();
-                for List((key, timestamp_us, duration_us, data)) in records {
+                for List((key, timestamp_us, duration_us, data, protection)) in records {
                     if owner.expired() {
                         return None;
                     }
+                    let protection = match protection {
+                        Some(List((id, iv, pairs))) => Some(vibecast_mse::CencSample {
+                            key_id: id.try_into().ok()?,
+                            iv,
+                            subsamples: pairs.into_iter().map(|List(pair)| pair).collect(),
+                        }),
+                        None => None,
+                    };
                     chunks.push(EncodedChunk {
+                        protection,
                         key,
                         timestamp_us,
                         duration_us,

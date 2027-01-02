@@ -637,6 +637,7 @@ fn encoded_opus_appends_keep_fragment_order_and_sample_count() {
             timestamp_us,
             duration_us: 20_000,
             data: vec![0xfc, 0xff, 0xfe],
+            protection: None,
         };
         source
             .append_encoded(

@@ -80,7 +80,19 @@ pub(super) fn fragment(
     samples: Vec<TrunEntry>,
     data: &[u8],
 ) -> Option<Bytes> {
-    let moof = Moof {
+    encode_fragment(
+        movie_fragment(track_id, sequence_number, first, samples),
+        data,
+    )
+}
+
+pub(super) fn movie_fragment(
+    track_id: u32,
+    sequence_number: u32,
+    first: u64,
+    samples: Vec<TrunEntry>,
+) -> Moof {
+    Moof {
         mfhd: Mfhd { sequence_number },
         traf: vec![Traf {
             tfhd: Tfhd {
@@ -97,8 +109,7 @@ pub(super) fn fragment(
             }],
             ..Default::default()
         }],
-    };
-    encode_fragment(moof, data)
+    }
 }
 
 pub(super) fn opus(dops: Dops) -> Codec {

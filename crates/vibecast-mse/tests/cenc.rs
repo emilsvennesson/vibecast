@@ -709,3 +709,124 @@ fn auxiliary_only_edits_relocate_validated_records() {
         replay.append(kind, &output).unwrap();
     }
 }
+
+#[test]
+fn encrypted_chunks_keep_ciphertext_and_subsample_offsets_across_appends() {
+    use vibecast_mse::{CencSample, ChunkConfig, EncodedChunk, TimeRange};
+    let p = Presentation::default();
+    let config = ChunkConfig::Vp9 {
+        level: 10,
+        coded_size: Some((320, 180)),
+    };
+    let window = TimeRange { start: 0., end: 5. };
+    let chunk = |key, timestamp_us, id, encrypted| EncodedChunk {
+        key,
+        timestamp_us,
+        duration_us: 100_000,
+        data: vec![if key { 0x82 } else { 0x86 }; 33],
+        protection: Some(CencSample {
+            key_id: [id; 16],
+            iv: vec![(timestamp_us / 100_000) as u8; 16],
+            subsamples: vec![(2, encrypted)],
+        }),
+    };
+    assert!(p
+        .append_encoded(
+            config,
+            &[chunk(true, 0, 1, 31), chunk(false, 100_000, 1, 32)],
+            window
+        )
+        .is_none());
+    assert!(p.ranges("video").is_empty());
+    p.append_encoded(config, &[chunk(true, 0, 1, 31)], window)
+        .unwrap();
+    assert!(p.has_encrypted_media());
+    assert!(p
+        .append_encoded(config, &[chunk(false, 100_000, 2, 31)], window)
+        .is_none());
+    p.append_encoded(config, &[chunk(false, 100_000, 1, 31)], window)
+        .unwrap();
+    p.append_encoded(config, &[chunk(true, 200_000, 2, 31)], window)
+        .unwrap();
+    p.end().unwrap();
+    let mpd = p.read(p.entry()).unwrap().0;
+    let xml = std::str::from_utf8(&mpd).unwrap();
+    for id in [1, 2] {
+        assert!(xml.contains(&Uuid::from_bytes([id; 16]).to_string()));
+    }
+    let doc = roxmltree::Document::parse(xml).unwrap();
+    let mut count = 0;
+    for template in doc
+        .descendants()
+        .filter(|n| n.has_tag_name("SegmentTemplate"))
+    {
+        let init = p
+            .read(template.attribute("initialization").unwrap())
+            .unwrap()
+            .0;
+        assert!(init.windows(4).any(|s| s == b"encv"));
+        let check = Presentation::default();
+        check.append("video", &init).unwrap();
+        for seg in template.descendants().filter(|n| n.has_tag_name("S")) {
+            let path = template
+                .attribute("media")
+                .unwrap()
+                .replace("$Time$", seg.attribute("t").unwrap());
+            let bytes = p.read(&path).unwrap().0;
+            check.append("video", &bytes).unwrap();
+            let moof = Moof::decode(&mut bytes.as_ref()).unwrap();
+            let traf = &moof.traf[0];
+            assert_eq!(
+                traf.saio[0].offsets[0] as usize,
+                offset(&bytes, b"senc") + 16
+            );
+            assert_eq!(traf.saiz[0].default_sample_info_size, 24);
+            let iv = count as u8;
+            let record = &traf.senc.as_ref().unwrap().data;
+            assert_eq!(record[4..20], [iv; 16]);
+            assert_eq!(record[20..], [0, 1, 0, 2, 0, 0, 0, 31]);
+            assert_eq!(
+                bytes[traf.trun[0].data_offset.unwrap() as usize..],
+                [if count == 1 { 0x86 } else { 0x82 }; 33]
+            );
+            count += 1;
+        }
+    }
+    assert_eq!(count, 3);
+}
+
+#[test]
+fn encrypted_opus_period_requires_keys_until_its_last_sample_is_removed() {
+    use vibecast_mse::{CencSample, ChunkConfig, EncodedChunk, TimeRange};
+    let p = Presentation::default();
+    let config = ChunkConfig::Opus { channels: 2 };
+    let window = TimeRange { start: 0., end: 1. };
+    let mut packet = EncodedChunk {
+        key: true,
+        timestamp_us: 0,
+        duration_us: 20_000,
+        data: vec![0x1c, 2, 3],
+        protection: Some(CencSample {
+            key_id: [1; 16],
+            iv: vec![2; 7],
+            subsamples: vec![],
+        }),
+    };
+    assert!(p
+        .append_encoded(config, std::slice::from_ref(&packet), window)
+        .is_none());
+    assert!(p.ranges("audio").is_empty());
+    packet.protection.as_mut().unwrap().iv.push(2);
+    p.append_encoded(config, std::slice::from_ref(&packet), window)
+        .unwrap();
+    assert!(p.has_encrypted_media());
+    p.change_type("audio");
+    packet.timestamp_us = 20_000;
+    packet.protection = None;
+    packet.data = vec![0xfc, 0xff, 0xfe];
+    p.append_encoded(config, &[packet], window).unwrap();
+    assert!(p.has_encrypted_media());
+    assert!(p.remove("audio", 0., 0.02));
+    assert_eq!(p.ranges("audio"), [0.02, 0.04]);
+    assert!(!p.has_encrypted_media());
+}

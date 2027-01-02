@@ -15,6 +15,7 @@ mod trim;
 mod video;
 mod webm;
 use bytes::{Bytes, BytesMut};
+pub use cenc::CencSample;
 pub use chunks::{ChunkConfig, EncodedChunk};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
 use std::collections::BTreeMap;
@@ -846,11 +847,11 @@ impl Presentation {
         self.0.lock().is_ok_and(|state| {
             state.tracks.values().any(|track| {
                 !track.disabled
-                    && !track.segments.is_empty()
-                    && track
-                        .init
-                        .as_ref()
-                        .is_some_and(|init| init.protection.is_some())
+                    && track.segments.iter().any(|(fragment, _)| {
+                        track
+                            .config(fragment.init_id)
+                            .is_some_and(|init| init.protection.is_some())
+                    })
             })
         })
     }

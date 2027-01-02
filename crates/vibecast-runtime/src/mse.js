@@ -372,8 +372,10 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       const batch = chunks.batch(input,this.kind);
       return this.#appendBatch(batch);
     }
-    #appendBatch({size,records}) {
+    #appendBatch({size,records,encrypted}) {
       if (!this.#config) throw invalidState();
+      if (encrypted !== this.#config.encrypted)
+        throw TypeError("Chunk encryption does not match the decoder configuration");
       return new Promise((resolve,reject)=>{
         this.#append(size,records,{resolve,reject});
       });

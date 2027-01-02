@@ -1,6 +1,8 @@
 //! ISO Common Encryption metadata for fragmented MP4.
 //! The decoder receives the original protected sample entry and ciphertext.
+mod chunks;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+pub use chunks::CencSample;
 use mp4_atom::{Audio, Codec, Decode, Encode, FourCC, Header, SencBoxVersion, Traf, Visual};
 use quick_xml::{events::BytesText, Writer};
 use std::ops::Range;
