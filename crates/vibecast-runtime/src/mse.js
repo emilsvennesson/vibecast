@@ -15,30 +15,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
   const fire = (target,type) => dispatch(target,new Event(type));
   const invalidState = () => new DOMException("Invalid media state","InvalidStateError");
   const queue = (target,type) => Promise.resolve().then(()=>fire(target,type));
-  // Web IDL exposes enumerable members on prototypes and non-enumerable
-  // interface objects on the window. Handler slots belong to each instance.
-  function expose(Type,events=[]) {
-    Object.defineProperty(globalThis,Type.name,{value:Type,writable:true,configurable:true});
-    for (const key of Object.getOwnPropertyNames(Type.prototype)) {
-      if (key !== "constructor") Object.defineProperty(Type.prototype,key,{enumerable:true});
-    }
-    for (const event of events) {
-      const handlers = new WeakMap();
-      const key = "on"+event;
-      const slot = {
-        get [key]() {
-          if (!(this instanceof Type)) throw TypeError();
-          return handlers.get(this) ?? null;
-        },
-        set [key](fn) {
-          if (!(this instanceof Type)) throw TypeError();
-          if (typeof fn === "function") handlers.set(this,fn);
-          else handlers.delete(this);
-        },
-      };
-      Object.defineProperty(Type.prototype,key,Object.getOwnPropertyDescriptor(slot,key));
-    }
-  }
+  const expose = __exposeMedia;
+  delete globalThis.__exposeMedia;
   const internal = Symbol(), items = Symbol();
   class SourceBufferList extends EventTarget {
     constructor(key = null) {
@@ -702,11 +680,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
     remove.call(this,key);
     if (key === "src" && !providers.has(this)) attach(this);
   };
-  expose(MediaSource,["sourceopen","sourceended","sourceclose"]);
-  for (const key of ["isTypeSupported","canConstructInDedicatedWorker"])
-    Object.defineProperty(MediaSource,key,{enumerable:true});
-  expose(SourceBuffer,["updatestart","update","updateend","abort","error"]);
-  expose(SourceBufferList,["addsourcebuffer","removesourcebuffer"]);
+  __exposeSourceTypes(expose,MediaSource,SourceBuffer,SourceBufferList);
+  delete globalThis.__exposeSourceTypes;
   // currentTime changes synchronously. Coalesce writes from the same
   // task before asking the player to seek.
   function requestSeek(el, send) {

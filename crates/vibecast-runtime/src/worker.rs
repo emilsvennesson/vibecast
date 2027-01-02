@@ -806,6 +806,7 @@ fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         "__xhrAbort",
         Function::new(ctx.clone(), move |id: u32| xhr.xhr.abort(id))?,
     )?;
+    ctx.eval::<(), _>(include_str!("media_idl.js"))?;
     let scripts = host.clone();
     ctx.globals().set(
         "__script",

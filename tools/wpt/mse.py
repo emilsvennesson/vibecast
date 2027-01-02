@@ -125,6 +125,25 @@ def main():
             # Match WPT's AnyHtmlHandler for the window variant.
             tags = ("<script>self.GLOBAL = {isWindow:()=>true, isWorker:()=>false, "
                     "isShadowRealm:()=>false};</script>" + tags)
+            # Dedicated worker variants use the upstream worker environment.
+            # Only the parent window installs the result reporter.
+            globals_meta = next((line.split("=", 1)[1] for line in script.read_text().splitlines()
+                                 if line.startswith("// META: global=")), "")
+            if "dedicatedworker" in globals_meta.split(","):
+                worker = script.with_suffix(".worker.js").name
+                imports = ", ".join(json.dumps(src) for src in [sources[0], *sources[2:]])
+                code = ("self.GLOBAL = {isWindow:()=>false, isWorker:()=>true, "
+                        "isShadowRealm:()=>false};\n"
+                        f"importScripts({imports});\ndone();")
+                path = script.relative_to(root).with_suffix(".worker.js")
+                wrappers["/media-source/" + path.as_posix()] = code.encode()
+                parent = path.with_suffix(".html").as_posix()
+                wrappers["/media-source/" + parent] = (
+                    '<!DOCTYPE html><body><script src="/resources/testharness.js"></script>'
+                    '<script src="/resources/testharnessreport.js"></script>'
+                    f'<script>fetch_tests_from_worker(new Worker({json.dumps(worker)}));</script>'
+                ).encode()
+                pages.append(parent)
         wrappers["/media-source/" + name] = f"<!DOCTYPE html><body>{tags}</body>".encode()
         pages.append(name)
     pages.sort()

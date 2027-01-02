@@ -3,6 +3,7 @@
 globalThis.__installWorkerMedia = (host,messages,invoke) => {
   const links = new WeakMap(), wrappers = new WeakMap();
   const owner = {active:new Set(),closed:false};
+  const internal = Symbol();
   const ranges = __timeRanges;
   const BufferedChangeEvent = __bufferedChangeEvent(ranges);
   delete globalThis.__bufferedChangeEvent;
@@ -30,18 +31,26 @@ globalThis.__installWorkerMedia = (host,messages,invoke) => {
     }
   }
   class SourceBufferList extends EventTarget {
-    constructor(remote) {
+    constructor(key = null, remote) {
       super();
-      forward(this,remote,["addsourcebuffer","removesourcebuffer"]);
+      if (key !== internal) throw TypeError("Illegal constructor");
+      const list = new Proxy(this,{
+        get(target,key,receiver) {
+          if (typeof key === "string" && /^(0|[1-9]\d*)$/.test(key))
+            return wrappers.get(remote[key]);
+          return Reflect.get(target,key,receiver);
+        },
+      });
+      forward(list,remote,["addsourcebuffer","removesourcebuffer"]);
+      return list;
     }
     get length() { return links.get(this).length; }
-    get 0() { return wrappers.get(links.get(this)[0]); }
-    get 1() { return wrappers.get(links.get(this)[1]); }
     [Symbol.iterator]() { return Array.prototype.values.call(this); }
   }
   class SourceBuffer extends EventTarget {
-    constructor(remote) {
+    constructor(key = null, remote) {
       super();
+      if (key !== internal) throw TypeError("Illegal constructor");
       forward(this,remote,["updatestart","update","updateend","abort","error","bufferedchange"]);
     }
     get buffered() { return call(()=>localRanges(links.get(this).buffered)); }
@@ -57,11 +66,11 @@ globalThis.__installWorkerMedia = (host,messages,invoke) => {
     }
   }
   for (const key of ["mode","timestampOffset","appendWindowStart","appendWindowEnd"]) {
-    Object.defineProperty(SourceBuffer.prototype,key,{
-      enumerable:true,configurable:true,
-      get() { return links.get(this)[key]; },
-      set(value) { call(()=>{links.get(this)[key] = value;}); },
-    });
+    const slot = {
+      get [key]() { return links.get(this)[key]; },
+      set [key](value) { call(()=>{links.get(this)[key] = value;}); },
+    };
+    Object.defineProperty(SourceBuffer.prototype,key,Object.getOwnPropertyDescriptor(slot,key));
   }
   class ManagedSourceBuffer extends SourceBuffer {}
   class MediaSource extends EventTarget {
@@ -73,8 +82,8 @@ globalThis.__installWorkerMedia = (host,messages,invoke) => {
       const source = this instanceof ManagedMediaSource ? new host.ManagedMediaSource() : new host.MediaSource();
       const resource = {source,owner,used:false};
       this.#handle = messages.realm.handle(resource);
-      this.#all = new SourceBufferList(source.sourceBuffers);
-      this.#active = new SourceBufferList(source.activeSourceBuffers);
+      this.#all = new SourceBufferList(internal,source.sourceBuffers);
+      this.#active = new SourceBufferList(internal,source.activeSourceBuffers);
       forward(this,source,["sourceopen","sourceended","sourceclose","startstreaming","endstreaming"]);
     }
     static get canConstructInDedicatedWorker() { return true; }
@@ -87,18 +96,22 @@ globalThis.__installWorkerMedia = (host,messages,invoke) => {
     set duration(value) { call(()=>{links.get(this).duration = value;}); }
     addSourceBuffer(type) {
       const buffer = call(()=>links.get(this).addSourceBuffer(type));
-      return this instanceof ManagedMediaSource ? new ManagedSourceBuffer(buffer) : new SourceBuffer(buffer);
+      return this instanceof ManagedMediaSource ? new ManagedSourceBuffer(internal,buffer) : new SourceBuffer(internal,buffer);
     }
     removeSourceBuffer(buffer) { call(()=>links.get(this).removeSourceBuffer(links.get(buffer))); }
-    endOfStream(error) { call(()=>links.get(this).endOfStream(error)); }
+    endOfStream(error = undefined) { call(()=>links.get(this).endOfStream(error)); }
     setLiveSeekableRange(start,end) { call(()=>links.get(this).setLiveSeekableRange(start,end)); }
     clearLiveSeekableRange() { call(()=>links.get(this).clearLiveSeekableRange()); }
   }
   class ManagedMediaSource extends MediaSource {
     get streaming() { return links.get(this).streaming; }
   }
-  Object.assign(globalThis,{MediaSource,SourceBuffer,SourceBufferList,ManagedMediaSource,
-    ManagedSourceBuffer,BufferedChangeEvent});
+  __exposeSourceTypes(__exposeMedia,MediaSource,SourceBuffer,SourceBufferList);
+  __exposeMedia(ManagedMediaSource,["startstreaming","endstreaming"]);
+  __exposeMedia(ManagedSourceBuffer,["bufferedchange"]);
+  __exposeMedia(BufferedChangeEvent);
+  delete globalThis.__exposeMedia;
+  delete globalThis.__exposeSourceTypes;
   return ()=>{
     owner.closed = true;
     for (const resource of owner.active) host.media.release(resource);

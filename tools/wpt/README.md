@@ -64,10 +64,21 @@ WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked
 ```
 
 The default run discovers HTML testharness pages recursively and generates
-window wrappers for .window.js and .any.js. The .any.js wrapper provides
-WPT's window variant of `GLOBAL`. The IDL harness checks exposure in the
-receiver's Window realm. This is a compatibility probe.
-It excludes visual reftests, worker variants and the HTTPS WPT server.
+window wrappers for .window.js and .any.js. For .any.js files declaring
+a dedicated worker variant, the runner also creates a worker script and
+collects its results with WPT's `fetch_tests_from_worker`. The IDL harness
+checks both realms. Visual reftests, shared and service workers, and the
+HTTPS WPT server are outside this compatibility probe.
+
+```sh
+python3 tools/wpt/mse.py idlharness.any.worker.html dedicated-worker/mediasource-worker-play.html
+python3 tools/wpt/mse.py --serial --batch-size 5 dedicated-worker/mediasource-worker-detach-element.html
+python3 tools/wpt/mse.py --serial --batch-size 5 dedicated-worker/mediasource-worker-play-terminate-worker.html
+```
+
+The two lifecycle pages create more workers than a single receiver
+document permits. Isolated groups exercise every timing case without
+changing that limit.
 
 Some pages start several independent playback tests concurrently. A Cast
 player has a single playback target. Use `--serial` for a separate diagnostic
