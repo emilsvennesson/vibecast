@@ -3418,6 +3418,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn license_forwarding_alone_never_grants_eme_access() {
+        let (_server,resolver) = fixture(r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            if (!isSecureContext) throw Error();
+            const system = "com.widevine.alpha";
+            const capability = {contentType:'audio/mp4; codecs="mp4a.40.2"'};
+            for (const [candidate,expected] of [
+              [{audioCapabilities:[capability]}, "NotSupportedError"],
+              [{persistentState:"maybe"}, "TypeError"],
+              [{videoCapabilities:42}, "TypeError"],
+              [{sessionTypes:null}, "TypeError"]
+            ]) {
+              try {
+                await navigator.requestMediaKeySystemAccess(system,[candidate]);
+                throw Error("unexpected access");
+              } catch(e) { if(e.name !== expected) throw e; }
+            }
+            const empty = new MediaEncryptedEvent("encrypted");
+            if (empty.initData !== null || empty.initDataType !== "" || empty.isTrusted) throw Error();
+            const data = new ArrayBuffer(4);
+            const event = new MediaEncryptedEvent("encrypted",{initData:data,initDataType:"cenc"});
+            if (event.initData !== data || event.initDataType !== "cenc") throw Error();
+            r.media.contentUrl="https://cdn.example/clear";
+            return r;
+          });
+          c.start();
+        "#).await;
+        let mut player = vibecast_sdk::PlayerCapabilities::default();
+        player.drm.push(vibecast_sdk::DrmCapability::new(
+            vibecast_sdk::DrmSystem::Widevine,
+            None,
+        ));
+        let app = resolver.prepare("ABCDEF01", &player).await.unwrap();
+        let media = app
+            .session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert!(media.streams[0].drm.is_none());
+    }
+
+    #[tokio::test]
     async fn per_load_configuration_and_private_url_resolution() {
         let (_server, resolver) = fixture(
             r#"

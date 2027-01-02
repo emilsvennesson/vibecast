@@ -12,6 +12,7 @@ publish.workspace = true
 uuid.workspace = true
 bytes.workspace = true
 vibecast-mse = { path = "../vibecast-mse" }
+vibecast-eme = { path = "../vibecast-eme" }
 vibecast-core = { path = "../vibecast-core" }
 cast-receiver = { path = "../../cast/cast-receiver" }
 vibecast-sdk = { path = "../vibecast-sdk" }

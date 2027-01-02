@@ -60,15 +60,22 @@ canvas and Web Audio and are scored separately.
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
 ```
 
-Select the encrypted-media suite explicitly. These two pages exercise
-media element event handler attributes and a protected sample entry
-missing its scheme information box. They require no CDM.
+Select the encrypted-media suite explicitly. The five pages below exercise
+media element event handler attributes, rejection of a protected sample
+entry missing its scheme information box, key system access syntax, configuration
+selection and encryption scheme queries.
 
 ```sh
-python3 tools/wpt/mse.py --suite encrypted-media --no-decode media-element-event-handler-attributes.html missing-sinf.html
+python3 tools/wpt/mse.py --suite encrypted-media --no-decode \
+  media-element-event-handler-attributes.html missing-sinf.html \
+  clearkey-mp4-requestmediakeysystemaccess.https.html clearkey-check-encryption-scheme.https.html \
+  clearkey-mp4-syntax-mediakeysystemaccess.https.html
 ```
 
-The same runner accepts other upstream pages by filename. It uses
+The WPT player declares a synthetic Clear Key profile for temporary CENC
+with AAC and AVC. The encryption scheme page permits rejection of unsupported
+schemes, so a pass does not imply support for CBCS. The runner accepts
+other upstream pages by filename. It uses
 loopback HTTP and does not provide a CDM, external license service,
 WPT server substitutions or a full permissions policy environment.
 Only the two encrypted MP4 clips below are provisioned.

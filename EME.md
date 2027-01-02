@@ -2,8 +2,9 @@
 
 **Status** — The [CENC tests](crates/vibecast-mse/tests/cenc.rs) cover step 1
 for separate and multiplexed AAC and AVC from WPT through generated DASH.
-Step 3 has started with initialization data events. JavaScript EME sessions
-and licensed playback remain unverified.
+Step 3 includes initialization data events and configuration selection.
+Step 2 needs a player CDM and remains unverified under headless testing.
+JavaScript EME sessions still require a session backend.
 
 ## Current MP4 coverage
 
@@ -52,6 +53,25 @@ The sender checks the event bytes before opening the player. The
 [WPT runner](tools/wpt/README.md) also checks handler attributes and
 rejection of malformed encrypted sample entries. Event handler support
 alone does not establish that playback is waiting for a key.
+
+## Key system negotiation
+
+The [Window binding](crates/vibecast-runtime/src/eme.js) exposes
+`navigator.requestMediaKeySystemAccess` to HTTPS and HTTP loopback
+documents. The [independent configuration selector](crates/vibecast-eme/src/lib.rs)
+matches candidates in order against individual profiles. Each profile must
+describe capabilities that work together, including codec, encryption
+scheme, robustness, session types and permitted storage. The selector uses
+the [WHATWG MIME parser](https://github.com/servo/rust-url/tree/main/data-url)
+and preserves the caller's original content type in `getConfiguration()`.
+Only single-codec capability entries are currently supported.
+
+The WPT player supplies a synthetic Clear Key negotiation profile for
+temporary CENC sessions with AVC and AAC. Production players currently
+advertise license forwarding only. No direct profiles are enabled for them,
+so well-formed access requests reject with `NotSupportedError`. The test
+profile does not provide a CDM. `createMediaKeys()` rejects until a backend
+can manage the playback session.
 
 ## Decision
 

@@ -20,6 +20,16 @@ fn media_source() {
                 "width":1920, "height":1080, "frameRates":[60], "language":"en"
             })
             .to_string(),
+            // The test player can negotiate these capabilities. It has no CDM.
+            eme_profiles: vec![serde_json::from_value(serde_json::json!({
+                "keySystem":"org.w3.clearkey",
+                "configuration":{
+                    "initDataTypes":["keyids","cenc"],
+                    "audioCapabilities":[{"contentType":"audio/mp4; codecs=mp4a.40.2","encryptionScheme":"cenc"}],
+                    "videoCapabilities":[{"contentType":"video/mp4; codecs=avc1.4d401e","encryptionScheme":"cenc"}],
+                    "persistentState":"not-allowed","distinctiveIdentifier":"not-allowed"
+                }
+            })).unwrap()],
             cookies: Default::default(),
             xhr: Default::default(),
             scripts: Default::default(),

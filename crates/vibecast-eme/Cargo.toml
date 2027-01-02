@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-mime.workspace = true
+data-url.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

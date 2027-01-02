@@ -138,16 +138,18 @@ impl Configuration {
     }
 }
 
+// Use the browser MIME parser. Invalid parameters are ignored, while
+// unrecognized valid parameters make this capability unsupported.
 fn media_type(input: &str, kind: &str) -> Option<(String, String)> {
-    let media: mime::Mime = input.trim().parse().ok()?;
-    if media.type_() != kind || media.params().count() != 1 {
+    let media: data_url::mime::Mime = input.parse().ok()?;
+    if media.type_ != kind || media.parameters.len() != 1 {
         return None;
     }
-    let codec = media.get_param("codecs")?.as_str().trim();
+    let codec = media.get_parameter("codecs")?.trim();
     if codec.is_empty() || codec.contains(',') {
         return None;
     }
-    Some((media.essence_str().to_owned(), codec.to_owned()))
+    Some((media.subtype.clone(), codec.to_owned()))
 }
 
 fn filter(requested: &mut Vec<Capability>, offered: &[Capability], kind: &str) -> Option<()> {

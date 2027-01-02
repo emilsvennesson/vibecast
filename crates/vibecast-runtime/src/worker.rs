@@ -353,6 +353,8 @@ async fn prepare(
             let host = Rc::new(Host {
                 page,
                 capabilities,
+                // Registered DRM systems currently describe license forwarding only.
+                eme_profiles: Vec::new(),
                 cookies,
                 xhr: Default::default(),
                 scripts: Default::default(),
@@ -511,6 +513,7 @@ async fn prepare(
 struct Host {
     page: Url,
     capabilities: String,
+    eme_profiles: Vec<vibecast_eme::Profile>,
     cookies: Arc<Jar>,
     xhr: xhr::Requests,
     scripts: RefCell<cache::Cache<String>>,
@@ -641,6 +644,7 @@ fn navigate(mut host: Rc<Host>, mut html: String) -> Result<(Rc<Host>, Page, Vec
         host = Rc::new(Host {
             page: page.location,
             capabilities: host.capabilities.clone(),
+            eme_profiles: host.eme_profiles.clone(),
             cookies: host.cookies.clone(),
             xhr: Default::default(),
             scripts: Default::default(),
@@ -903,6 +907,35 @@ fn install_web(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     Ok(())
 }
 
+fn secure_context(page: &Url) -> bool {
+    page.scheme() == "https"
+        || (page.scheme() == "http"
+            && match page.host() {
+                Some(url::Host::Domain(host)) => {
+                    let host = host.strip_suffix('.').unwrap_or(host);
+                    host == "localhost" || host.ends_with(".localhost")
+                }
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            })
+}
+
+#[test]
+fn eme_requires_a_secure_document_or_loopback() {
+    for (url, allowed) in [
+        ("https://receiver.example", true),
+        ("http://127.0.0.1:8080", true),
+        ("http://[::1]", true),
+        ("http://fixture.localhost", true),
+        ("http://localhost.example", false),
+        ("http://receiver.example", false),
+        ("http://192.168.1.1", false),
+    ] {
+        assert_eq!(secure_context(&Url::parse(url).unwrap()), allowed);
+    }
+}
+
 fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(64 * 1024 * 1024);
@@ -935,6 +968,19 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.eval::<(), _>(include_str!("managed_mse.js"))?;
         ctx.eval::<(), _>(include_str!("mse.js"))?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;
+        let secure = secure_context(&host.page);
+        ctx.globals().set("isSecureContext", secure)?;
+        if secure {
+            let profiles = host.eme_profiles.clone();
+            let select = Function::new(ctx.clone(), move |system: String, json: String| {
+                let candidates: Vec<vibecast_eme::Configuration> =
+                    serde_json::from_str(&json).ok()?;
+                let supported = vibecast_eme::select(&system, &candidates, &profiles).ok()?;
+                serde_json::to_string(&supported).ok()
+            })?;
+            let install: Function = ctx.eval(include_str!("eme.js"))?;
+            install.call::<_, ()>((select,))?;
+        }
         Ok(Persistent::save(&ctx, provide))
     })?;
     let page = Page {
