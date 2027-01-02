@@ -4197,6 +4197,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vibecast-eme"
+version = "0.2.2"
+dependencies = [
+ "mime",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "vibecast-ffi"
 version = "0.2.2"
 dependencies = [

@@ -70,7 +70,7 @@ media on the playback device. Vibecast never needs the content keys.
 | Component | Responsibility |
 | --- | --- |
 | `vibecast-mse` | Preserve encrypted samples, timing, key IDs, initialization data and encryption metadata through buffering and DASH generation. |
-| `vibecast-eme` (proposed) | Implement the EME state machine, capability negotiation, session correlation, promises, events and cancellation independently of QuickJS, Cast and particular players. |
+| [`vibecast-eme`](crates/vibecast-eme/src/lib.rs) | Select the first supported configuration using the player's joint capabilities. Session state, correlation and cancellation are pending. |
 | `vibecast-runtime` | Expose EME objects to receiver JavaScript and connect media elements to the selected backend. |
 | Player API and bridge | Advertise capabilities, route license exchanges and carry optional session commands and events. |
 | Player adapters | Translate the generic protocol to local playback and CDM interfaces. |

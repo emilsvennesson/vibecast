@@ -25,6 +25,7 @@ members = [
     "crates/vibecast-core",
     "crates/vibecast-platform",
     "crates/vibecast-mse",
+    "crates/vibecast-eme",
     "crates/vibecast-runtime",
     "crates/vibecast-cli",
     "crates/vibecast-ffi",
@@ -77,6 +78,7 @@ hex = "0.4"
 # Shared HTTP types (HeaderMap/HeaderName/HeaderValue) used on proxy boundaries;
 # unifies with axum + reqwest header types (all built on the `http` crate).
 http = "1"
+mime = "0.3.17"
 http-cache-semantics = { version = "3", default-features = false }
 
 # Discovery: mDNS advertisement + eureka HTTP/HTTPS
