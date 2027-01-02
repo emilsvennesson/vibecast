@@ -613,8 +613,15 @@ requires WebAssembly.Memory, which this runtime does not implement.
 
 Classic same-origin dedicated workers have separate QuickJS globals.
 They run cooperatively on the receiver thread and share the session's
-memory, network and execution limits. A document can create up to eight
-workers over its lifetime. A worker can start from an HTTP(S) script or a
+memory, network and execution limits. Each document reserves eight isolated
+worker realms. The scheduler launches one worker per turn so existing
+workers can process messages between script loads. Cancelling before startup or failing to load the script
+returns the unused reservation. Once a script runs, its realm is never
+reassigned. Messages sent before startup snapshot transferred data
+immediately. Worker `close()` preserves messages already posted to the
+window. Parent `terminate()` cancels pending delivery.
+
+A worker can start from an HTTP(S) script or a
 JavaScript Blob URL created by the window. Revoking the URL after calling
 `new Worker(url)` leaves the new worker's script available. Each worker
 supports same-origin `importScripts`,

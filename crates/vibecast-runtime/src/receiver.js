@@ -2,6 +2,7 @@
 (() => {
   const timers = new Map();
   const mediaTasks = [];
+  const launches = new Map();
   const messaging = __installMessaging(fn => mediaTasks.push(fn),__fireEvent);
   delete globalThis.__installMessaging;
   let nextTimer = 1;
@@ -15,7 +16,7 @@
   globalThis.setTimeout = (fn, delay, ...args) => schedule(fn, delay, false, args);
   globalThis.setInterval = (fn, delay, ...args) => schedule(fn, delay, true, args);
   globalThis.clearTimeout = globalThis.clearInterval = id => timers.delete(id);
-  globalThis.__delay = () => mediaTasks.length ? 0 : timers.size
+  globalThis.__delay = () => mediaTasks.length || launches.size ? 0 : timers.size
     ? Math.max(0, Math.min(...[...timers.values()].map(t => t.due)) - Date.now())
     : null;
   globalThis.__tick = () => {
@@ -29,6 +30,13 @@
       pending.push(timer.fn(...timer.args));
     }
     for (const task of tasks) task();
+    // Script loads are synchronous. Yield between workers so timers and
+    // pending media messages can make progress during a burst of launches.
+    const launch = launches.entries().next().value;
+    if (launch) {
+      launches.delete(launch[0]);
+      launch[1]();
+    }
     return Promise.all(pending);
   };
   const noop = () => {};
@@ -515,7 +523,7 @@
     }
   });
   delete globalThis.__installMediaSource;
-  __installWorkers(fn => mediaTasks.push(fn), messaging, mediaSource, lookupBlob);
+  __installWorkers(fn => mediaTasks.push(fn), launches, messaging, mediaSource, lookupBlob);
   delete globalThis.__installWorkers;
   proto.canPlayType = type => canDisplayType(type) ? "probably" : "";
   Object.defineProperty(proto, "currentTime", {

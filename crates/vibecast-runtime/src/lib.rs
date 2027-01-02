@@ -1160,8 +1160,23 @@ mod tests {
           c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
             try { new Worker("https://other.invalid/main.js"); throw Error(); }
             catch(e) { if(e.name !== "SecurityError") throw e; }
-            const cancelled = new Worker("never.js");
-            cancelled.terminate();
+            // Cancellation before the first task must return the reservation,
+            // even after a synchronous transferable message.
+            for(let i=0;i<16;i++){
+              const cancelled=new Worker("never.js");
+              const data=new Uint8Array([42]);
+              cancelled.postMessage(data,[data.buffer]);
+              if (data.byteLength) throw Error("not transferred");
+              cancelled.terminate();
+              cancelled.terminate();
+            }
+            for(let i=0;i<9;i++){
+              const failed=new Worker("missing.js");
+              await new Promise((resolve,reject)=>{
+                failed.onmessage=reject;
+                failed.onerror=resolve;
+              });
+            }
             let extra = 0;
             const launch = name=>new Promise((resolve,reject)=>{
               const w = new Worker("task.js",{name});
@@ -1179,6 +1194,11 @@ mod tests {
           });
           c.start();
         "#).await;
+        Mock::given(path("/missing.js"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(9)
+            .mount(&server)
+            .await;
         Mock::given(path("/never.js"))
             .respond_with(ResponseTemplate::new(200))
             .expect(0)
@@ -1189,6 +1209,7 @@ mod tests {
                 r#"
           fetch(name).then(r=>r.text()).then(value=>{
             postMessage(value);
+            if (name === "b") close();
             postMessage("extra");
           });
         "#,

@@ -1,4 +1,4 @@
-((href,name,host) => {
+Object.assign((href,name,host) => {
   globalThis.location = {href,toString(){return href;}};
   __prepareWorker();
   delete globalThis.__prepareWorker;
@@ -26,7 +26,8 @@
     return id;
   }
   function clear(id) { if (timers.delete(id)) host.clearTimeout(id); }
-  function load(url, source = read(url)) {
+  function load(url) {
+    const source = read(url);
     if (source == null) throw new DOMException("Cannot load worker script","NetworkError");
     run(source);
   }
@@ -54,7 +55,7 @@
   delete globalThis.__installWorkerMedia;
   return {
     index,realm:messages.realm,
-    start:source=>invoke(()=>load(href,source)),
+    start:source=>invoke(()=>run(source)),
     receive:data=>invoke(()=>messages.dispatch(self,new MessageEvent("message",{data}))),
     xhr:(raw,bytes)=>invoke(()=>xhr(raw,bytes && new Uint8Array(bytes))),
     stop() {
@@ -64,4 +65,4 @@
       release();
     },
   };
-})
+},{realm:__messageTarget.realm})

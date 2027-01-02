@@ -1,16 +1,7 @@
 // Message data is constructed with the receiving realm’s prototypes.
-globalThis.__installMessaging = (enqueue, dispatch) => {
-  class MessageEvent extends Event {
-    constructor(type, init={}) {
-      super(type,init);
-      this.data = "data" in init ? init.data : null;
-      this.origin = init.origin ?? "";
-      this.source = init.source ?? null;
-      this.ports = [];
-      this.lastEventId = "";
-    }
-  }
-  globalThis.MessageEvent = MessageEvent;
+// Reserve the target prototypes before worker startup so messages can
+// transfer synchronously even while the worker script is pending.
+globalThis.__messageTarget = (() => {
   const views = [DataView, Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array,
     Uint32Array, Int32Array, Float32Array, Float64Array, BigUint64Array, BigInt64Array];
   // A transfer moves the right to attach a particular MediaSource. Each
@@ -27,6 +18,22 @@ globalThis.__installMessaging = (enqueue, dispatch) => {
     return value;
   }
   const realm = {Array,Object,Map,Set,Date,RegExp,Uint8Array,views,handle};
+  return {realm,views,handles};
+})();
+globalThis.__installMessaging = (enqueue, dispatch) => {
+  class MessageEvent extends Event {
+    constructor(type, init={}) {
+      super(type,init);
+      this.data = "data" in init ? init.data : null;
+      this.origin = init.origin ?? "";
+      this.source = init.source ?? null;
+      this.ports = [];
+      this.lastEventId = "";
+    }
+  }
+  globalThis.MessageEvent = MessageEvent;
+  const {realm,views,handles} = __messageTarget;
+  delete globalThis.__messageTarget;
   // Snapshot the graph before
   // detaching any buffers so a failed clone leaves the sender intact.
   function snapshot(value, transfer, target=realm) {
