@@ -341,14 +341,14 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> rquickjs::Result<
                                 source.append_mp3(&bytes, window)?;
                             } else if let Some(codec) = input {
                                 let codec = vibecast_mse::WebmCodecs::from_tokens(&codec)?;
-                                for kid in source.append_webm_to(&kind, codec, &bytes, window)? {
+                                for kid in source.append_webm_to(&kind, codec, bytes, window)? {
                                     events.push(List((
                                         "webm",
                                         TypedArray::new_copy(ctx.clone(), kid).ok()?,
                                     )));
                                 }
                             } else {
-                                for group in source.append_mp4(&kind, &bytes, window)? {
+                                for group in source.append_mp4(&kind, bytes, window)? {
                                     events.push(List((
                                         "cenc",
                                         TypedArray::new_copy(ctx.clone(), group).ok()?,

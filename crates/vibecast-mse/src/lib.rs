@@ -18,6 +18,7 @@ use bytes::{Bytes, BytesMut};
 pub use cenc::CencSample;
 pub use chunks::{ChunkConfig, EncodedChunk};
 use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use symphonia_common::mpeg::audio::{AudioObjectType, AudioSpecificConfig};
@@ -47,6 +48,18 @@ fn standalone_box(kind: &[u8; 4]) -> bool {
         kind,
         b"mfra" | b"pdin" | b"free" | b"skip" | b"meta" | b"uuid"
     )
+}
+
+// A fresh append can give its entire allocation to the parser. Only
+// partial boxes or clusters need to join an existing pending buffer.
+fn enqueue(pending: &mut BytesMut, data: Cow<'_, [u8]>) {
+    if pending.is_empty() {
+        if let Cow::Owned(bytes) = data {
+            *pending = Bytes::from(bytes).into();
+            return;
+        }
+    }
+    pending.extend_from_slice(&data);
 }
 
 enum InputFormat {
@@ -617,14 +630,14 @@ impl Track {
     fn append(
         &mut self,
         kind: &str,
-        data: &[u8],
+        data: Cow<'_, [u8]>,
         window: TimeRange,
         timeline: &mut Timeline,
         used: &mut usize,
         limits: Option<&Mp4Limits>,
     ) -> Option<cenc::InitData> {
         let mut events = cenc::InitData::default();
-        self.pending.extend_from_slice(data);
+        enqueue(&mut self.pending, data);
         loop {
             let input = &self.pending[self.scanned..];
             if input.len() < 8 || (input[..4] == 1u32.to_be_bytes() && input.len() < 16) {
@@ -1063,9 +1076,14 @@ impl Presentation {
 
     /// Return CENC initialization data in encounter order for this append.
     /// Each value contains a complete group of consecutive PSSH boxes.
-    pub fn append_mp4(&self, kind: &str, data: &[u8], window: TimeRange) -> Option<Vec<Vec<u8>>> {
+    pub fn append_mp4<'a>(
+        &self,
+        kind: &str,
+        data: impl Into<Cow<'a, [u8]>>,
+        window: TimeRange,
+    ) -> Option<Vec<Vec<u8>>> {
         Some(
-            self.append_input(kind, data, window, InputFormat::Mp4)?
+            self.append_input(kind, data.into(), window, InputFormat::Mp4)?
                 .groups,
         )
     }
@@ -1079,17 +1097,17 @@ impl Presentation {
     /// A buffer created for an unspecified MP4 track set may have only
     /// video. Keep its shared timeline when changing containers. Return
     /// the WebM ContentEncKeyIDs encountered in this append.
-    pub fn append_webm_to(
+    pub fn append_webm_to<'a>(
         &self,
         kind: &str,
         codec: WebmCodecs,
-        data: &[u8],
+        data: impl Into<Cow<'a, [u8]>>,
         window: TimeRange,
     ) -> Option<Vec<Vec<u8>>> {
         if kind != codec.kind() && !(kind == "mux" && codec.kind() == "video") {
             return None;
         }
-        self.append_input(kind, data, window, InputFormat::Webm(codec))
+        self.append_input(kind, data.into(), window, InputFormat::Webm(codec))
             .map(|events| events.groups)
     }
 
@@ -1097,7 +1115,7 @@ impl Presentation {
     pub fn append_adts(&self, data: &[u8], window: TimeRange) -> Option<()> {
         self.append_input(
             "audio",
-            data,
+            data.into(),
             window,
             InputFormat::MpegAudio(mpeg_audio::Format::Adts),
         )
@@ -1108,7 +1126,7 @@ impl Presentation {
     pub fn append_mp3(&self, data: &[u8], window: TimeRange) -> Option<()> {
         self.append_input(
             "audio",
-            data,
+            data.into(),
             window,
             InputFormat::MpegAudio(mpeg_audio::Format::Mp3),
         )
@@ -1118,7 +1136,7 @@ impl Presentation {
     fn append_input(
         &self,
         kind: &str,
-        data: &[u8],
+        data: Cow<'_, [u8]>,
         window: TimeRange,
         format: InputFormat,
     ) -> Option<cenc::InitData> {
@@ -1129,7 +1147,7 @@ impl Presentation {
     fn append_locked(
         state: &mut State,
         kind: &str,
-        data: &[u8],
+        data: Cow<'_, [u8]>,
         window: TimeRange,
         format: InputFormat,
     ) -> Option<cenc::InitData> {
@@ -1180,7 +1198,7 @@ impl Presentation {
             }
             InputFormat::Webm(codec) => track.append_webm(codec, data, window, timeline, used),
             InputFormat::MpegAudio(format) => track
-                .append_mpeg_audio(format, data, window, timeline, used)
+                .append_mpeg_audio(format, &data, window, timeline, used)
                 .map(|_| Default::default()),
         };
         track.last_growth = track.segments.len().saturating_sub(before);
@@ -2088,6 +2106,35 @@ mod tests {
                 assert!(source.ranges(kind).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn compatible_owned_fragment_keeps_its_allocation_through_dash_reads() {
+        let source = Presentation::default();
+        let mut video = track();
+        video.init.as_mut().unwrap().media_time = 0;
+        source
+            .0
+            .lock()
+            .unwrap()
+            .tracks
+            .insert("video".into(), video);
+        let input = fragment(0);
+        let allocation = input.as_ptr();
+        source
+            .append_mp4(
+                "video",
+                input,
+                TimeRange {
+                    start: 0.,
+                    end: f64::INFINITY,
+                },
+            )
+            .unwrap();
+        let served = source.read("video-0.m4s").unwrap().0;
+        assert_eq!(served, fragment(0));
+        assert_eq!(served.as_ptr(), allocation);
+        assert_eq!(source.read("video-0.m4s").unwrap().0.as_ptr(), allocation);
     }
 
     #[test]

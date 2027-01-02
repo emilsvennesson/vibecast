@@ -442,8 +442,8 @@ fn fragment(
     kid: Option<[u8; 16]>,
 ) -> Option<Bytes> {
     let mut records = Vec::new();
-    let mut data = Vec::new();
-    let mut samples: Vec<TrunEntry> = Vec::new();
+    let mut data = Vec::with_capacity(packets.iter().map(|p| p.data.len()).sum());
+    let mut samples: Vec<TrunEntry> = Vec::with_capacity(packets.len());
     let mut first = None;
     let mut previous = 0;
     for packet in packets {
@@ -504,14 +504,14 @@ impl Track {
     pub(super) fn append_webm(
         &mut self,
         codec: WebmCodecs,
-        data: &[u8],
+        data: super::Cow<'_, [u8]>,
         window: TimeRange,
         timeline: &mut Timeline,
         used: &mut usize,
     ) -> Option<super::cenc::InitData> {
         let mut events = super::cenc::InitData::default();
         let input = self.webm.get_or_insert_with(Input::default);
-        input.pending.extend_from_slice(data);
+        super::enqueue(&mut input.pending, data);
         loop {
             let input = self.webm.as_mut()?;
             let before = input.len();
@@ -540,7 +540,14 @@ impl Track {
                         return None;
                     }
                     *used += bytes.len();
-                    self.append(codec.kind(), &bytes, window, timeline, used, None)?;
+                    self.append(
+                        codec.kind(),
+                        Vec::from(bytes).into(),
+                        window,
+                        timeline,
+                        used,
+                        None,
+                    )?;
                 }
             }
         }
@@ -551,7 +558,7 @@ impl State {
     pub(super) fn append_webm_mux(
         &mut self,
         codec: WebmCodecs,
-        data: &[u8],
+        data: super::Cow<'_, [u8]>,
         window: TimeRange,
     ) -> Option<super::cenc::InitData> {
         if self.mux.is_none() && !self.tracks.is_empty() {
@@ -562,7 +569,7 @@ impl State {
         }
         let mut input = self.webm_mux.take().unwrap_or_default();
         self.used -= input.len();
-        input.pending.extend_from_slice(data);
+        super::enqueue(&mut input.pending, data);
         let result = self.split_webm(&mut input, codec, window);
         if result.is_none() {
             input.abort();

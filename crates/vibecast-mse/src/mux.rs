@@ -14,13 +14,17 @@ pub(super) struct Input {
 }
 
 impl State {
-    pub(super) fn append_mux(&mut self, data: &[u8], window: TimeRange) -> Option<cenc::InitData> {
+    pub(super) fn append_mux(
+        &mut self,
+        data: super::Cow<'_, [u8]>,
+        window: TimeRange,
+    ) -> Option<cenc::InitData> {
         if self.mux.is_none() && !self.tracks.is_empty() {
             return None;
         }
         let mut pending = self.mux.take().unwrap_or_default();
         self.used -= pending.bytes.len();
-        pending.bytes.extend_from_slice(data);
+        super::enqueue(&mut pending.bytes, data);
         let result = self.split_boxes(&mut pending, window);
         if result.is_none() {
             pending = Input::default();

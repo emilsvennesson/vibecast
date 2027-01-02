@@ -205,7 +205,13 @@ impl Presentation {
             }
             bytes.extend_from_slice(&super::trim::encode_fragment(moof, &chunk.data)?);
         }
-        Self::append_locked(&mut state, kind, &bytes, window, super::InputFormat::Mp4)?;
+        Self::append_locked(
+            &mut state,
+            kind,
+            bytes.into(),
+            window,
+            super::InputFormat::Mp4,
+        )?;
         state.tracks.get_mut(kind)?.chunk_sequence = sequence;
         Some(())
     }

@@ -1,7 +1,7 @@
 //! Append windows and coded frame removal for fragmented MP4. Only re-encode the boxes at
 //! the cut boundaries. Compressed samples remain byte-for-byte unchanged.
 use super::{cenc, Bytes, Fragment, Init, TimeRange, Track, LIMIT, MAX_SEGMENTS};
-use mp4_atom::{Codec, Decode, Encode, Header, Mdat, Moof, Tfdt, Tfhd, Traf, Trun, TrunSamples};
+use mp4_atom::{Codec, Decode, Encode, FourCC, Header, Moof, Tfdt, Tfhd, Traf, Trun, TrunSamples};
 
 #[derive(Clone, Copy)]
 pub(super) struct Sample {
@@ -613,10 +613,15 @@ pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
     if bytes.len() != size {
         return None;
     }
-    Mdat {
-        data: data.to_vec(),
+    // Encode the header directly so a borrowed payload doesn't need its
+    // own temporary Mdat allocation before being copied to the output.
+    bytes.reserve_exact(8 + data.len());
+    Header {
+        kind: FourCC::new(b"mdat"),
+        size: Some(data.len()),
     }
     .encode(&mut bytes)
     .ok()?;
+    bytes.extend_from_slice(data);
     Some(bytes.into())
 }
