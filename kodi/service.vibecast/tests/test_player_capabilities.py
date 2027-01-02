@@ -272,6 +272,22 @@ class StreamProtocolTests(unittest.TestCase):
             player._process_deferred_seek()
         player._player.seekTime.assert_called_once_with(15)
 
+    def test_forced_subtitle_is_distinct_from_regular_track_in_same_language(self):
+        player = VibecastService.__new__(VibecastService)
+        player._player = Mock()
+        player._execute_json_rpc = Mock(side_effect=[{}, {
+            "subtitles": [{"index": 3, "language": "sv", "isforced": True},
+                          {"index": 4, "language": "sv", "isforced": False}],
+            "currentsubtitle": {"index": 3}, "subtitleenabled": True,
+        }])
+        media = {"tracks": [{"type": "TEXT", "language": "sv", "trackId": 7}]}
+        player._discover_tracks(media)
+        self.assertEqual(len(media["tracks"]), 2)
+        regular, forced = media["tracks"]
+        self.assertNotIn("roles", regular)
+        self.assertLess(forced["trackId"], 0)
+        self.assertEqual(forced["roles"], ["forced-subtitle"])
+        self.assertEqual(media["activeTrackIds"], [forced["trackId"]])
 
     def test_track_selection_uses_cast_ids_and_per_item_tempo_support(self):
         service = VibecastService.__new__(VibecastService)

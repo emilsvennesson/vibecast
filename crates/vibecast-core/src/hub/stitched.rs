@@ -517,7 +517,7 @@ impl DeviceHub {
             let mut main = stitched.main.clone();
             main.playback_rate = c.playback_rate;
             if c.track_control {
-                main.active_track_ids = Some(c.active_track_ids.clone());
+                main.active_track_ids = Some(c.player_track_ids());
             }
             main
         };

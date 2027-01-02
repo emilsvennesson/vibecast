@@ -193,7 +193,7 @@ test("native session events, rejected updates and release use the attached keys"
   assert.equal(video.mediaKeys,null);
 });
 
-async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {[profile.keySystem]:true}) {
+async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {[profile.keySystem]:true},textTracks = []) {
   const {video,nativeKeys,navigator,adapter} = fixture();
   await adapter.dispose();
   Object.assign(video,{buffered:[],pause() {}});
@@ -215,7 +215,7 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
     attach(element) { this.element = element; }
     getNetworkingEngine() { return null; }
     getVariantTracks() { return []; }
-    getTextTracks() { return []; }
+    getTextTracks() { return textTracks; }
     isTextTrackVisible() { return false; }
     getConfiguration() { return {abr:{enabled:true}}; }
     configure(config) { this.config = config; return true; }
@@ -223,7 +223,7 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
     trickPlay() {}
     load() {
       loads.push({element:this.element,keys:this.element.mediaKeys,
-        parser:this.config.manifest.dash.manifestPreprocessorTXml});
+        parser:this.config.manifest?.dash?.manifestPreprocessorTXml});
     }
   }
   const element = () => Object.assign(new EventTarget(),{
@@ -245,6 +245,18 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
   }
   return {caps:messages[0].player.capabilities,messages,loads,video,nativeKeys,send};
 }
+
+test("forced text and regular subtitles retain distinct Cast IDs",async()=>{
+  const text = [{id:1,language:"sv",forced:true},{id:2,language:"sv"}];
+  const {messages,send} = await registeredPlayer(undefined,{},text);
+  const tracks = [{type:"TEXT",trackId:7,language:"sv"}];
+  const streams = [{url:"https://player.example/film.mpd",contentType:"application/dash+xml"}];
+  await send({type:"load",sessionId:"cast",media:{autoplay:false,tracks,streams}});
+  const report = messages.find(m=>m.type === "tracks");
+  assert.equal(report.tracks.length,2);
+  assert.deepEqual(report.tracks.find(t=>t.trackId<0).roles,["forced-subtitle"]);
+  assert.equal(report.tracks.find(t=>t.trackId===7).roles,undefined);
+});
 
 test("registration reflects bounded codec probes and available key systems",async()=>{
   const {caps} = await registeredPlayer({

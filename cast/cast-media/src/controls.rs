@@ -135,9 +135,14 @@ impl MediaSession {
             || !self.track_control
             || self.queue.current.max(1) != item_id
             || style.as_ref().is_some_and(|s| !s.is_object())
-            || added
-                .iter()
-                .any(|t| t.kind != TrackType::Text || t.track_content_id.is_none())
+            || added.iter().any(|t| {
+                t.kind != TrackType::Text
+                    || t.track_content_id.is_none()
+                    || self
+                        .forced_subtitles
+                        .iter()
+                        .any(|f| f.track_id == t.track_id)
+            })
         {
             return false;
         }
@@ -165,14 +170,50 @@ impl MediaSession {
         changed
     }
 
+    /// Include the manifest's forced subtitle for the active audio language
+    /// only while the user has no regular captions selected.
+    pub fn player_track_ids(&self) -> Vec<i64> {
+        let mut ids = self.active_track_ids.clone();
+        let Some(media) = &self.current_media else {
+            return ids;
+        };
+        if self.forced_subtitles.is_empty() {
+            return ids;
+        }
+        let mut language = None;
+        for track in media.tracks.iter().filter(|t| ids.contains(&t.track_id)) {
+            match track.kind {
+                TrackType::Text => return ids,
+                TrackType::Audio => language = track.language.as_deref(),
+                TrackType::Video => {}
+            }
+        }
+        if let Some(lang) = language.filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("und")) {
+            if let Some(forced) = self.forced_subtitles.iter().find(|t| {
+                t.language
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(lang))
+            }) {
+                ids.push(forced.track_id);
+            }
+        }
+        ids
+    }
+
     /// Update the selectable in-band track list after the player reads the manifest.
-    pub fn report_tracks(&mut self, mut tracks: Vec<Track>, active: Vec<i64>) -> bool {
+    pub fn report_tracks(&mut self, tracks: Vec<Track>, mut active: Vec<i64>) -> bool {
         if !self.track_control || !valid_tracks(&tracks, &active) {
             return false;
         }
         let Some(media) = self.current_media.as_mut() else {
             return false;
         };
+        // A manifest's forced tracks are a decoder choice. Exposing them
+        // in the selectable list would let senders enable them as captions.
+        let (forced, mut tracks): (Vec<_>, Vec<_>) = tracks.into_iter().partition(|t| {
+            t.kind == TrackType::Text && t.roles.iter().any(|r| r == "forced-subtitle")
+        });
+        active.retain(|id| !forced.iter().any(|t| t.track_id == *id));
         // Bridge relay URLs are private to the player. Preserve the sender's
         // original descriptions for tracks it supplied.
         for track in &mut tracks {
@@ -186,9 +227,13 @@ impl MediaSession {
                     .clone_from(&original.track_content_id);
             }
         }
-        if media.tracks == tracks && self.active_track_ids == active {
+        if media.tracks == tracks
+            && self.active_track_ids == active
+            && self.forced_subtitles == forced
+        {
             return false;
         }
+        self.forced_subtitles = forced;
         media.tracks = tracks;
         self.set_track_ids(active);
         true
@@ -200,6 +245,38 @@ mod tests {
     use super::*;
     use crate::{media_command, PlayerState, Volume};
     use serde_json::json;
+
+    #[test]
+    fn forced_tracks_follow_manifest_changes_without_becoming_selectable() {
+        let mut session = MediaSession::new(Volume::default());
+        session.track_control = true;
+        session.current_media = Some(serde_json::from_value(json!({"contentId":"one"})).unwrap());
+        let mut tracks: Vec<Track> = serde_json::from_value(json!([
+            {"trackId":1,"type":"AUDIO","language":"en-US"},
+            {"trackId":2,"type":"TEXT","language":"en-us","roles":["forced-subtitle"]}
+        ]))
+        .unwrap();
+        assert!(session.report_tracks(tracks.clone(), vec![1]));
+        assert_eq!(session.player_track_ids(), [1, 2]);
+        assert!(!session.report_tracks(tracks.clone(), vec![1, 2]));
+        assert_eq!(session.active_track_ids, [1]);
+        assert!(!session.update_tracks(1, &[], Some(vec![1, 2]), None));
+        assert!(!session.report_tracks(tracks.clone(), vec![1, 3]));
+        assert_eq!(session.player_track_ids(), [1, 2]);
+
+        tracks.pop();
+        assert!(session.report_tracks(tracks.clone(), vec![1]));
+        assert_eq!(session.player_track_ids(), [1]);
+        tracks[0].language = Some("und".into());
+        tracks.push(
+            serde_json::from_value(json!({
+                "trackId":2,"type":"TEXT","language":"und","roles":["forced-subtitle"]
+            }))
+            .unwrap(),
+        );
+        assert!(session.report_tracks(tracks, vec![1]));
+        assert_eq!(session.player_track_ids(), [1]);
+    }
 
     #[test]
     fn receiver_track_edits_reject_stale_items_and_roll_back_invalid_selections() {

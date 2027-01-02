@@ -1597,16 +1597,22 @@ class VibecastService:
         ):
             for stream in props.get(streams) or []:
                 language = stream.get("language") or "und"
+                forced = kind == "TEXT" and stream.get("isforced") is True
                 track = next((t for t in tracks if t["type"] == kind
                               and not t.get("trackContentId") and t.get("language") == language
+                              and ("forced-subtitle" in t.get("roles", [])) == forced
                               and t["trackId"] not in self._stream_indices), None)
                 if track is None:
-                    ident = 1
+                    # CAF createTrack() allocates positive IDs from the visible list.
+                    step = -1 if forced else 1
+                    ident = step
                     while ident in used:
-                        ident += 1
+                        ident += step
                     used.add(ident)
                     track = {"type": kind, "trackId": ident, "language": language,
                              "name": stream.get("name") or language}
+                    if forced:
+                        track["roles"] = ["forced-subtitle"]
                     tracks.append(track)
                 self._stream_indices[track["trackId"]] = stream["index"]
                 if (kind == "AUDIO" or props.get("subtitleenabled")) and (

@@ -93,6 +93,7 @@ pub struct MediaSession {
     pub track_control: bool,
     pub active_track_ids: Vec<i64>,
     previous_caption: Option<i64>,
+    forced_subtitles: Vec<Track>,
 }
 
 impl MediaSession {
@@ -122,6 +123,7 @@ impl MediaSession {
             track_control: false,
             active_track_ids: Vec::new(),
             previous_caption: None,
+            forced_subtitles: Vec::new(),
         }
     }
 
@@ -155,6 +157,7 @@ impl MediaSession {
         self.queue = Queue::default();
         self.active_track_ids.clear();
         self.previous_caption = None;
+        self.forced_subtitles.clear();
         self.playback_rate = 1.0;
         self.resolved();
         self.pending = None;
@@ -459,6 +462,7 @@ impl MediaSession {
     fn begin_item(&mut self, load: &LoadRequest) {
         self.generation += 1;
         self.previous_caption = None;
+        self.forced_subtitles.clear();
         self.active_track_ids = load.active_track_ids.clone().unwrap_or_default();
         self.live_seekable_range = None;
         self.buffered_until = None;

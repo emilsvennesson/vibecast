@@ -498,8 +498,18 @@ def respond(ws, origin):
                 ws.send(json.dumps(dict(report, playerState="PLAYING", currentTime=1)))
                 ws.send(json.dumps(dict(report, playerState="IDLE", currentTime=2, idleReason="FINISHED")))
                 continue
+            if hasattr(origin, "forced_commands"):
+                media["tracks"] = [
+                    {"type": "AUDIO", "trackId": 10, "language": "sv"},
+                    {"type": "AUDIO", "trackId": 11, "language": "en"},
+                    {"type": "TEXT", "trackId": -20, "language": "sv", "roles": ["forced-subtitle"]},
+                    {"type": "TEXT", "trackId": -21, "language": "en", "roles": ["forced-subtitle"]},
+                    {"type": "TEXT", "trackId": 22, "language": "en"},
+                ]
+                ws.send(json.dumps(dict(type="tracks", sessionId=cmd["sessionId"],
+                                        loadId=media["loadId"], tracks=media["tracks"], activeTrackIds=[10])))
             for track in media.get("tracks", []):
-                if track["type"] == "TEXT":
+                if track["type"] == "TEXT" and track.get("trackContentId"):
                     with urlopen(track["trackContentId"], timeout=5) as response:
                         assert response.read().startswith(b"WEBVTT")
             window = None
@@ -520,6 +530,8 @@ def respond(ws, origin):
         elif action == "volume" and hasattr(origin, "volume_commands"):
             origin.volume_commands.append([cmd["level"], cmd["muted"]])
         elif action == "tracks":
+            if hasattr(origin, "forced_commands"):
+                origin.forced_commands.append(cmd["activeTrackIds"])
             for track in cmd.get("addedTracks", []):
                 assert not track["trackContentId"].startswith(root)
                 with urlopen(track["trackContentId"], timeout=5) as response:
@@ -1187,7 +1199,7 @@ def exercise_tracks(cast, origin, cast_port, player):
     print("PASS receiver track managers, dynamic captions and sender edits", player or "simulated")
 
 
-def exercise_controls(cast, origin, player):
+def exercise_controls(cast, origin, player, cast_port):
     launch(cast, IDS["default"])
     mc = cast.media_controller
     track = {
@@ -1406,6 +1418,38 @@ def exercise_controls(cast, origin, player):
         volume = status()["volume"]
         assert volume["level"] == 0.4 and not volume["muted"]
     media_request(cast, "SET_VOLUME", "INVALID_REQUEST", volume={"level": 2})
+    if not player:
+        origin.forced_commands = []
+        media_request(cast, "LOAD", autoplay=True, media={
+            "contentUrl": origin.root + origin.media, "contentType": origin.mime,
+            "metadata": {"title": "Forced subtitles"},
+        })
+
+        with connect("127.0.0.1", cast_port) as peer:
+            peer.media_controller.block_until_active(timeout=5)
+
+            def selected(audio, subtitle):
+                wait_for(
+                    "player subtitle selection",
+                    lambda: origin.forced_commands
+                    and set(origin.forced_commands[-1]) == {audio, subtitle},
+                )
+                expected = {audio, 22} if subtitle == 22 else {audio}
+                for current in (status(), media_request(peer, "GET_STATUS")["status"][0]):
+                    assert {t["trackId"] for t in current["media"]["tracks"]} == {10, 11, 22}
+                    assert set(current["activeTrackIds"]) == expected
+
+            selected(10, -20)
+            media_request(cast, "EDIT_TRACKS_INFO", "INVALID_REQUEST", activeTrackIds=[10, -20])
+            media_request(cast, "EDIT_AUDIO_TRACKS", language="EN")
+            selected(11, -21)
+            media_request(peer, "EDIT_TRACKS_INFO", enableTextTracks=True)
+            selected(11, 22)
+            media_request(cast, "EDIT_AUDIO_TRACKS", language="sv")
+            selected(10, 22)
+            media_request(peer, "EDIT_TRACKS_INFO", enableTextTracks=False)
+            selected(10, -20)
+        assert len(origin.forced_commands) == 5
     mc.stop()
     wait_for("stop", lambda: mc.status.player_state == "IDLE")
     print(
@@ -2002,7 +2046,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
     if name == "ads":
         return exercise_ads(cast, origin, player, cast_port)
     if name == "controls":
-        return exercise_controls(cast, origin, player)
+        return exercise_controls(cast, origin, player, cast_port)
     if name == "queue":
         return exercise_queue(cast, origin, player, cast_port)
     app = IDS.get(name, "FACECAFE")

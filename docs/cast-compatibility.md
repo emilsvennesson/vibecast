@@ -641,13 +641,20 @@ They can inspect available tracks, select a single track of each kind, apply
 styles and add HTTP(S) caption files through the active media relay. Updates
 target one media session and queue item. Invalid selections reject the batch.
 
+Shaka and Kodi report forced manifest subtitles using the `forced-subtitle`
+role. The shared session selects the first forced track matching the active
+audio language (case-insensitive, exact tag, excluding unknown language).
+Regular captions take priority. Forced tracks stay out of sender and receiver
+selection lists. The simulated `test controls` checks both senders and the
+player command sequence through language changes and caption toggles.
+
 The `test tracks` receiver adds a WebVTT track after load. The Chrome probe
 checks that the expected cue is active and showing. The Kodi probe checks
 the current subtitle and enabled flag through the player's JSON-RPC API.
 Both observe a second sender hiding captions. The DASH tests also check that
 the origin serves both audio streams. These checks do not compare rendered
 pixels or verify style fidelity. Further work includes role and regional
-language matching, forced captions, persisted preferences, TTML, Kodi style
+language matching, persisted preferences, TTML, Kodi style
 support and changes across periods.
 
 - [Live playback](https://developers.google.com/cast/docs/web_receiver/live)

@@ -1134,7 +1134,7 @@ impl DeviceHub {
                     PlayerCommand::Tracks {
                         added_tracks: vec![],
                         session_id: id.into(),
-                        active_track_ids: coordinator.active_track_ids.clone(),
+                        active_track_ids: coordinator.player_track_ids(),
                         text_track_style: coordinator
                             .current_media
                             .as_ref()
@@ -1520,7 +1520,7 @@ impl DeviceHub {
                 if session.coordinator.track_control
                     && !session.coordinator.active_track_ids.is_empty()
                 {
-                    payload.active_track_ids = Some(session.coordinator.active_track_ids.clone());
+                    payload.active_track_ids = Some(session.coordinator.player_track_ids());
                 }
                 let origin = session.buffer().and_then(|b| b.first().map(|r| r.start));
                 payload.start_time = session.clock.seek(payload.start_time, origin);
@@ -1681,7 +1681,7 @@ impl DeviceHub {
                 let command = PlayerCommand::Tracks {
                     session_id: session_id.clone(),
                     added_tracks,
-                    active_track_ids: c.active_track_ids.clone(),
+                    active_track_ids: c.player_track_ids(),
                     text_track_style,
                 };
                 let response = c.status_response(0);
@@ -2166,8 +2166,25 @@ impl DeviceHub {
                 active_track_ids,
                 ..
             } => {
-                if session.coordinator.report_tracks(tracks, active_track_ids) {
-                    let status = session.coordinator.status_response(0);
+                let c = &mut session.coordinator;
+                if c.report_tracks(tracks, active_track_ids.clone()) {
+                    let selected = c.player_track_ids();
+                    if selected.len() != active_track_ids.len()
+                        || selected.iter().any(|id| !active_track_ids.contains(id))
+                    {
+                        self.player
+                            .send(PlayerCommand::Tracks {
+                                session_id: session_id.clone(),
+                                added_tracks: vec![],
+                                active_track_ids: selected,
+                                text_track_style: c
+                                    .current_media
+                                    .as_ref()
+                                    .and_then(|m| m.text_track_style.clone()),
+                            })
+                            .await;
+                    }
+                    let status = c.status_response(0);
                     self.broadcast(&session_id, ns::MEDIA, &status).await;
                 }
             }

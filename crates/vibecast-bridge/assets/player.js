@@ -711,18 +711,27 @@
     return roles.length ? language + " (" + roles.join(", ") + ")" : language;
   }
 
+  function forcedText(track) {
+    return track.forced === true || track.roles?.includes("forced-subtitle") === true;
+  }
+
   // Map stable Cast IDs to Shaka's per-load variant and text track IDs.
   async function prepareTracks(player, load) {
     const supplied = load.media.tracks || [];
     const tracks = new Map();
     const used = new Set(supplied.map(track => track.trackId));
-    let nextId = 1;
+    // Keep hidden IDs out of the positive range used by CAF createTrack().
+    let nextId = 1, nextForced = -1;
     function bind(type, source, requested) {
       while (used.has(nextId)) nextId++;
+      while (used.has(nextForced)) nextForced--;
       const track = requested || {
-        type, trackId: nextId++, name: source.label || undefined,
+        type, trackId: type === "TEXT" && forcedText(source) ? nextForced-- : nextId++, name: source.label || undefined,
         language: source.language || "und", roles: source.roles || [],
       };
+      if (type === "TEXT" && forcedText(source) && !track.roles?.includes("forced-subtitle")) {
+        track.roles = [...(track.roles || []), "forced-subtitle"];
+      }
       tracks.set(track.trackId, { track, source });
     }
 
@@ -737,6 +746,7 @@
     }
     for (const source of player.getTextTracks()) {
       const match = supplied.find(t => t.type === "TEXT" && !t.trackContentId &&
+        forcedText(t) === forcedText(source) &&
         t.language === source.language && !tracks.has(t.trackId));
       bind("TEXT", source, match);
     }
@@ -863,7 +873,7 @@
     setOptions(audioSelectEl, audioOptions, activeVariant ? audioKey(activeVariant) : "");
     audioControlEl.hidden = audioTracks.size <= 1;
 
-    const textTracks = player.getTextTracks();
+    const textTracks = player.getTextTracks().filter(track => !forcedText(track));
     const activeText = textTracks.find((track) => track.active) || null;
     const textOptions = [{ value: "off", label: "Off" }];
     for (const track of textTracks) {
