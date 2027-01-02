@@ -103,6 +103,20 @@ impl Resolution {
     }
 }
 
+/// Player prediction for a clear MP4 video track at the given bitrate and frame rate.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoDecoding {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub framerate: u32,
+    pub bitrate: u32,
+    pub supported: bool,
+    pub smooth: bool,
+    pub power_efficient: bool,
+}
+
 /// Everything a player reports about what it can play.
 ///
 /// Codec, HDR, and subtitle values use neutral lowercase tokens (e.g. `h264`,
@@ -138,6 +152,8 @@ pub struct PlayerCapabilities {
     pub hdr_video_codecs: std::collections::BTreeMap<String, Vec<String>>,
     /// Frame rates (fps) the player can output.
     pub frame_rates: Vec<u32>,
+    /// Specific decoder predictions, independent of general output frame rates.
+    pub video_decoding: Vec<VideoDecoding>,
     /// Subtitle/timed-text formats the player can render (neutral tokens).
     pub subtitle_formats: Vec<String>,
     /// Maximum HDCP level the output link can enforce (e.g. `"1.4"`, `"2.2"`),
@@ -193,6 +209,7 @@ impl Default for PlayerCapabilities {
             hdr_formats: Vec::new(),
             hdr_video_codecs: Default::default(),
             frame_rates: vec![24, 25, 30, 50, 60],
+            video_decoding: Vec::new(),
             subtitle_formats: Vec::new(),
             hdcp_level: None,
         }

@@ -335,6 +335,22 @@ fn player_capabilities(payload: PlayerCapabilitiesPayload) -> PlayerCapabilities
         hdr_formats: payload.hdr_formats,
         hdr_video_codecs: payload.hdr_video_codecs,
         frame_rates: non_empty_or(payload.frame_rates, default.frame_rates),
+        video_decoding: payload
+            .video_decoding
+            .into_iter()
+            .filter(|probe| probe.codec.len() <= 64 && probe.framerate > 0)
+            .take(64)
+            .map(|probe| vibecast_sdk::VideoDecoding {
+                codec: probe.codec.to_ascii_lowercase(),
+                width: probe.width,
+                height: probe.height,
+                framerate: probe.framerate,
+                bitrate: probe.bitrate,
+                supported: probe.supported,
+                smooth: probe.smooth,
+                power_efficient: probe.power_efficient,
+            })
+            .collect(),
         subtitle_formats: payload.subtitle_formats,
         hdcp_level: payload.hdcp_level,
     }

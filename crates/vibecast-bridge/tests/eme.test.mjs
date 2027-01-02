@@ -233,7 +233,7 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
   const document = {getElementById:id=>id==="video" ? video : element(),
     head:element(),createElement:element,createTextNode:element,querySelectorAll:()=>[]};
   navigator.mediaCapabilities = display.mediaCapabilities;
-  const window = {...display,setTimeout,clearTimeout,document,MediaSource,location:new URL("https://player.example/"),navigator,WebSocket:Socket,
+  const window = {setTimeout,clearTimeout,...display,document,MediaSource,location:new URL("https://player.example/"),navigator,WebSocket:Socket,
     isSecureContext:true,DOMException,atob,btoa,setInterval() {},shaka:{Player,polyfill:{installAll() {}}}};
   window.window = window;
   const player = readFileSync(new URL("../assets/player.js",import.meta.url),"utf8");
@@ -338,6 +338,34 @@ test("forced text and regular subtitles retain distinct Cast IDs",async()=>{
   assert.equal(report.tracks.find(t=>t.trackId===7).roles,undefined);
 });
 
+test("registration preserves separate HD and UHD decoder predictions",async()=>{
+  const {caps} = await registeredPlayer({isTypeSupported:type=>type.includes("avc1")},{},[],{
+    screen:{width:3840,height:2160},
+    mediaCapabilities:{async decodingInfo({video}) {
+      if (video.width===1920 && video.framerate===30) throw Error();
+      const supported = video.width===1920 || video.framerate<=30;
+      return {supported,smooth:video.width===1920,powerEfficient:false};
+    }},
+  });
+  assert.deepEqual(caps.videoDecoding.map(p=>[p.codec,p.width,p.framerate,p.supported,p.smooth]),[
+    ["avc1.64002a",1920,60,true,true],
+    ["avc1.640033",3840,30,true,false],
+    ["avc1.640034",3840,60,false,false],
+  ]);
+  assert.ok(caps.videoDecoding.every(p=>p.bitrate>0 && !p.powerEfficient));
+});
+
+test("a stalled frame-rate query cannot discard completed results or block registration",async()=>{
+  const {caps} = await registeredPlayer({isTypeSupported:type=>type.includes("avc1")},{},[],{
+    setTimeout:fn=>process.nextTick(fn),
+    mediaCapabilities:{async decodingInfo({video}) {
+      if (video.framerate===60) return new Promise(()=>{});
+      return {supported:true,smooth:true,powerEfficient:false};
+    }},
+  });
+  assert.deepEqual(caps.videoDecoding.map(p=>p.framerate),[30]);
+});
+
 test("registration separates HDR formats and ten-bit codecs on a scaled display",async()=>{
   const requests = [];
   const display = {
@@ -356,7 +384,8 @@ test("registration separates HDR formats and ten-bit codecs on a scaled display"
   assert.deepEqual(caps.hdrFormats,["hdr10","hlg"]);
   assert.deepEqual(caps.hdrVideoCodecs,{hdr10:["hvc1"],hlg:["vp09"]});
   assert.ok(requests.length > 0);
-  assert.ok(requests.every(({type,video})=>type==="media-source" && video.colorGamut==="rec2020"));
+  assert.ok(requests.every(({type})=>type==="media-source"));
+  assert.ok(requests.some(({video})=>video.colorGamut==="rec2020"));
 });
 
 test("HDR uses graphics fallback only without video queries and respects MSE support",async()=>{

@@ -3,6 +3,24 @@ const player = context.getPlayerManager();
 const changes = [];
 player.setMessageInterceptor("LOAD",async request=>{
   if (!request.media.customData?.probeHdr) return request;
+  for (const [codec,width,height,framerate,bitrate,supported,smooth] of [
+    ["avc1.64002A",1920,1080,59.94,8000000,true,true],
+    ["avc1.640033",3840,2160,30,20000000,true,false],
+    ["avc1.640034",3840,2160,60,35000000,false,false],
+  ]) {
+    const video = {contentType:`video/mp4; codecs="${codec}"`,width,height,framerate,bitrate};
+    const info = await navigator.mediaCapabilities.decodingInfo({type:"media-source",video});
+    if (context.canDisplayType("video/mp4",codec,width,height,framerate)!==supported ||
+        info.supported!==supported || info.smooth!==smooth || info.powerEfficient!==smooth)
+      throw Error("frame rate");
+    if (info.powerEfficient) {
+      const file = await navigator.mediaCapabilities.decodingInfo({type:"file",video});
+      const other = await navigator.mediaCapabilities.decodingInfo({
+        type:"media-source",video:{...video,bitrate:bitrate*2},
+      });
+      if (file.powerEfficient || other.powerEfficient) throw Error("mismatched prediction");
+    }
+  }
   const results = [];
   for (const [codec,transferFunction] of [
     ["hvc1.2.4.L120","pq"],["hvc1.1.6.L120","pq"],["hvc1.2.4.L120","hlg"],

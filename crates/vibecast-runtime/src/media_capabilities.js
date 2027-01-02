@@ -1,5 +1,5 @@
 // Shared by windows and workers. A query never opens a decoder or CDM.
-globalThis.__installDecodingInfo = ({trackMime,canDisplay,mse,output},NavigatorType,worker) => {
+globalThis.__installDecodingInfo = ({trackMime,canDisplay,videoPrediction,mse,output},NavigatorType,worker) => {
   const caps = JSON.parse(output);
   const hdr = new Set(caps.hdr);
   function choice(value, options) {
@@ -41,7 +41,7 @@ globalThis.__installDecodingInfo = ({trackMime,canDisplay,mse,output},NavigatorT
     const supported = type !== "webrtc" && (kind !== "video" || displaySupports(config,codec)) &&
       canDisplay(mime,undefined,config.width,config.height,config.framerate) &&
       (type !== "media-source" || mse(mime));
-    return {config,supported};
+    return {config,supported,codec,mime};
   }
 
   function displaySupports(video,codec) {
@@ -122,12 +122,21 @@ globalThis.__installDecodingInfo = ({trackMime,canDisplay,mse,output},NavigatorT
       if (this !== instance) throw TypeError("Invalid MediaCapabilities receiver");
       const type = choice(input.type,["file","media-source","webrtc"]);
       const configuration = {type};
-      let supported = true;
+      let supported = true, prediction;
       for (const kind of ["audio","video"]) {
         if (input[kind] === undefined) continue;
         const result = track(input[kind],kind,type);
         configuration[kind] = result.config;
         supported &&= result.supported;
+        // The player sampled clear SDR MSE. File, encrypted and HDR
+        // playback may use an entirely different decoder path.
+        if (kind === "video" && type === "media-source" && result.mime.startsWith("video/mp4;") &&
+            input.keySystemConfiguration === undefined && !result.config.hdrMetadataType &&
+            !result.config.transferFunction && !result.config.colorGamut) {
+          const {width,height,framerate,bitrate} = result.config;
+          prediction = videoPrediction(result.codec,width,height,framerate,bitrate);
+          supported &&= prediction?.supported !== false;
+        }
       }
       const {audio,video} = configuration;
       if (!audio && !video) throw TypeError("No media tracks");
@@ -138,9 +147,9 @@ globalThis.__installDecodingInfo = ({trackMime,canDisplay,mse,output},NavigatorT
         keySystemAccess = await access(keys,configuration);
         supported &&= !!keySystemAccess;
       }
-      // The player advertises frame rates but no energy or dropped-frame forecast.
-      const smooth = supported && (!video || caps.frameRatesKnown);
-      return {configuration,supported,smooth,powerEfficient:false,keySystemAccess:supported ? keySystemAccess : null};
+      const smooth = supported && (prediction?.smooth ?? (!video || caps.frameRatesKnown));
+      const powerEfficient = supported && !!prediction?.powerEfficient;
+      return {configuration,supported,smooth,powerEfficient,keySystemAccess:supported ? keySystemAccess : null};
     }
   }
   __exposeMedia(MediaCapabilities);

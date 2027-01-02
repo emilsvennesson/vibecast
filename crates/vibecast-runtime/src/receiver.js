@@ -685,7 +685,19 @@
   // A legacy player that only reports "hevc" has unspecified profiles.
   const hevcProfiles = (caps.video.includes("hevc-main") ? 1 << 1 : 0) |
     (caps.video.includes("hevc-main10") ? 1 << 2 : 0);
-  function canDisplayType(type, codec, width, height, fps) {
+  // Match a nominal rate and its 1000/1001 broadcast equivalent. A
+  // result for one profile or size cannot establish a global fps limit.
+  function videoPrediction(codec,width,height,fps,bitrate) {
+    if (!fps || !width || !height) return;
+    const id = codec.trim().toLowerCase();
+    return caps.videoDecoding?.find(p=>p.codec === id && p.width === width && p.height === height &&
+      (p.framerate === fps || Math.abs(p.framerate * 1000 / 1001 - fps) < 0.001) &&
+      (bitrate === undefined || p.bitrate === bitrate));
+  }
+  function canDisplayType(type,codec,width,height,fps) {
+    return canDecode(type,codec,width,height,fps,true);
+  }
+  function canDecode(type, codec, width, height, fps, checkPrediction) {
     if (width > caps.width || height > caps.height ||
         (caps.frameRates.length && fps > Math.max(...caps.frameRates))) return false;
     const mime = type.toLowerCase().split(";")[0].trim();
@@ -697,6 +709,8 @@
     if (!requested) return true;
     return requested.split(",").every(c => {
       if (/^iamf[.]/i.test(c.trim()) && !mime.endsWith("/mp4")) return false;
+      if (checkPrediction && mime === "video/mp4" &&
+          videoPrediction(c,width,height,fps)?.supported === false) return false;
       return supportsCodec(c,mime.startsWith("video/"));
     });
   }
@@ -946,7 +960,7 @@
     },
   });
   const decoding = {
-    trackMime:__trackMime,canDisplay:canDisplayType,mse:MediaSource.isTypeSupported.bind(MediaSource),
+    trackMime:__trackMime,canDisplay:canDecode,videoPrediction,mse:MediaSource.isTypeSupported.bind(MediaSource),
     output:JSON.stringify({hdr:caps.hdr,hdrVideoCodecs:caps.hdrVideoCodecs,
       spatial:caps.audio.includes("atmos"),frameRatesKnown:caps.frameRates.length > 0}),
   };

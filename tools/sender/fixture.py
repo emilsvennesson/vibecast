@@ -2916,7 +2916,17 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                                if origin and origin.page == "/vast" else {}),
                             **({"videoCodecs": ["h264", "hevc", "vp9", "av1"],
                                 "hdrFormats": ["hdr10", "hlg"],
-                                "hdrVideoCodecs": {"hdr10": ["hvc1"], "hlg": ["vp09"]}}
+                                "hdrVideoCodecs": {"hdr10": ["hvc1"], "hlg": ["vp09"]},
+                                "maxResolution": {"width": 3840, "height": 2160},
+                                "videoDecoding": [
+                                    dict(codec=codec, width=width, height=height, framerate=fps,
+                                         bitrate=bitrate, supported=supported, smooth=smooth, powerEfficient=smooth)
+                                    for codec, width, height, fps, bitrate, supported, smooth in [
+                                        ("avc1.64002a", 1920, 1080, 60, 8000000, True, True),
+                                        ("avc1.640033", 3840, 2160, 30, 20000000, True, False),
+                                        ("avc1.640034", 3840, 2160, 60, 35000000, False, False),
+                                    ]
+                                ]}
                                if origin and origin.page == "/live" else {}),
                             **({"videoCodecs": ["h264", "vp9", "av1"], "hdrFormats": ["hdr10"],
                                 "hdrVideoCodecs": {"hdr10": ["vp09", "av01"]}}

@@ -399,7 +399,7 @@ async fn prepare(
             "muted":identity.volume.as_ref().map_or(profile.muted, |v| v.muted)},
         "audio":player.audio_codecs, "video":decoder.video_codecs,
         "width":width, "height":height, "frameRates":player.frame_rates, "hdr":player.hdr_formats,
-        "hdrVideoCodecs":player.hdr_video_codecs,
+        "hdrVideoCodecs":player.hdr_video_codecs,"videoDecoding":player.video_decoding,
         "userAgent":profile.user_agent, "language":profile.locale, "device":device, "model":profile.model,
     }).to_string();
     std::thread::Builder::new()

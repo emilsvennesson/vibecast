@@ -292,9 +292,37 @@
     return {width:Math.round(screen.width * ratio),height:Math.round(screen.height * ratio)};
   }
 
-  async function detectHdr() {
-    const media = navigator.mediaCapabilities;
-    if (!window.matchMedia || !media?.decodingInfo) return {};
+  // Capture the browser API before Shaka installs codec-only fallbacks.
+  const decodingInfo = navigator.mediaCapabilities?.decodingInfo?.bind(navigator.mediaCapabilities);
+
+  async function detectDecoding(screen,query) {
+    const queries = [];
+    // AVC, HEVC, VP9 and AV1 levels for HD and UHD at 30 and 60 fps.
+    for (const [width,height,framerate,bitrate,avc,hevc,vp9,av1] of [
+      [1920,1080,30, 6000000,"28",120,40,"08"],
+      [1920,1080,60, 8000000,"2a",123,41,"09"],
+      [3840,2160,30,20000000,"33",150,50,"12"],
+      [3840,2160,60,35000000,"34",153,51,"13"],
+    ]) {
+      if (width > screen.width || height > screen.height) continue;
+      for (const codec of [`avc1.6400${avc}`,`hvc1.1.6.L${hevc}.B0`,`hvc1.2.4.L${hevc}.B0`,
+        `vp09.00.${vp9}.08`,`av01.0.${av1}M.08`]) {
+        const contentType = `video/mp4; codecs="${codec}"`;
+        if (!window.MediaSource?.isTypeSupported?.(contentType)) continue;
+        queries.push({codec,video:{contentType,width,height,framerate,bitrate}});
+      }
+    }
+    const results = await Promise.all(queries.map(async ({codec,video})=>{
+      const {supported,smooth,powerEfficient} = await query(video) ?? {};
+      if (![supported,smooth,powerEfficient].every(value=>typeof value === "boolean")) return;
+      const {width,height,framerate,bitrate} = video;
+      return {codec,width,height,framerate,bitrate,supported,smooth,powerEfficient};
+    }));
+    return results.filter(Boolean);
+  }
+
+  async function detectHdr(query) {
+    if (!window.matchMedia) return {};
     const matches = query => window.matchMedia(query).matches;
     if (!matches("(video-dynamic-range: high)") &&
         (matches("(video-dynamic-range: standard)") || !matches("(dynamic-range: high)"))) return {};
@@ -309,27 +337,38 @@
         bitrate:6000000,framerate:30,colorGamut:"rec2020",
         get transferFunction() { checked = true; return transfer; }};
       if (transfer === "pq") video.hdrMetadataType = "smpteSt2086";
-      try {
-        const result = await media.decodingInfo({type:"media-source",video});
-        return checked && result.supported;
-      } catch {
-        return false;
-      }
+      const result = await query(video);
+      return checked && result?.supported;
     }
     const checks = formats.map(async ([name,transfer]) => {
       const results = await Promise.all(codecs.map(codec=>probe(codec,transfer)));
       return [name,codecs.filter((_,i)=>results[i]).map(codec=>codec.split(".")[0])];
     });
-    // Registration must still proceed if the browser leaves a query pending.
+    return Object.fromEntries((await Promise.all(checks)).filter(([,entries])=>entries.length));
+  }
+
+  async function probeVideo() {
+    const maxResolution = screenResolution();
+    if (!decodingInfo) return {maxResolution,hdrVideoCodecs:{},videoDecoding:[]};
+    // Share one deadline but retain individual probes that finished on time.
     let timer;
+    const deadline = new Promise(resolve=>{ timer = setTimeout(resolve,750); });
+    async function query(video) {
+      try {
+        return await Promise.race([decodingInfo({type:"media-source",video}),deadline]);
+      } catch {
+        return undefined;
+      }
+    }
     try {
-      const results = await Promise.race([Promise.all(checks),
-        new Promise(resolve=>{ timer = setTimeout(()=>resolve([]),750); })]);
-      return Object.fromEntries(results.filter(([,entries])=>entries.length));
+      const [hdrVideoCodecs,videoDecoding] = await Promise.all([
+        detectHdr(query).catch(()=>({})),detectDecoding(maxResolution,query).catch(()=>[]),
+      ]);
+      return {maxResolution,hdrVideoCodecs,videoDecoding};
     } finally { clearTimeout(timer); }
   }
 
-  function buildRegisterFrame(hdrVideoCodecs) {
+  function buildRegisterFrame({hdrVideoCodecs,maxResolution,videoDecoding}) {
     const videoCodecs = detectVideoCodecs();
     return {
       type: "register",
@@ -347,7 +386,8 @@
           videoCodecs,
           ...detectVideoLevels(videoCodecs),
           audioCodecs: detectAudioCodecs(),
-          maxResolution: screenResolution(),
+          maxResolution,
+          videoDecoding,
           hdrFormats: Object.keys(hdrVideoCodecs),
           hdrVideoCodecs,
           frameRates: [24, 25, 30, 50, 60],
@@ -1715,7 +1755,7 @@
   // ---------------------------------------------------------------------------
 
   async function connectWebSocket() {
-    const hdrVideoCodecs = await detectHdr().catch(()=>({}));
+    const video = await probeVideo();
     const url = wsUrl();
     const socket = new WebSocket(url);
     app.ws = socket;
@@ -1733,7 +1773,7 @@
     socket.addEventListener("open", () => {
       pushLog("info", "WebSocket connected: " + url);
       try {
-        socket.send(JSON.stringify(buildRegisterFrame(hdrVideoCodecs)));
+        socket.send(JSON.stringify(buildRegisterFrame(video)));
         reportDisplay();
         document.addEventListener("visibilitychange", reportDisplay);
       } catch (err) {

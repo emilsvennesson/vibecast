@@ -86,7 +86,9 @@ mod error;
 mod license;
 mod types;
 
-pub use capabilities::{DrmCapability, DrmSecurityLevel, Platform, PlayerCapabilities, Resolution};
+pub use capabilities::{
+    DrmCapability, DrmSecurityLevel, Platform, PlayerCapabilities, Resolution, VideoDecoding,
+};
 pub use context::{
     AppContext, NoopSenderChannel, PlaybackController, QueueOperation, ReceiverContext,
     SenderChannel, StatusDelivery, TrackUpdate, VideoPlaybackQuality,

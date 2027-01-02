@@ -1576,12 +1576,29 @@ display does not necessarily run Cast Lite.
 
 Receiver windows and workers can query [MediaCapabilities.decodingInfo](../crates/vibecast-runtime/src/media_capabilities.js)
 for individual audio and video tracks. The same app selects HD SDR, UHD SDR
-and UHD HDR10 in the runtime test. Smoothness is estimated from supported
-formats and reported frame rates. Energy efficiency defaults to false.
-The receiver has no measurements for energy use, channel layouts, sample
-rate limits or sustained bitrate. A positive answer cannot prove playback
-performance. Encrypted queries require a window. Encoding and WebRTC
-remain unsupported.
+and UHD HDR10 in the runtime test. Encrypted queries require a window.
+Encoding and WebRTC remain unsupported.
+
+The browser probes clear MP4 playback through MSE at 1080p and 2160p,
+at 30 and 60 fps, within the reported output size. It checks AVC, HEVC
+Main and Main 10, VP9 and AV1. The optional `videoDecoding` registration
+list carries the browser's [decoding predictions](https://www.w3.org/TR/media-capabilities/#dom-mediacapabilities-decodinginfo)
+for each codec string, resolution, frame rate and bitrate. For example,
+a player can report a supported configuration that it expects to drop
+frames on.
+
+```json
+{"codec":"avc1.640033","width":3840,"height":2160,"framerate":30,"bitrate":20000000,"supported":true,"smooth":false,"powerEfficient":false}
+```
+
+`canDisplayType` uses support at the matching codec, size and nominal
+rate, including the 1000/1001 broadcast equivalent. It has no bitrate
+argument. `decodingInfo` also matches bitrate and uses the reported
+smoothness and efficiency for clear SDR MSE. File, encrypted, HDR and
+unmatched queries retain the general codec and output limits. In those
+cases smoothness is estimated from the frame rate list and efficiency
+defaults to false. These predictions cannot establish actual device power
+use, sustained network throughput or frame drops during playback.
 
 [Browser registration](../crates/vibecast-bridge/assets/player.js) estimates
 output pixels from screen dimensions and the device pixel ratio. Browser
@@ -1591,16 +1608,16 @@ and falls back to `dynamic-range` when the video query is unavailable.
 On a high-range output it probes HDR10 and HLG separately using ten-bit
 HEVC, VP9 and AV1 at 1080p30. Each combination requires both MSE support
 and a positive browser decoding query that reads the transfer function.
-A failed probe omits that combination. Registration falls back to SDR if
-the queries have not completed after 750 ms.
+All video probes share a 750 ms deadline. Failed or pending queries
+are omitted, and the browser reports SDR if no HDR combination succeeds.
 
 Players can restrict individual `hdrFormats` using `hdrVideoCodecs`, for
 example `{"hdr10":["hvc1","hev1"],"hlg":["vp09"]}`. The runtime applies
 these per-format lists to explicit HDR decoding queries in windows and
 workers. A missing list retains the older format-only behavior. These
 probes do not verify active output mode, Dolby Vision, HDR10+ or the
-maximum sustainable frame rate. The browser still reports a fixed frame
-rate list.
+maximum sustainable frame rate. The general browser frame rate list
+remains 24, 25, 30, 50 and 60 fps.
 
 - Align discovery, user agent, screen, device information, canDisplayType,
   canPlayType and MSE type checks. Check codec profile, level, bit depth,

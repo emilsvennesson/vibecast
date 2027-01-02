@@ -355,6 +355,20 @@ pub struct PlayerRegistration {
     pub capabilities: PlayerCapabilitiesPayload,
 }
 
+/// One clear MP4 MediaCapabilities prediction at a specific operating point.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoDecodingPayload {
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub framerate: u32,
+    pub bitrate: u32,
+    pub supported: bool,
+    pub smooth: bool,
+    pub power_efficient: bool,
+}
+
 /// Complete capability profile sent by a player.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -381,6 +395,7 @@ pub struct PlayerCapabilitiesPayload {
     /// Codec sample entries supported for each measured HDR format.
     pub hdr_video_codecs: BTreeMap<String, Vec<String>>,
     pub frame_rates: Vec<u32>,
+    pub video_decoding: Vec<VideoDecodingPayload>,
     pub subtitle_formats: Vec<String>,
     pub hdcp_level: Option<String>,
 }
