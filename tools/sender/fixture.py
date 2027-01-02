@@ -221,6 +221,8 @@ class Origin(BaseHTTPRequestHandler):
             script = self.path[1:].split("?", 1)[0]
             body = b"<script>" + Path(__file__).with_name(script + ".js").read_bytes() + b"</script>"
             if self.path == "/mse-cenc":
+                flags = json.loads(self.headers["cast-device-capabilities"])
+                self.server.cbcs_header = flags.get("is_cbcs_supported")
                 body = getattr(self.server, "wpt_scripts", b"") + body
         elif self.path == "/eme-frame":
             mime = "text/html"
@@ -2859,7 +2861,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
     )
     if dynamic:
         command.append("--live" if origin is None or origin.live_receiver else str(origin.server_port))
-    if not android and origin and origin.page == "/load" and not origin.live_receiver:
+    if not android and origin and origin.page in ("/load", "/mse-cenc") and not origin.live_receiver:
         directory = os.getenv("VIBECAST_FIXTURE_CONFIG_DIR")
         if directory and (path := Path(directory) / "config.toml").is_file():
             origin.profile_config = tomllib.loads(path.read_text())

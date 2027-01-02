@@ -312,13 +312,35 @@ async fn prepare(
     identity: &cast_receiver::LaunchIdentity,
     backend: Option<Arc<dyn vibecast_eme::backend::Backend>>,
 ) -> Result<(Worker, String, Vec<String>)> {
+    let [width, height] = profile
+        .resolution
+        .unwrap_or([player.max_resolution.width, player.max_resolution.height]);
+    let mut device: serde_json::Map<String, Value> =
+        serde_json::from_str(&profile.device_capabilities).map_err(|_| Error::Invalid)?;
+    let mut decoder = player.clone();
+    decoder.max_resolution = vibecast_sdk::Resolution::new(width, height);
+    if let Some(video) = &profile.video_codecs {
+        decoder.video_codecs.clone_from(video);
+    }
+    let eme_profiles = backend
+        .as_ref()
+        .map(|b| b.profiles().to_vec())
+        .unwrap_or_default();
+    let mut header = profile.device_capabilities.clone();
+    if !device.contains_key("is_cbcs_supported")
+        && eme::supports_cbcs(
+            &eme_profiles,
+            &decoder,
+            device.get("display_supported") != Some(&Value::Bool(false)),
+        )
+    {
+        device.insert("is_cbcs_supported".into(), Value::Bool(true));
+        header = serde_json::to_string(&device).map_err(|_| Error::Invalid)?;
+    }
     let mut headers = HeaderMap::new();
     headers.insert(
         "cast-device-capabilities",
-        profile
-            .device_capabilities
-            .parse()
-            .map_err(|_| Error::Invalid)?,
+        header.parse().map_err(|_| Error::Invalid)?,
     );
     let client = Client::builder()
         .user_agent(&profile.user_agent)
@@ -379,16 +401,6 @@ async fn prepare(
         cancelled: cancelled.clone(),
     };
     let handle = tokio::runtime::Handle::current();
-    let [width, height] = profile
-        .resolution
-        .unwrap_or([player.max_resolution.width, player.max_resolution.height]);
-    let device: Value =
-        serde_json::from_str(&profile.device_capabilities).map_err(|_| Error::Invalid)?;
-    let mut decoder = player.clone();
-    decoder.max_resolution = vibecast_sdk::Resolution::new(width, height);
-    if let Some(video) = &profile.video_codecs {
-        decoder.video_codecs.clone_from(video);
-    }
     let capabilities = serde_json::json!({
         "application":{"id":id,"name":name,"sessionId":identity.session_id,
             "launchingSenderId":identity.sender_id,"launchedFrom":"CAST",
@@ -410,10 +422,7 @@ async fn prepare(
                 page,
                 capabilities,
                 decoder: Rc::new(decoder),
-                eme_profiles: backend
-                    .as_ref()
-                    .map(|b| b.profiles().to_vec())
-                    .unwrap_or_default(),
+                eme_profiles,
                 backend,
                 eme: Default::default(),
                 cookies,
@@ -1283,7 +1292,7 @@ fn initialize(host: Rc<Host>, document: ResourceData) -> Result<Page> {
 
 /// Media Capabilities describes one track per dictionary, unlike a muxed
 /// SourceBuffer. Use the same WHATWG MIME parser as EME.
-fn track_mime(content_type: String, kind: String) -> Option<Vec<String>> {
+fn parse_track_mime(content_type: &str, kind: &str) -> Option<data_url::mime::Mime> {
     if content_type.trim_end().ends_with(';') {
         return None;
     }
@@ -1319,6 +1328,11 @@ fn track_mime(content_type: String, kind: String) -> Option<Vec<String>> {
     } else if !media.parameters.is_empty() {
         return None;
     }
+    Some(media)
+}
+
+fn track_mime(content_type: String, kind: String) -> Option<Vec<String>> {
+    let media = parse_track_mime(&content_type, &kind)?;
     let codec = media
         .get_parameter("codecs")
         .unwrap_or("")

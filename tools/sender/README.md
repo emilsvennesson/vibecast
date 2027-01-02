@@ -469,6 +469,11 @@ padding to test delivery without sample records. The simulated player
 checks the DASH scheme, encrypted bytes, decrypted packet hashes and
 frame timestamps before the seek. This uses a test Clear Key backend.
 Real CDM support depends on the selected player's EME profiles.
+The fixture compares the CBCS flag in the receiver page request with
+`getDeviceCapabilities()`. To check an explicit override, point
+`VIBECAST_FIXTURE_CONFIG_DIR` at a directory containing a `config.toml`
+with `is_cbcs_supported = false` under `[cast.device_capabilities]` and
+rerun `mse-cbcs`. Playback should still pass.
 
 For the surround tests, FFmpeg generates a 48 kHz 5.1 tone.
 Packager applies CENC using the public

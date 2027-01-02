@@ -1007,6 +1007,10 @@ def exercise_cenc(cast, origin):
     try:
         wait_for("initialization data", lambda: bool(channel.received))
         assert "encrypted" in channel.received, "missing or incorrect encrypted events"
+        config = getattr(origin, "profile_config", {}).get("cast", {}).get("device_capabilities", {})
+        expected = config.get("is_cbcs_supported", True if origin.cbcs else None)
+        assert origin.cbcs_header is expected, "CBCS device header"
+        assert channel.received["encrypted"].get("cbcs") is expected, "CBCS Cast capability"
         wait_for("encrypted load", lambda: hasattr(origin, "stream"))
         stream = origin.stream
         if not clear_key:

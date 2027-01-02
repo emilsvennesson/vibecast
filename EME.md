@@ -407,6 +407,13 @@ logic with simulated MediaSource and CDM responses. They do not verify
 encrypted HEVC or AV1 decoding on a device.
 Only the codecs returned together by the browser are advertised.
 
+The receiver sets the [Cast CBCS flag](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system#DeviceCapabilities)
+in both the initial HTTP request and the receiver API when a temporary EME
+profile offers `cbcs` for a supported MP4 video codec. With
+`display_supported = false` it checks audio instead. Otherwise the flag
+stays absent unless explicitly configured. The `is_cbcs_supported` override
+affects reporting only. EME still negotiates each profile independently.
+
 For Widevine the adapter also probes the
 [software and hardware robustness levels](https://shaka-project.github.io/shaka-player/docs/api/tutorial-drm-config.html)
 separately. The hardware probe includes software audio, allowing a browser

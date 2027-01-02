@@ -6,6 +6,35 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use vibecast_eme::backend::{Connection, Operation};
 
+// A display needs video support. A speaker can instead use an audio
+// capability. A restricted 1:9 pattern does not imply general CBCS.
+pub(super) fn supports_cbcs(
+    profiles: &[vibecast_eme::Profile],
+    decoder: &vibecast_sdk::PlayerCapabilities,
+    display: bool,
+) -> bool {
+    profiles.iter().any(|profile| {
+        let config = &profile.configuration;
+        let (kind, tracks) = if display {
+            ("video", &config.video_capabilities)
+        } else {
+            ("audio", &config.audio_capabilities)
+        };
+        !profile.key_system.is_empty()
+            && config.session_types.iter().any(|s| s == "temporary")
+            && tracks.iter().any(|track| {
+                track.encryption_scheme.as_deref() == Some("cbcs")
+                    && super::parse_track_mime(&track.content_type, kind).is_some_and(|media| {
+                        media.type_ == kind
+                            && media.subtype == "mp4"
+                            && media
+                                .get_parameter("codecs")
+                                .is_some_and(|codec| decoder.supports_media_codec(codec, display))
+                    })
+            })
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Port {
     connection: OnceCell<Box<dyn Connection>>,
@@ -158,4 +187,24 @@ pub(super) fn install<'js>(
     let install: Function = ctx.eval(include_str!("../eme-access.js"))?;
     install.call::<_, ()>((select, allowed, create))?;
     Ok(())
+}
+
+#[test]
+fn cbcs_requires_a_matching_temporary_mp4_profile() {
+    let mut decoder = vibecast_sdk::PlayerCapabilities::default();
+    let mut profiles: [vibecast_eme::Profile; 1] = serde_json::from_value(serde_json::json!([{
+        "keySystem": "example.fixture",
+        "configuration": {
+            "audioCapabilities": [{"contentType":"audio/mp4; codecs=mp4a.40.2", "encryptionScheme":"cbcs"}],
+            "videoCapabilities": [{"contentType":"video/mp4; codecs=avc1.42E01E", "encryptionScheme":"cbcs-1-9"}]
+        }
+    }])).unwrap();
+    assert!(supports_cbcs(&profiles, &decoder, false));
+    assert!(!supports_cbcs(&profiles, &decoder, true));
+    profiles[0].configuration.video_capabilities[0].encryption_scheme = Some("cbcs".into());
+    assert!(supports_cbcs(&profiles, &decoder, true));
+    decoder.video_codecs.clear();
+    assert!(!supports_cbcs(&profiles, &decoder, true));
+    profiles[0].configuration.session_types = vec!["persistent-license".into()];
+    assert!(!supports_cbcs(&profiles, &decoder, false));
 }

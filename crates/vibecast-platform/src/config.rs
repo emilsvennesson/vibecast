@@ -196,6 +196,9 @@ pub struct CastDeviceCapabilities {
     /// Bluetooth availability, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bluetooth_supported: Option<bool>,
+    /// Override the CBCS flag inferred from the web receiver player's EME profiles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_cbcs_supported: Option<bool>,
     /// Whether this receiver is restricted to Cast Lite.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cast_lite_only: Option<bool>,
@@ -210,6 +213,7 @@ impl Default for CastDeviceCapabilities {
             touch_input_supported: false,
             audio_assistant: None,
             bluetooth_supported: None,
+            is_cbcs_supported: None,
             cast_lite_only: None,
         }
     }
@@ -288,6 +292,7 @@ mod tests {
             touch_input_supported = true
             audio_assistant = false
             bluetooth_supported = true
+            is_cbcs_supported = false
             cast_lite_only = false
             "#,
         )
@@ -297,6 +302,7 @@ mod tests {
         assert_eq!(flags["audio_assistant"], false);
         assert_eq!(flags["bluetooth_supported"], true);
         assert_eq!(flags["cast_lite_only"], false);
+        assert_eq!(flags["is_cbcs_supported"], false);
         assert!(flags.get("is_device_registered").is_none());
         assert_eq!(profile.model, "Test TV");
         assert_eq!(profile.locale, "sv-SE");

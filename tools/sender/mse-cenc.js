@@ -78,7 +78,9 @@ context.addCustomMessageListener(namespace, async event => {
       return;
     }
   }
-  reply("encrypted");
+  const flag = cast.framework.system.DeviceCapabilities.IS_CBCS_SUPPORTED;
+  const cbcs = context.getDeviceCapabilities()[flag];
+  context.sendCustomMessage(namespace, event.senderId, {type:"encrypted", cbcs});
   source.endOfStream();
   video.play().catch(() => {});
 });

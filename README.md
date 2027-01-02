@@ -113,6 +113,10 @@ accepts optional booleans `audio_assistant`, `bluetooth_supported` and
 capability header and receiver JavaScript. An explicit `false` reports
 that the capability is unavailable.
 
+The receiver reports `is_cbcs_supported = true` automatically for compatible
+CBCS player profiles. Set this boolean in `[cast.device_capabilities]` to
+override the reported value. This does not change player DRM support.
+
 For Android builds, use `./gradlew :app:assembleDebug -PdynamicReceivers=true`
 from `android/`. The build flag controls execution. Opted-in builds read the
 Cast profile and preference from `config.toml` in the app's private files
