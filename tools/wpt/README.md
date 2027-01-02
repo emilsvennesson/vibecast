@@ -130,11 +130,15 @@ At the pinned revision the headless run produced the following page counts.
 | --- | ---: | ---: | ---: |
 | Clear Key | 44 | 0 | 1 |
 | DRM | 9 | 31 | 10 |
-| Other EME pages | 4 | 0 | 1 |
+| Other EME pages | 5 | 0 | 0 |
 
-The default permissions-policy test passes its top-level check and waits
-for iframe navigation. Its cross-origin cases also need WPT HTTPS server
-substitutions. The separate feature discovery page runs on loopback.
+Run the five upstream inheritance checks with
+`python3 tools/wpt/mse.py --suite encrypted-media encrypted-media-default-permissions-policy.https.sub.html`.
+The fixture substitutes the second WPT origin with `localhost` on the same
+port as the top-level `127.0.0.1` document. Both are trustworthy loopback
+hosts with distinct origins. The checks cover top-level and same-origin
+access, default cross-origin denial, delegation and explicit denial. They
+verify key system negotiation only. They exercise neither TLS nor CDM playback.
 
 Run
 `python3 tools/wpt/mse.py --suite encrypted-media idlharness.https.html`

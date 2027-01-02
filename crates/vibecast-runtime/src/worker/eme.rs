@@ -64,12 +64,6 @@ pub(super) fn install<'js>(
     fire: Function<'js>,
     allowed: bool,
 ) -> Result<()> {
-    let profiles = host.eme_profiles.clone();
-    let select = Function::new(ctx.clone(), move |system: String, json: String| {
-        let candidates: Vec<vibecast_eme::Configuration> = serde_json::from_str(&json).ok()?;
-        let supported = vibecast_eme::select(&system, &candidates, &profiles).ok()?;
-        serde_json::to_string(&supported).ok()
-    })?;
     let owner = host.clone();
     let send = Function::new(ctx.clone(), move |id: u32, data: String| {
         if !allowed || owner.expired() || owner.eme.disconnected.get() || data.len() > super::MAX {
@@ -114,14 +108,29 @@ pub(super) fn install<'js>(
     let owner = host.clone();
     let receive = Function::new(ctx.clone(), move || owner.eme.response.take())?;
     let sessions: Function = ctx.eval(include_str!("../eme-session.js"))?;
-    install.call::<_, ()>((
-        select,
+    let create: Function = install.call((
         send,
         receive,
         sessions,
         fire,
         allowed && host.backend.is_some(),
-        allowed,
     ))?;
+    install_access(ctx, host, allowed, Some(create))
+}
+
+pub(super) fn install_access<'js>(
+    ctx: &Ctx<'js>,
+    host: &Host,
+    allowed: bool,
+    create: Option<Function<'js>>,
+) -> Result<()> {
+    let profiles = host.eme_profiles.clone();
+    let select = Function::new(ctx.clone(), move |system: String, json: String| {
+        let candidates: Vec<vibecast_eme::Configuration> = serde_json::from_str(&json).ok()?;
+        let supported = vibecast_eme::select(&system, &candidates, &profiles).ok()?;
+        serde_json::to_string(&supported).ok()
+    })?;
+    let install: Function = ctx.eval(include_str!("../eme-access.js"))?;
+    install.call::<_, ()>((select, allowed, create))?;
     Ok(())
 }

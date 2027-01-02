@@ -141,23 +141,41 @@ before reaching the player.
 
 The [Permissions Policy query methods](https://w3c.github.io/webappsec-permissions-policy/#policy)
 expose a snapshot of the allowed origins for this feature. Disabled documents
-and sandboxed frames report an empty list. Modifying the query objects cannot
+and opaque sandboxed frames report an empty list. Modifying the query objects cannot
 grant access. Report-only policies and violation reporting are unsupported.
 
-An [inline sandboxed frame](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-sandbox)
-without `allow-same-origin` has an opaque origin. The [runtime](crates/vibecast-runtime/src/worker/frame.rs)
-runs inline classic scripts only with `allow-scripts`. Each such document
-has a separate QuickJS heap with no receiver module loader, network bridge,
-shared storage or player connection. In a secure context the default
-[encrypted-media policy](https://www.w3.org/TR/encrypted-media-2/#requestmediakeysystemaccess)
-rejects its MediaKeys request with `SecurityError`. No CDM request leaves the frame.
+The [frame loader](crates/vibecast-runtime/src/worker/frame.rs) runs
+`srcdoc` and HTTP(S) documents supplied when an iframe enters the document.
+Each frame has a separate QuickJS heap. Its storage, scripts and global
+objects are private. A [sandboxed frame](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-sandbox)
+requires `allow-scripts` to execute JavaScript. Without `allow-same-origin`
+its origin is opaque and it cannot access storage or encrypted media.
 
-This supports sandboxed `srcdoc` present on insertion and JSON messages.
-Remote frame navigation, same-origin frames, permissions delegation and
-transferable objects across heaps remain unsupported. A receiver can keep
-four scripted frames active, each with a 4 MiB heap and the receiver's
-execution deadline. Source and message batches are limited to 256 KiB.
-Removing a frame or its ancestor discards its pending messages and heap.
+[Permissions inheritance](https://www.w3.org/TR/permissions-policy-1/#algo-define-inherited-policy)
+uses the parent response, the iframe's `allow` attribute and the child
+response. Same-origin documents inherit access by default. Cross-origin
+documents need an explicit container grant such as `allow="encrypted-media"`.
+A grant cannot override a restrictive response header. The container
+reports the inherited permission. The child document also applies its own
+header before negotiating a configuration. A denied request in a secure
+context rejects with `SecurityError`.
+
+Permitted frames can use the [same configuration selection](crates/vibecast-runtime/src/eme-access.js)
+as the receiver to check the selected player's profiles. Only the top-level
+document owns a playback connection. Calling `createMediaKeys()` in a frame
+rejects with `NotSupportedError`. No frame can send commands on the parent
+CDM connection.
+
+Remote frames require HTML. Cross-origin loads require HTTPS or trustworthy
+loopback. The loader accepts inline classic scripts and same-origin external
+JavaScript with a JavaScript MIME type in remote documents. It rejects redirects,
+documents carrying X-Frame-Options or Content-Security-Policy headers and
+external scripts with integrity requirements. It shares the receiver's request
+budget and deadline. Four scripted frames may be active, each with a 4 MiB
+heap. Individual documents, scripts and message batches are limited to
+256 KiB. Frames exchange JSON messages with origin checks. Removal discards
+pending messages and the heap. Navigation after insertion, nested frames,
+shared DOM access and transferable objects across heaps remain unsupported.
 
 ## Direct MediaKeys transport
 

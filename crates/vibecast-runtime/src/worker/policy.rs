@@ -1,12 +1,13 @@
-//! Permissions-Policy for top-level receiver documents. Sandboxed srcdoc
+//! Permissions-Policy for receiver documents and their child frames. Sandboxed srcdoc
 //! frames have opaque origins and never inherit the player's CDM connection.
 use super::{media_url, HeaderMap, Url};
 use sfv::{Dictionary, ListEntry, Parser};
 use url::Position;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MediaPolicy {
     sources: Vec<String>,
+    implicit: bool,
 }
 
 impl MediaPolicy {
@@ -22,6 +23,7 @@ impl MediaPolicy {
         let Some(entry) = dictionary.get("encrypted-media") else {
             return Self {
                 sources: vec![origin],
+                implicit: true,
             };
         };
         let items = match entry {
@@ -35,6 +37,7 @@ impl MediaPolicy {
                 Some("*") => {
                     return Self {
                         sources: vec!["*".into()],
+                        implicit: false,
                     }
                 }
                 Some("self") => origin.clone(),
@@ -49,13 +52,45 @@ impl MediaPolicy {
             };
             sources.push(source);
         }
-        let policy = Self { sources };
+        let policy = Self {
+            sources,
+            implicit: false,
+        };
         // A feature disabled on this document cannot be delegated.
         if policy.allows(page) {
             policy
         } else {
             Self::default()
         }
+    }
+
+    // An absent header permits delegation through the container. An explicit
+    // header restricts which origins the container can authorize.
+    pub fn delegates(&self, parent: &Url, child: &Url, allow: &str) -> bool {
+        if !self.implicit && !self.allows(child) {
+            return false;
+        }
+        let same = parent.origin() == child.origin();
+        for directive in allow.split(';') {
+            let mut fields = directive.split_ascii_whitespace();
+            if fields.next() != Some("encrypted-media") {
+                continue;
+            }
+            let mut fields = fields.peekable();
+            return fields.peek().is_none()
+                || fields.any(|item| match item {
+                    "*" | "'src'" => true,
+                    "'self'" => same,
+                    _ => expression(item).is_some_and(|source| {
+                        Self {
+                            sources: vec![source],
+                            implicit: false,
+                        }
+                        .allows(child)
+                    }),
+                });
+        }
+        same
     }
 
     pub fn enabled(&self) -> bool {
@@ -118,6 +153,34 @@ fn expression(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn child_grants_require_both_container_and_document_permission() {
+        let parent = Url::parse("https://cast.example/").unwrap();
+        let other = Url::parse("https://media.example/").unwrap();
+        let mut headers = HeaderMap::new();
+        let policy = MediaPolicy::from_response(&headers, &parent);
+        assert!(policy.delegates(&parent, &parent, ""));
+        assert!(!policy.delegates(&parent, &parent, "encrypted-media 'none'"));
+        assert!(!policy.delegates(&parent, &other, "camera *"));
+        assert!(!policy.delegates(&parent, &other, "encrypted-media 'self'"));
+        for grant in [
+            "encrypted-media",
+            "encrypted-media 'src'",
+            "camera *; encrypted-media https://media.example",
+        ] {
+            assert!(policy.delegates(&parent, &other, grant));
+        }
+        headers.insert(
+            "permissions-policy",
+            "encrypted-media=(self)".parse().unwrap(),
+        );
+        let restricted = MediaPolicy::from_response(&headers, &parent);
+        assert!(!restricted.delegates(&parent, &other, "encrypted-media *"));
+        headers.insert("permissions-policy", "encrypted-media=()".parse().unwrap());
+        let disabled = MediaPolicy::from_response(&headers, &parent);
+        assert!(!disabled.delegates(&parent, &parent, "encrypted-media"));
+    }
+
     #[test]
     fn encrypted_media_policy_uses_structured_fields_and_origin_boundaries() {
         let page = Url::parse("https://cast.example.org/app").unwrap();

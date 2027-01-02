@@ -1,25 +1,48 @@
-//! Sandboxed srcdoc documents have opaque origins. Keep them off the page's
+//! Isolated child documents. Keep them off the parent's
 //! module loader and CDM connection. Only serialized messages cross heaps.
 use super::{
-    elements, install_primitives, secure_context, Context, Ctx, Error, Function, Host, Html,
-    Result, Runtime, Selector,
+    elements, eme, install_primitives, media_url, policy::MediaPolicy, secure_context, Context,
+    Ctx, Error, Function, Host, Html, Resource, Result, Runtime, Selector, Url,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-const LIMIT: usize = 256 * 1024;
+pub(super) const LIMIT: usize = 256 * 1024;
 
-pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>) -> rquickjs::Result<()> {
+pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>, policy: MediaPolicy) -> rquickjs::Result<()> {
     let frames = RefCell::new(HashMap::<u32, Context>::new());
     let channel = Function::new(
         ctx.clone(),
-        move |id: u32, op: String, data: String| -> Option<String> {
+        move |id: u32, op: String, data: String, allow: String, opaque: bool| -> Option<String> {
             let mut frames = frames.borrow_mut();
-            if data.len() > LIMIT || host.expired() {
+            if data.len() > LIMIT || allow.len() > LIMIT || host.expired() {
                 return None;
             }
             match op.as_str() {
-                "open" if frames.len() < 4 => {
-                    let frame = open(&host, &data).ok()?;
+                "allows" => {
+                    let child = media_url(&data)?;
+                    return Some(
+                        (!opaque && policy.delegates(&host.page, &child, &allow)).to_string(),
+                    );
+                }
+                "open" | "navigate" if frames.len() < 4 => {
+                    let (url, body, mut child_policy) = if op == "navigate" {
+                        let url = media_url(&data)?;
+                        let document = host.fetch(url.clone(), Resource::Frame).ok()?;
+                        (url, document.body, document.media_policy)
+                    } else {
+                        (host.page.clone(), data.clone(), policy.clone())
+                    };
+                    if opaque || !policy.delegates(&host.page, &url, &allow) {
+                        child_policy = MediaPolicy::default();
+                    }
+                    let frame = open(
+                        &host,
+                        &body,
+                        (op == "navigate").then_some(&url),
+                        child_policy,
+                        opaque,
+                    )
+                    .ok()?;
                     frames.insert(id, frame);
                 }
                 "close" => {
@@ -48,7 +71,13 @@ pub(super) fn install(ctx: &Ctx<'_>, host: Rc<Host>) -> rquickjs::Result<()> {
     ctx.eval::<(), _>(include_str!("../frames.js"))
 }
 
-fn open(host: &Rc<Host>, source: &str) -> Result<Context> {
+fn open(
+    host: &Rc<Host>,
+    source: &str,
+    page: Option<&Url>,
+    policy: MediaPolicy,
+    opaque: bool,
+) -> Result<Context> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(4 * 1024 * 1024);
     rt.set_max_stack_size(512 * 1024);
@@ -57,27 +86,49 @@ fn open(host: &Rc<Host>, source: &str) -> Result<Context> {
     let frame = Context::full(&rt)?;
     let document = Html::parse_document(source);
     frame.with(|ctx| -> Result<()> {
-        install_primitives(&ctx, secure_context(&host.page))?;
+        let secure = secure_context(&host.page) && page.is_none_or(secure_context);
+        install_primitives(&ctx, secure)?;
+        let allowed = policy.enabled();
+        policy.install(&ctx)?;
         ctx.globals().set("__elements", elements(&document)?)?;
         ctx.globals()
             .set("__parentOrigin", host.page.origin().ascii_serialization())?;
-        ctx.eval::<(), _>("globalThis.location = {href:'about:srcdoc'}")?;
+        let location = rquickjs::Object::new(ctx.clone())?;
+        location.set("href", page.map_or("about:srcdoc", Url::as_str))?;
+        ctx.globals().set("location", location)?;
+        let origin = if opaque {
+            "null".into()
+        } else {
+            page.unwrap_or(&host.page).origin().ascii_serialization()
+        };
+        ctx.globals().set("origin", origin)?;
         ctx.eval::<(), _>(include_str!("../browser.js"))?;
         ctx.eval::<(), _>(include_str!("../messaging.js"))?;
         ctx.eval::<(), _>(include_str!("frame.js"))?;
+        if secure {
+            eme::install_access(&ctx, host, allowed, None)?;
+        }
         let selector = Selector::parse("script").map_err(|_| Error::Invalid)?;
         for tag in document.select(&selector) {
-            if tag.value().attr("src").is_some()
-                || !matches!(
-                    tag.value().attr("type").unwrap_or(""),
-                    "" | "text/javascript" | "application/javascript"
-                )
-            {
+            if !matches!(
+                tag.value().attr("type").unwrap_or(""),
+                "" | "text/javascript" | "application/javascript"
+            ) {
                 continue;
             }
             let mut options = rquickjs::context::EvalOptions::default();
             options.strict = false;
-            ctx.eval_with_options::<(), _>(tag.text().collect::<String>(), options)?;
+            let script = if let Some(src) = tag.value().attr("src") {
+                let Some(page) = page else { continue };
+                let url = page.join(src).map_err(|_| Error::Invalid)?;
+                if url.origin() != page.origin() || tag.value().attr("integrity").is_some() {
+                    return Err(Error::ScriptOrigin);
+                }
+                host.read(url, Resource::FrameScript)?
+            } else {
+                tag.text().collect::<String>()
+            };
+            ctx.eval_with_options::<(), _>(script, options)?;
             ctx.drain_jobs().map_err(|_| Error::Script)?;
         }
         Ok(())

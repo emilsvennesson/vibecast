@@ -2253,6 +2253,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn frame_negotiation_respects_response_policy_and_never_opens_parent_keys() {
+        struct Profiles(Vec<vibecast_eme::Profile>);
+        impl vibecast_eme::backend::Backend for Profiles {
+            fn profiles(&self) -> &[vibecast_eme::Profile] {
+                &self.0
+            }
+            fn open(&self, _: &str) -> Option<Box<dyn vibecast_eme::backend::Connection>> {
+                panic!("frame must not open the parent playback connection")
+            }
+        }
+        let profile = serde_json::from_value(json!({
+            "keySystem":"org.w3.clearkey",
+            "configuration":{"initDataTypes":["cenc"],
+              "audioCapabilities":[{"contentType":"audio/mp4; codecs=mp4a.40.2","encryptionScheme":"cenc"}],
+              "persistentState":"not-allowed","distinctiveIdentifier":"not-allowed"}
+        })).unwrap();
+        let (server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            localStorage.setItem("private","parent");
+            const results=[];
+            for(const path of ["/allowed","/denied","/blocked"]) {
+              const f=document.createElement("iframe");
+              f.src=path;
+              const response=new Promise(resolve=>{
+                f.onerror=()=>resolve("blocked");
+                if (path!=="/blocked") addEventListener("message",e=>{
+                  if(e.origin===location.origin && e.source===f.contentWindow) resolve(e.data);
+                },{once:true});
+              });
+              document.body.append(f);
+              if(!f.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("container");
+              results.push(await response);
+              f.remove();
+            }
+            r.media.contentUrl="https://cdn.example/"+results.join("-");
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        let page = ResponseTemplate::new(200).set_body_raw(r#"<script>
+          (async()=>{
+            if(localStorage.getItem("private") || typeof cast!=="undefined") return;
+            try {
+              const access=await navigator.requestMediaKeySystemAccess("org.w3.clearkey",[
+                {audioCapabilities:[{contentType:'audio/mp4; codecs="mp4a.40.2"'}]}]);
+              if(access.keySystem!=="org.w3.clearkey") return;
+              await access.createMediaKeys();
+            } catch(e) {
+              parent.postMessage([document.permissionsPolicy.allowsFeature("encrypted-media"),e.name].join("."));
+            }
+          })();
+        </script>"#, "text/html");
+        for (route, response) in [
+            ("/allowed", page.clone()),
+            (
+                "/denied",
+                page.clone()
+                    .insert_header("permissions-policy", "encrypted-media=()"),
+            ),
+            ("/blocked", page.insert_header("x-frame-options", "DENY")),
+        ] {
+            Mock::given(path(route))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let app = resolver
+            .prepare_launch(
+                "ABCDEF01",
+                &Default::default(),
+                &Default::default(),
+                Some(Arc::new(Profiles(vec![profile]))),
+            )
+            .await
+            .unwrap();
+        let media = app
+            .session
+            .resolve_media(&context(), &load("logical"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url().unwrap(),
+            "https://cdn.example/true.NotSupportedError-false.SecurityError-blocked"
+        );
+    }
+
+    #[tokio::test]
     async fn sandboxed_frames_enforce_script_policy_capacity_and_teardown() {
         let (_server, resolver) = fixture(
             r#"

@@ -63,8 +63,15 @@ class Fixture(SimpleHTTPRequestHandler):
         # Match the rewrite in upstream tools/serve/serve.py.
         if self.path == "/resources/WebIDLParser.js":
             self.path = "/resources/webidl2/lib/webidl2.js"
-        if self.path in self.server.wrappers:
-            body = self.server.wrappers[self.path]
+        path = self.path.partition("?")[0]
+        if path in self.server.wrappers:
+            body = self.server.wrappers[path]
+        elif path.endswith(".sub.html") and Path(self.translate_path(path)).is_file():
+            # Use two distinct trustworthy loopback origins for WPT's hosts.
+            body = Path(self.translate_path(path)).read_bytes().replace(
+                b"https://{{domains[www]}}:{{ports[https][0]}}",
+                f"http://localhost:{self.server.server_port}".encode(),
+            )
         elif self.path == "/resources/testdriver-vendor.js":
             # The shell has no viewport or hit testing. Dispatch a click on
             # the connected element and let WPT's bless() run the action.
@@ -92,7 +99,7 @@ class Fixture(SimpleHTTPRequestHandler):
         else:
             return super().do_GET()
         self.send_response(200)
-        self.send_header("Content-Type", "text/html" if self.path.endswith(".html") else "text/javascript")
+        self.send_header("Content-Type", "text/html" if path.endswith(".html") else "text/javascript")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

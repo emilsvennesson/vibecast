@@ -141,6 +141,8 @@ pub(super) fn media_url(raw: &str) -> Option<Url> {
 #[derive(Clone, Copy, PartialEq)]
 enum Resource {
     Document,
+    Frame,
+    FrameScript,
     ClassicScript,
     ServiceWorker,
     Module,
@@ -225,9 +227,24 @@ async fn get(
     if !response.status().is_success() {
         return Err(Error::Fetch);
     }
+    if kind == Resource::Frame {
+        let headers = response.headers();
+        let html = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("text/html"));
+        // Until frame-ancestors and script-src are implemented, fail closed.
+        if !html
+            || headers.contains_key("x-frame-options")
+            || headers.contains_key("content-security-policy")
+        {
+            return Err(Error::ScriptOrigin);
+        }
+    }
     // Only the registry document can declare an external classic script.
     // Require a JavaScript MIME type even without X-Content-Type-Options.
-    if external_script || kind == Resource::ServiceWorker {
+    if external_script || matches!(kind, Resource::ServiceWorker | Resource::FrameScript) {
         let mime = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -248,6 +265,7 @@ async fn get(
         None
     };
     let limit = match kind {
+        Resource::Frame | Resource::FrameScript => frame::LIMIT,
         Resource::ClassicScript | Resource::Module => 4 * 1024 * 1024,
         _ => MAX,
     };
@@ -258,7 +276,7 @@ async fn get(
         }
         body.extend_from_slice(&chunk);
     }
-    let media_policy = if kind == Resource::Document {
+    let media_policy = if matches!(kind, Resource::Document | Resource::Frame) {
         policy::MediaPolicy::from_response(response.headers(), response.url())
     } else {
         Default::default()
@@ -606,6 +624,7 @@ impl Host {
             return Err(Error::Limit);
         }
         if url.origin() != self.page.origin()
+            && !(matches!(kind, Resource::Frame | Resource::FrameScript) && secure_context(&url))
             && !(kind == Resource::ClassicScript
                 && self.page.scheme() == "https"
                 && url.scheme() == "https")
@@ -1104,11 +1123,11 @@ fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
             .set("__capabilities", host.capabilities.as_str())?;
         let elements = elements(&document)?;
         ctx.globals().set("__elements", elements)?;
-        data.media_policy.install(&ctx)?;
+        data.media_policy.clone().install(&ctx)?;
         ctx.eval::<(), _>(include_str!("browser.js"))?;
         ctx.eval::<(), _>(include_str!("fetch.js"))?;
         ctx.eval::<(), _>(include_str!("messaging.js"))?;
-        frame::install(&ctx, host.clone())?;
+        frame::install(&ctx, host.clone(), data.media_policy)?;
         let secure = secure_context(&host.page);
         if secure {
             let scripts = host.clone();

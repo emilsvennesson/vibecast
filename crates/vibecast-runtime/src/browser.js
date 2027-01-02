@@ -162,7 +162,16 @@
   globalThis.dispatchEvent = EventTarget.prototype.dispatchEvent.bind(globalThis);
   let parsed = false;
   let frames;
-  globalThis.__bindFrames = handlers => { frames = handlers; };
+  const framePolicies = new WeakMap();
+  globalThis.__bindFrames = handlers => {
+    frames = handlers;
+    return (node,origin) => {
+      if (!origin) return framePolicies.delete(node);
+      framePolicies.set(node,new PermissionsPolicy(policyToken,[origin],raw=>{
+        try { return new URL(raw).origin === origin; } catch { return false; }
+      }));
+    };
+  };
   class Element extends EventTarget {
     constructor(name, attrs = {}) {
       super();
@@ -310,8 +319,10 @@
   }
   __exposeMedia(PermissionsPolicy);
   globalThis.HTMLIFrameElement = class extends Element {
+    get allow() { return this.getAttribute("allow") ?? ""; }
+    set allow(value) { this.setAttribute("allow",value); }
     #policy = new PermissionsPolicy(policyToken);
-    get permissionsPolicy() { return this.#policy; }
+    get permissionsPolicy() { return framePolicies.get(this) ?? this.#policy; }
   };
   globalThis.Image = class Image extends Element { constructor() { super("img"); } };
   globalThis.MediaError = class MediaError {

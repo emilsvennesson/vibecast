@@ -1,5 +1,5 @@
 // Expose EME only to secure Window contexts. The host owns the profiles.
-((select,send,receive,installSessions,fire,available,allowed) => {
+((send,receive,installSessions,fire,available) => {
   const keysChanged = globalThis.__mediaKeysChanged;
   delete globalThis.__mediaKeysChanged;
   globalThis.__needsMediaKeys = element => available && !attachments.get(element);
@@ -80,7 +80,7 @@
       this.#types = types;
     }
     createSession(sessionType="temporary") {
-      const type = string(sessionType);
+      const type = `${sessionType}`;
       if (!["temporary","persistent-license"].includes(type)) throw TypeError("Invalid session type");
       if (!this.#types.includes(type)) throw fail("NotSupportedError");
       return sessions.create(handles.get(this),type);
@@ -94,9 +94,10 @@
     async getStatusForPolicy(policy={}) {
       const keysId = handles.get(this);
       if (!keysId) throw TypeError("Invalid MediaKeys receiver");
-      const {minHdcpVersion} = dictionary(policy);
+      if (Object(policy) !== policy) throw TypeError("Expected a policy dictionary");
+      const {minHdcpVersion} = policy;
       if (minHdcpVersion === undefined) throw TypeError("Missing output policy");
-      return request({name:"getStatusForPolicy",keysId,minHdcpVersion:string(minHdcpVersion)},"policy");
+      return request({name:"getStatusForPolicy",keysId,minHdcpVersion:`${minHdcpVersion}`},"policy");
     }
   }
   const mediaProperties = {
@@ -129,68 +130,10 @@
     },
   };
   Object.defineProperties(HTMLMediaElement.prototype,Object.getOwnPropertyDescriptors(mediaProperties));
-  class MediaKeySystemAccess {
-    #system;
-    #configuration;
-    constructor(token = null, system, configuration) {
-      if (token !== internal) throw TypeError("Illegal constructor");
-      this.#system = system;
-      this.#configuration = configuration;
-    }
-    get keySystem() { return this.#system; }
-    getConfiguration() { return JSON.parse(this.#configuration); }
-    async createMediaKeys() {
-      const keysId = nextHandle++;
-      await request({name:"createMediaKeys",keysId,keySystem:this.#system,configuration:parse(this.#configuration)});
-      return new MediaKeys(internal,keysId,parse(this.#configuration).sessionTypes);
-    }
-    get [Symbol.toStringTag]() { return "MediaKeySystemAccess"; }
-  }
-  __exposeMedia(MediaKeySystemAccess);
   __exposeMedia(MediaKeys);
-
-  function dictionary(value) {
-    if (value == null) return {};
-    if (Object(value) !== value) throw TypeError("Expected a configuration dictionary");
-    return value;
-  }
-  function sequence(input, convert, fallback = []) {
-    if (input === undefined) return fallback;
-    if (Object(input) !== input || typeof input[Symbol.iterator] !== "function") throw TypeError("Expected an iterable sequence");
-    return Array.from(input,convert);
-  }
-  const string = value => `${value}`;
-  function requirement(value = "optional") {
-    const name = string(value);
-    if (!["required","optional","not-allowed"].includes(name)) throw TypeError("Invalid media keys requirement");
-    return name;
-  }
-  function capability(value) {
-    const {contentType="",encryptionScheme=null,robustness=""} = dictionary(value);
-    return {contentType:string(contentType),robustness:string(robustness),
-      encryptionScheme:encryptionScheme === null ? null : string(encryptionScheme)};
-  }
-  function configuration(value) {
-    const c = dictionary(value);
-    return {
-      audioCapabilities:sequence(c.audioCapabilities,capability),
-      distinctiveIdentifier:requirement(c.distinctiveIdentifier),
-      initDataTypes:sequence(c.initDataTypes,string),
-      label:c.label === undefined ? "" : string(c.label),
-      persistentState:requirement(c.persistentState),
-      sessionTypes:sequence(c.sessionTypes,string,["temporary"]),
-      videoCapabilities:sequence(c.videoCapabilities,capability),
-    };
-  }
-  Navigator.prototype.requestMediaKeySystemAccess = async function requestMediaKeySystemAccess(keySystem, supportedConfigurations) {
-    if (this !== navigator) throw TypeError("Invalid Navigator receiver");
-    if (arguments.length < 2) throw TypeError("Expected a key system and configurations");
-    const system = string(keySystem);
-    const candidates = sequence(supportedConfigurations,configuration);
-    if (!allowed) throw new DOMException("Encrypted media disabled by policy","SecurityError");
-    if (!system || !candidates.length) throw TypeError("Key system and configurations must be nonempty");
-    const selected = select(system,JSON.stringify(candidates));
-    if (!selected) throw new DOMException("Unsupported key system configuration","NotSupportedError");
-    return new MediaKeySystemAccess(internal,system,selected);
+  return async (keySystem,configuration) => {
+    const keysId = nextHandle++;
+    await request({name:"createMediaKeys",keysId,keySystem,configuration});
+    return new MediaKeys(internal,keysId,configuration.sessionTypes);
   };
 })
