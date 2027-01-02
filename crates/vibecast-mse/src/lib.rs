@@ -494,6 +494,21 @@ impl State {
 }
 
 impl Presentation {
+    /// Dimensions of the video at the playhead. Keep the last frame in a
+    /// gap or at EOF and use initialization metadata before the first frame.
+    pub fn video_dimensions(&self, position: f64) -> Option<(u16, u16)> {
+        let state = self.0.lock().ok()?;
+        let track = state.tracks.get("video")?;
+        let init = track.init.as_ref()?;
+        let next = track
+            .segments
+            .partition_point(|(f, _)| f.start as f64 / f64::from(init.scale) <= position);
+        match track.segments.get(next.saturating_sub(1)) {
+            Some((frame, _)) => track.config(frame.init_id)?.dimensions,
+            None => init.dimensions,
+        }
+    }
+
     pub fn ranges(&self, kind: &str) -> Vec<f64> {
         let Ok(state) = self.0.lock() else {
             return Vec::new();
@@ -1107,8 +1122,12 @@ mod tests {
             *used += high.bytes.len();
             tracks.get_mut("video").unwrap().initialize(high, used);
         }
+        assert_eq!(source.video_dimensions(0.), Some((320, 180)));
         assert!(source.remove("video", 0., 1.));
         source.append("video", &fragment(3072)).unwrap();
+        assert_eq!(source.video_dimensions(2.999), Some((320, 180)));
+        assert_eq!(source.video_dimensions(3.), Some((640, 360)));
+        assert_eq!(source.video_dimensions(6.), Some((640, 360)));
         assert_eq!(source.read("video.mp4").unwrap().0.as_ref(), b"init");
         assert_eq!(
             source.read("video-init1.mp4").unwrap().0.as_ref(),
@@ -1118,6 +1137,7 @@ mod tests {
         assert!(source.read("video.mp4").is_none());
         assert_eq!(source.retained_bytes(), 6 + fragment(3072).len());
         source.remove_track("video");
+        assert_eq!(source.video_dimensions(0.), None);
         assert_eq!(source.retained_bytes(), 0);
     }
 

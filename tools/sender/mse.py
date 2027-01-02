@@ -143,6 +143,8 @@ def exercise(cast, origin, player, recover):
             wait_for("receiver append", lambda: bool(channel.received), 12)
             assert "ready" in channel.received, channel.received
             response = channel.received["ready"]
+            if origin.switch:
+                assert response["sizes"] == [[320, 180]], response
             assert response["state"] == ("ended" if last else "open")
             expected = clip_end if clip_end and last else (stop - 1) * 2
             assert abs(response["end"] - expected) < 0.1, response
@@ -282,6 +284,16 @@ def exercise(cast, origin, player, recover):
             assert inspect_mpd(origin, 6, False) == original
         feed(4, 7, True)
         check_timeline(clip_end or 12)
+
+    def check_sizes(expected):
+        channel = send(cast, "urn:x-cast:test.fragments", {"sizes": True})
+        try:
+            wait_for("receiver dimensions", lambda: "sizes" in channel.received)
+            actual = channel.received["sizes"]["sizes"]
+            assert actual == expected, actual
+        finally:
+            cast.unregister_handler(channel)
+
     if player:
         if origin.rolling:
             wait_for("tail of final window", lambda: mc.status.current_time >= 36, 20)
@@ -290,6 +302,8 @@ def exercise(cast, origin, player, recover):
             wait_for("replay through final window", lambda: mc.status.current_time > 37, 15)
         else:
             wait_for("playback across appended fragments", lambda: mc.status.current_time > 9, 20)
+        if origin.switch:
+            check_sizes([[320, 180], [640, 360]])
         if hasattr(origin, "playback_info"):
             decoded = origin.playback_info()
             if origin.switch:
@@ -306,6 +320,12 @@ def exercise(cast, origin, player, recover):
             assert time.monotonic() - started >= 42
     elif origin.switch:
         inspect_switch(origin)
+        sizes = [[320, 180]]
+        for time_s, size in [(8, [640, 360]), (2, [320, 180])]:
+            sizes.append(size)
+            mc.seek(time_s)
+            wait_for("seek across periods", lambda: abs(mc.status.current_time - time_s) < 1)
+            check_sizes(sizes)
         mc.stop()
     else:
         complete = inspect_mpd(origin, 12, True)

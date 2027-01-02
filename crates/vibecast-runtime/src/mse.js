@@ -3,6 +3,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   const lookup = __objectURL, open = __openMedia, append = __appendMedia, end = __endMedia;
   const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
+  const dimensions = __videoDimensions;
+  delete globalThis.__videoDimensions;
   const removeTrack = __removeTrack, removeMedia = __removeMedia, mediaRanges = __mediaRanges;
   for (const key of ["__changeMediaType","__mediaTiming","__removeTrack","__removeMedia","__mediaRanges","__resetMedia","__makeMediaRoom","__objectURL","__openMedia","__appendMedia","__endMedia"]) delete globalThis[key];
   const fire = (target,type) => target.dispatchEvent({type,target});
@@ -24,6 +26,19 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   }
   const last = r => r.end(r.length-1);
   const attached = new WeakMap();
+  const sizes = new WeakMap();
+  Object.defineProperties(HTMLVideoElement.prototype, {
+    videoWidth: {get() { return sizes.get(this)?.[0] ?? 0; }},
+    videoHeight: {get() { return sizes.get(this)?.[1] ?? 0; }},
+  });
+  function resize(el) {
+    const source = attached.get(el);
+    if (!source || !(el instanceof HTMLVideoElement) || !el.readyState) return;
+    const size = dimensions(source.id,el.currentTime) ?? [0,0];
+    if (size[0] === el.videoWidth && size[1] === el.videoHeight) return;
+    sizes.set(el,size);
+    queue(el,"resize");
+  }
   let pending = 0;
   function coversPosition(el,index) {
     const start = el.buffered.start(index);
@@ -70,6 +85,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
   }
   function updateRanges(source, finalDuration) {
+    resize(source.element);
     const tracks = [...source.sourceBuffers];
     for (const b of tracks) b[snapshot] = ranges(mediaRanges(source.id,b.kind));
     source.element.buffered = tracks.every(b => b.buffered.length)
@@ -352,6 +368,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     const old = attached.get(el);
     if (old) {
       attached.delete(el);
+      sizes.delete(el);
       old.readyState = "closed";
       for (const buffer of old.sourceBuffers) buffer[cancel]();
       changeList(old.activeSourceBuffers,0,old.activeSourceBuffers.length);
@@ -404,6 +421,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     const active = attached.get(el);
     if (!active) return;
     el._time = time;
+    if (refill == null) resize(el);
     el.seeking = true;
     if (refill != null) {
       const reopen = active.readyState === "ended";
@@ -431,5 +449,5 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     start(active);
     return true;
   }
-  return {play,seek};
+  return {play,seek,resize};
 };

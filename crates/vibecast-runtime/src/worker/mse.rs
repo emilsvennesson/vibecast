@@ -57,6 +57,15 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
     )?;
     let owner = host.clone();
     ctx.globals().set(
+        "__videoDimensions",
+        Function::new(ctx.clone(), move |id: String, position: f64| {
+            let sources = owner.presentations.borrow();
+            let (width, height) = sources.get(&id)?.video_dimensions(position)?;
+            Some(vec![width, height])
+        })?,
+    )?;
+    let owner = host.clone();
+    ctx.globals().set(
         "__mediaRanges",
         Function::new(ctx.clone(), move |id: String, kind: String| {
             let sources = owner.presentations.borrow();

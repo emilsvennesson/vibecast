@@ -497,6 +497,7 @@
     set(value) {
       if (!Number.isFinite(value) || value < 0) return;
       this._time = value;
+      mediaSource.resize(this);
       if (activeElement === this) player.seek(value);
     },
   });
@@ -539,6 +540,7 @@
     if (!el) return;
     const fire = type => el.dispatchEvent({type,target:el});
     el._time = state.currentTime;
+    mediaSource.resize(el);
     if (state.duration != null) el.duration = state.duration;
     const status = state.playerState;
     if (status === "IDLE") {

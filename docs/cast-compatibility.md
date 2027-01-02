@@ -592,7 +592,12 @@ group metadata at the cut.
 
 `test mse-switch` changes AVC resolution from 320×180 to 640×360 at
 six seconds. The sender checks both resolutions in Chrome and a disposable
-Kodi instance. FFmpeg verifies the timestamps and dimensions of all 288
+Kodi instance. The receiver page exposes `videoWidth` and `videoHeight`
+from the AVC sample description at the playhead. It queues `resize` when
+the dimensions change. The sender checks that buffering a future period
+does not resize the video early and that a simulated seek across the cut
+in either direction selects the right size. FFmpeg verifies the timestamps
+and dimensions of all 288
 video frames and checks for missing or duplicated AAC packets across the
 two periods. The separate `test mse-audio` probe measures rendered audio
 at that boundary in a disposable Kodi 22 container using a private null sink.

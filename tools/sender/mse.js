@@ -1,6 +1,7 @@
 const context = cast.framework.CastReceiverContext.getInstance();
 const namespace = "urn:x-cast:test.fragments";
 let source, buffers, video;
+const sizes = [];
 function update(buffer,action) {
   return new Promise((resolve,reject) => {
     const trace = [];
@@ -47,6 +48,10 @@ context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if (event.data.sizes) {
+      reply({type:"sizes",sizes});
+      return;
+    }
     if (event.data.clip) {
       step = "append window";
       for (const [i,buffer] of buffers.entries()) {
@@ -118,6 +123,8 @@ context.addCustomMessageListener(namespace,async event=>{
     }
     if (!source) {
       video = document.createElement("video");
+      if (video.videoWidth !== 0 || video.videoHeight !== 0) throw Error("initial dimensions");
+      video.onresize = () => sizes.push([video.videoWidth,video.videoHeight]);
       source = new MediaSource();
       expectError("TypeError",()=>source.addSourceBuffer(""));
       expectError("NotSupportedError",()=>source.addSourceBuffer("invalid"));
@@ -243,7 +250,7 @@ context.addCustomMessageListener(namespace,async event=>{
         video.seekable.length !== 1 || video.seekable.start(0) !== 0 ||
         video.seekable.end(0) !== (duration === Infinity ? video.buffered.end(0) : duration))
       throw Error("incorrect duration or seek bounds");
-    reply({type:"ready",start:video.buffered.start(0),end:video.buffered.end(0),state:source.readyState});
+    reply({type:"ready",start:video.buffered.start(0),end:video.buffered.end(0),state:source.readyState,sizes});
   } catch(e) {reply({type:"failure",step,reason:e.message});}
 });
 context.start();
