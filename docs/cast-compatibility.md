@@ -555,6 +555,13 @@ The two-sender fixture checks local HTTP requests for a paused, resumed
 and skipped pre-roll and a naturally completed mid-roll. It also checks
 that tracking URLs stay out of status.
 
+The host expands [`[ADPLAYHEAD]`](https://iabtechlab.com/wp-content/uploads/2019/04/VAST_4.2_final_23April2019.pdf#page=101)
+from the latest confirmed creative position before tracking interception.
+Completion uses the creative duration. Ad tag and tracking requests expand
+[`[TIMESTAMP]` and `[CACHEBUSTING]`](https://iabtechlab.com/wp-content/uploads/2019/04/VAST_4.2_final_23April2019.pdf#page=86)
+at dispatch using UTC and a random eight-digit number. Other macros such as
+`[CONTENTPLAYHEAD]` remain unresolved.
+
 [VAST error URLs](https://iabtechlab.com/wp-content/uploads/2022/09/VAST_4.3.pdf#page=30)
 use the same receiver tracking interceptor and HTTP delivery. The host
 expands `[ERRORCODE]` for XML and required field failures (100, 101),
@@ -572,8 +579,8 @@ resumption, URL privacy and duplicate player reports.
 Still required by the [ad guide](https://developers.google.com/cast/docs/web_receiver/ad_breaks):
 
 - Implement detailed receiver error events and additional tracking macros.
-- Handle duration-based overlap
-  between distinct break positions and codec level constraints.
+- Handle duration-based overlap between distinct break positions and codec
+  level constraints.
 
 ### Tracks and live media
 

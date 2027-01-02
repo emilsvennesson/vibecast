@@ -117,7 +117,7 @@ class Origin(BaseHTTPRequestHandler):
                     <Tracking event="progress" offset="90%">{root}/track/90</Tracking>
                     <Tracking event="progress" offset="00:00:03">{root}/track/unexpected</Tracking>
                     <Tracking event="thirdQuartile">{root}/track/75</Tracking>
-                    <Tracking event="complete">{root}/track/end</Tracking>
+                    <Tracking event="complete">{root}/track/end-[ADPLAYHEAD]</Tracking>
                     <Tracking event="skip">{root}/track/unexpected</Tracking>
                   </TrackingEvents>
                 </Linear></Creative></Creatives></InLine></Ad></VAST></v:VASTAdData></v:AdSource>
@@ -907,7 +907,7 @@ def exercise_vast(cast, origin, player, cast_port, dynamic):
             assert breaks[index]["breakClipIds"] == [f"GENERATED:{index}"]
             if index == 1:
                 assert not breaks[2]["isWatched"]
-            expected.extend(["25", "50", "75", "half-second", "90", "end"])
+            expected.extend(["25", "50", "75", "half-second", "90", "end-00%3A00%3A02.000"])
         session_id = entry["mediaSessionId"]
         origin.pod_attempts.clear()
         media_request(peer, "SEEK", currentTime=47)

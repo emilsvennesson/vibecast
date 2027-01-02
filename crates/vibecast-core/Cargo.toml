@@ -29,6 +29,8 @@ uuid.workspace = true
 regex.workspace = true
 roxmltree.workspace = true
 futures-util.workspace = true
+fastrand.workspace = true
+time.workspace = true
 
 [dev-dependencies]
 cast-proto = { path = "../../cast/cast-proto" }

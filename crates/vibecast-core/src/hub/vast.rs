@@ -94,6 +94,34 @@ impl Errors {
     }
 }
 
+fn request_macros(mut url: String) -> String {
+    if url.contains("[CACHEBUSTING]") {
+        let nonce = fastrand::u32(10_000_000..=99_999_999);
+        url = url.replace("[CACHEBUSTING]", &nonce.to_string());
+    }
+    if url.contains("[TIMESTAMP]") {
+        let now = time::OffsetDateTime::now_utc();
+        if let Ok(stamp) = now.format(&time::format_description::well_known::Rfc3339) {
+            url = url.replace("[TIMESTAMP]", &stamp.replace(':', "%3A"));
+        }
+    }
+    url
+}
+
+fn playhead(urls: &mut [String], position: f64) {
+    for url in urls.iter_mut().filter(|url| url.contains("[ADPLAYHEAD]")) {
+        let ms = (position * 1000.).round() as u64;
+        let clock = format!(
+            "{:02}%3A{:02}%3A{:02}.{:03}",
+            ms / 3_600_000,
+            ms / 60_000 % 60,
+            ms / 1000 % 60,
+            ms % 1000
+        );
+        *url = url.replace("[ADPLAYHEAD]", &clock);
+    }
+}
+
 async fn response(request: &Value) -> Result<String, Failure> {
     if let Some(xml) = request["adsResponse"].as_str() {
         return (xml.len() <= MAX_XML)
@@ -109,6 +137,10 @@ async fn response(request: &Value) -> Result<String, Failure> {
         .redirect(reqwest::redirect::Policy::limited(3))
         .timeout(Duration::from_secs(4))
         .build()?;
+    let url = request_macros(url.to_owned());
+    if !valid_url(&url) {
+        return Err(Failure::Wrapper);
+    }
     let mut res = client.get(url).send().await?.error_for_status()?;
     let mut bytes = vec![];
     while let Some(chunk) = res.chunk().await? {
@@ -384,6 +416,7 @@ pub(super) struct Tracking {
     group: Option<uuid::Uuid>,
     duration: f64,
     last_state: Option<PlayerState>,
+    position: f64,
 }
 
 impl Tracking {
@@ -448,11 +481,14 @@ impl Tracking {
     pub(super) fn playback_failed(self) -> Vec<String> {
         let mut urls = vec![];
         self.errors.report(Failure::Playback, &mut urls);
+        playhead(&mut urls, self.position);
         urls
     }
 
     pub(super) fn skip(&mut self) -> Vec<String> {
-        self.take(|cue| cue == Cue::Skip)
+        let mut urls = self.take(|cue| cue == Cue::Skip);
+        playhead(&mut urls, self.position);
+        urls
     }
 
     // Player reports can repeat or pass through buffering. Only a change
@@ -502,6 +538,8 @@ impl Tracking {
         if finished {
             urls.extend(self.take(|cue| cue == Cue::Complete));
         }
+        self.position = position;
+        playhead(&mut urls, position);
         urls
     }
 }
@@ -519,6 +557,7 @@ pub(super) async fn send(urls: Vec<String>) {
         .for_each_concurrent(4, |url| {
             let client = &client;
             async move {
+                let url = request_macros(url);
                 if valid_url(&url) {
                     let _ = client.get(url).send().await;
                 }
@@ -1275,6 +1314,51 @@ mod tests {
         .unwrap();
         assert_eq!(clips.len(), 1);
         assert_eq!(clips[0].creative["creativeId"], "chosen");
+    }
+
+    #[test]
+    fn tracking_uses_current_ad_time_on_pause_skip_and_error() {
+        let doc = parse(
+            r#"<Linear><TrackingEvents>
+            <Tracking event="pause">https://example.org/pause/[ADPLAYHEAD]</Tracking>
+            <Tracking event="skip">https://example.org/skip/[ADPLAYHEAD]</Tracking>
+            </TrackingEvents><Error>https://example.org/[ERRORCODE]/[ADPLAYHEAD]</Error></Linear>"#,
+        )
+        .unwrap();
+        let mut t = Tracking {
+            duration: 4000.,
+            ..Default::default()
+        };
+        t.collect_linear(doc.root_element(), 0);
+        t.errors.collect(doc.root_element());
+        t.report(PlayerState::Playing, 1., false);
+        assert_eq!(
+            t.report(PlayerState::Paused, 3723.004, false),
+            ["https://example.org/pause/01%3A02%3A03.004"]
+        );
+        assert_eq!(t.skip(), ["https://example.org/skip/01%3A02%3A03.004"]);
+        assert_eq!(
+            t.playback_failed(),
+            ["https://example.org/405/01%3A02%3A03.004"]
+        );
+    }
+
+    #[tokio::test]
+    async fn wrapper_and_tracking_requests_expand_time_and_cache_macros() {
+        use wiremock::{matchers::path_regex, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(path_regex(
+            r"^/[0-9]{8}/[0-9-]+T[0-9]{2}%3A[0-9]{2}%3A[0-9.]+Z$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string(VAST))
+        .expect(2)
+        .mount(&server)
+        .await;
+        let url = format!("{}/[CACHEBUSTING]/[TIMESTAMP]", server.uri());
+        let (ads, _) =
+            resolve_fixture(json!({"adTagUrl":url}), &PlayerCapabilities::default()).await;
+        assert_eq!(ads.len(), 1);
+        send(vec![url]).await;
     }
 
     #[test]
