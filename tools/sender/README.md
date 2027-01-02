@@ -32,7 +32,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test mse-seek` | After three evictions, rewind to four seconds. The app responds to `seeking` by fetching the missing fragments. Verify the new decoder input, event order and stable Cast session on the simulated player, Shaka or desktop Kodi. |
 | `test mse-window` | Generate 40 seconds at 24 Mb/s with FFmpeg to force three evictions. The simulated player checks that the Cast duration remains 40 seconds without a live range, retired URLs return 404 and retained segments remain byte-identical. With `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app`, check the player clock, a backward seek in the final window, elapsed time and natural completion. |
 | `test mse-switch` | Switch from 320×180 at 24 fps to 640×360 at 30 fps with a new MP4 timescale at six seconds. Check both resolutions during playback on Chrome and Kodi. The simulated player verifies two DASH periods, all decoded video timestamps and that every AAC packet occurs once across the boundary. |
-| `test mse-audio` | Measure the same switch using generated noise in an isolated Kodi 22 container. Requires `--kodi-gap` and `--extra meter` (see below). |
+| `test mse-audio` | Measure sample alignment and silence across the same switch with FFmpeg and seeded noise. Requires `--extra meter`. Optional `--kodi-gap` measures rendered output in isolated Kodi 22. |
 | `test mse-mux` | Append AVC and AAC in one fragmented MP4 SourceBuffer and retry the second fragment, then refresh both tracks with `changeType()` at six seconds. Verify DASH tracks, packet timestamps after a negative offset, decoded frames, append windows, removal and seeking with the simulated player. Shaka and Kodi play the 12-second input through a window ending at 11.5 seconds. |
 | `test mse` | Replace buffered video, verify packet hashes and timestamps with the simulated player, then replay video in sequence mode at six seconds while switching to 160 kbps AAC via `changeType()`. Generate separate H.264 and AAC fragments with FFmpeg. A downloaded receiver appends six seconds per track, starts playback, then appends six more seconds and ends the stream. The app removes and restores a middle video fragment before playback on real players. The simulated player checks the gap during playback, stable fragment URLs, decoded frame counts with ffprobe, reopening after end of stream and a Cast seek into the gap. Use `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app` to verify playback past the append boundary and natural completion. Run separately from `--all` because it requires FFmpeg. |
 | `test blob` | A downloaded receiver fetches a WAV, reads a range from its Blob URL and revokes it on load. The sender seeks and checks that a second load fails. The simulated player checks HEAD, ranges and cleanup after STOP. Use `--chrome "$chrome"` or `--kodi /Applications/Kodi.app` for real playback. |
@@ -47,8 +47,24 @@ The MSE scenarios generate DASH. The simulated client checks the MIME
 type, fragment numbering, timescales, presentation origin, final duration
 and the transition from dynamic to static. It feeds the MPD's URLs to
 ffprobe one track at a time, so ffprobe can run without its optional DASH
-demuxer. To test the real players from `tools/sender`, build the fixture
-first and run each scenario separately.
+demuxer.
+
+For a headless audio continuity check, run from `tools/sender`:
+
+```sh
+cargo build --locked -p vibecast-platform --example sender_fixture
+uv run --locked --extra meter sender.py test mse-audio
+```
+
+This fetches the AAC fragments in MPD order and decodes them with one
+continuous FFmpeg decoder using the first initialization segment. The two
+periods have compatible AAC configurations. The meter compares decoded
+samples against the original signal across the six-second boundary.
+A nonzero net sample shift or a quiet run of at least 48 samples at 48 kHz
+fails the check. This exercises the media bytes without a sound device.
+It cannot detect stalls caused by player scheduling or decoder restarts.
+
+To test real players, build the fixture first and run each scenario separately.
 
 ```sh
 cargo build --locked -p vibecast-platform --example sender_fixture

@@ -432,6 +432,7 @@ def inspect_switch(origin):
     configs = []
     clocks = []
     audio = []
+    audio_stream = bytearray()
     for i, period in enumerate(periods):
         start = i * 6
         assert float(period.attrib["start"][2:-1]) == start
@@ -450,7 +451,11 @@ def inspect_switch(origin):
             data = bytearray()
             for name in urls:
                 with urlopen(urljoin(origin.mpd_url, name), timeout=5) as response:
-                    data.extend(response.read())
+                    fragment = response.read()
+                    data.extend(fragment)
+                    # Preserve decoder state across periods with compatible AAC.
+                    if origin.measure_switch and kind == "audio" and (not i or name != urls[0]):
+                        audio_stream.extend(fragment)
             if kind == "audio":
                 packets = json.loads(subprocess.check_output([
                     "ffprobe", "-v", "error", "-show_packets", "-show_entries",
@@ -474,6 +479,9 @@ def inspect_switch(origin):
     # The AAC frame straddling six seconds must be decoded exactly once.
     assert audio[0][-1] == 281 * 1024
     assert audio[0] + audio[1] == list(range(-1024, 12 * 48000, 1024))
+    if origin.measure_switch:
+        import continuity
+        continuity.check_fragments(audio_stream)
 
 
 def count_frames(origin, mpd, starts=None):

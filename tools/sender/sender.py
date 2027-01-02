@@ -193,8 +193,8 @@ def main():
             args.kodi = args.kodi_gap
         if args.scenario in ("gap", "gapless") and (not (args.chrome or args.kodi_gap) or args.cors or args.android):
             parser.error("gap requires --chrome or --kodi-gap without --cors")
-        if args.scenario == "mse-audio" and (not args.kodi_gap or args.cors or args.android):
-            parser.error("mse-audio requires a Docker fixture via --kodi-gap")
+        if args.scenario == "mse-audio" and (args.chrome or (args.kodi and not args.kodi_gap) or args.cors or args.android):
+            parser.error("mse-audio supports headless FFmpeg or --kodi-gap")
         if args.cors and not (args.chrome or args.kodi):
             parser.error("--cors requires --chrome or --kodi")
         if args.force_relay and not args.kodi:
