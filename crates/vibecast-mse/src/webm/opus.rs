@@ -79,12 +79,12 @@ impl Clock {
     ) -> Option<Bytes> {
         // CodecDelay and block timestamps round independently to WebM ticks.
         let tolerance = 2 * u64::from(RATE.div_ceil(self.scale));
-        let mut entries = Vec::new();
-        let mut data = Vec::new();
+        let mut entries = Vec::with_capacity(packets.len());
+        let mut data = Vec::with_capacity(packets.len());
         let mut first = None;
         let mut next = self.next.unwrap_or(0);
         let mut records = Vec::new();
-        let mut packets = packets.into_iter().peekable();
+        let mut packets = packets.iter().peekable();
         while let Some(packet) = packets.next() {
             let pts = packet.pts.get().checked_mul(RATE.into())? / i64::from(self.scale);
             let dts = pts.checked_add(self.skip.into())?;
@@ -134,7 +134,7 @@ impl Clock {
                 flags: Some(0x02000000),
                 cts: None,
             });
-            data.extend_from_slice(payload);
+            data.push(payload);
         }
         let padding = end_padding(cluster, id)?;
         let last = entries.last_mut()?;

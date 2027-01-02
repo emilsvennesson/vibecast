@@ -442,11 +442,11 @@ fn fragment(
     kid: Option<[u8; 16]>,
 ) -> Option<Bytes> {
     let mut records = Vec::new();
-    let mut data = Vec::with_capacity(packets.iter().map(|p| p.data.len()).sum());
+    let mut data = Vec::with_capacity(packets.len());
     let mut samples: Vec<TrunEntry> = Vec::with_capacity(packets.len());
     let mut first = None;
     let mut previous = 0;
-    for packet in packets {
+    for packet in &packets {
         let pts = u64::try_from(packet.pts.get()).ok()?;
         first.get_or_insert(pts);
         if let Some(last) = samples.last_mut() {
@@ -477,7 +477,7 @@ fn fragment(
             flags: Some(if sync { 0x02000000 } else { 0x01010000 }),
             cts: None,
         });
-        data.extend_from_slice(payload);
+        data.push(payload);
     }
     encode(track_id, sequence_number, first?, samples, &data, &records)
 }
@@ -487,7 +487,7 @@ fn encode(
     sequence_number: u32,
     first: u64,
     samples: Vec<TrunEntry>,
-    data: &[u8],
+    data: &[&[u8]],
     records: &[(crate::CencSample, usize)],
 ) -> Option<Bytes> {
     let mut moof = remux::movie_fragment(track_id, sequence_number, first, samples);
@@ -497,7 +497,7 @@ fn encode(
             records.iter().map(|(record, size)| (record, *size)),
         )?;
     }
-    super::trim::encode_fragment(moof, data)
+    super::trim::encode_parts(moof, data)
 }
 
 impl Track {

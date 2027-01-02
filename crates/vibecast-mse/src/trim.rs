@@ -587,7 +587,11 @@ fn piece(
     Some((fragment, encode_fragment(moof, data)?))
 }
 
-pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
+pub(super) fn encode_fragment(moof: Moof, data: &[u8]) -> Option<Bytes> {
+    encode_parts(moof, &[data])
+}
+
+pub(super) fn encode_parts(mut moof: Moof, parts: &[&[u8]]) -> Option<Bytes> {
     // The first trun addresses mdat relative to moof. Subsequent runs follow
     // the previous run's data. Measure with the fixed-width offset present.
     let traf = moof.traf.first_mut()?;
@@ -615,13 +619,16 @@ pub(super) fn encode_fragment(mut moof: Moof, data: &[u8]) -> Option<Bytes> {
     }
     // Encode the header directly so a borrowed payload doesn't need its
     // own temporary Mdat allocation before being copied to the output.
-    bytes.reserve_exact(8 + data.len());
+    let len = parts.iter().map(|part| part.len()).sum::<usize>();
+    bytes.reserve_exact(8 + len);
     Header {
         kind: FourCC::new(b"mdat"),
-        size: Some(data.len()),
+        size: Some(len),
     }
     .encode(&mut bytes)
     .ok()?;
-    bytes.extend_from_slice(data);
+    for part in parts {
+        bytes.extend_from_slice(part);
+    }
     Some(bytes.into())
 }
