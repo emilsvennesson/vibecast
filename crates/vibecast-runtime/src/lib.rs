@@ -847,6 +847,9 @@ mod tests {
         page(&format!("<script>{script}</script>")).await
     }
     async fn page(html: &str) -> (MockServer, Resolver) {
+        receiver_response(ResponseTemplate::new(200).set_body_string(html.to_owned())).await
+    }
+    async fn receiver_response(response: ResponseTemplate) -> (MockServer, Resolver) {
         let server = MockServer::start().await;
         Mock::given(path("/registry"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -855,7 +858,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(path("/receiver"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(html.to_owned()))
+            .respond_with(response)
             .mount(&server)
             .await;
         let resolver = Resolver::loopback(server.address().port());
@@ -2527,6 +2530,75 @@ mod tests {
             let (_server, resolver) = fixture(script).await;
             assert!(resolver.prepare("ABCDEF01", &Default::default()).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn encrypted_media_policy_is_bound_to_each_document_response() {
+        let denied = r#"<script>
+            const feature = "encrypted-media", policy = document.permissionsPolicy;
+            if (policy.allowsFeature(feature) || policy.allowedFeatures().length ||
+                policy.getAllowlistForFeature(feature).length) throw Error("policy");
+            policy.allowsFeature = () => true;
+            const c = cast.framework.CastReceiverContext.getInstance();
+            c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+              try {
+                await navigator.requestMediaKeySystemAccess("org.w3.clearkey",[{}]);
+                throw Error("allowed");
+              } catch(e) { if (e.name !== "SecurityError") throw e; }
+              r.media.contentUrl = "https://cdn.example/clear";
+              return r;
+            });
+            c.start();
+        </script>"#;
+        for navigate in [false, true] {
+            let response = ResponseTemplate::new(200)
+                .insert_header("permissions-policy", "camera=(), encrypted-media=()")
+                .set_body_string(denied);
+            let (_server, resolver) = if navigate {
+                let (server, resolver) = fixture("location.href='/next'").await;
+                Mock::given(path("/next"))
+                    .respond_with(response)
+                    .mount(&server)
+                    .await;
+                (server, resolver)
+            } else {
+                receiver_response(response).await
+            };
+            let app = resolver
+                .prepare("ABCDEF01", &Default::default())
+                .await
+                .unwrap();
+            let media = app
+                .session
+                .resolve_media(&context(), &load("logical"))
+                .await
+                .unwrap();
+            assert_eq!(
+                media.streams[0].source.as_url(),
+                Some("https://cdn.example/clear")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn navigation_replaces_previous_encrypted_media_policy() {
+        let (server,resolver) = receiver_response(ResponseTemplate::new(200)
+            .insert_header("permissions-policy","encrypted-media=()")
+            .set_body_string("<script>if (!document.permissionsPolicy.allowsFeature('encrypted-media')) location.href='/next'</script>")).await;
+        Mock::given(path("/next")).respond_with(ResponseTemplate::new(200)
+            .insert_header("permissions-policy",r#"encrypted-media=(self "https://media.example")"#)
+            .set_body_string(r#"<script>
+              const p=document.permissionsPolicy, feature="encrypted-media";
+              const list=p.getAllowlistForFeature(feature);
+              list.length=0;
+              if (p.allowsFeature(feature) && p.allowsFeature(feature,"https://media.example") &&
+                  !p.allowsFeature(feature,"https://other.example") && p.getAllowlistForFeature(feature).length===2)
+                cast.framework.CastReceiverContext.getInstance().start();
+            </script>"#)).mount(&server).await;
+        resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

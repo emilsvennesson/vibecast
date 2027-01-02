@@ -58,7 +58,12 @@ impl Host {
     }
 }
 
-pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>, fire: Function<'js>) -> Result<()> {
+pub(super) fn install<'js>(
+    ctx: &Ctx<'js>,
+    host: &Rc<Host>,
+    fire: Function<'js>,
+    allowed: bool,
+) -> Result<()> {
     let profiles = host.eme_profiles.clone();
     let select = Function::new(ctx.clone(), move |system: String, json: String| {
         let candidates: Vec<vibecast_eme::Configuration> = serde_json::from_str(&json).ok()?;
@@ -67,7 +72,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>, fire: Function<'js>)
     })?;
     let owner = host.clone();
     let send = Function::new(ctx.clone(), move |id: u32, data: String| {
-        if owner.expired() || owner.eme.disconnected.get() || data.len() > super::MAX {
+        if !allowed || owner.expired() || owner.eme.disconnected.get() || data.len() > super::MAX {
             return false;
         }
         let Ok(operation) = serde_json::from_str::<Operation>(&data) else {
@@ -115,7 +120,8 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>, fire: Function<'js>)
         receive,
         sessions,
         fire,
-        host.backend.is_some(),
+        allowed && host.backend.is_some(),
+        allowed,
     ))?;
     Ok(())
 }

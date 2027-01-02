@@ -123,14 +123,20 @@ samples under the default, including after a cut. Decoding the rotating
 fixture remains incomplete. Hardware output protection also
 remains unverified.
 
-## Default permissions policy and sandboxed document origins
+## Encrypted media permissions and sandboxed document origins
 
-The receiver exposes the [Permissions Policy query methods](https://w3c.github.io/webappsec-permissions-policy/#policy). The supported feature is
-`encrypted-media`. A top-level receiver reports its own origin in the
-allowlist. The iframe element and its sandboxed document report no allowed
-origins. The host enforces isolation independently of these JavaScript
-objects. This covers the default policy only. Response header directives
-and iframe delegation are unsupported.
+On each top-level load or navigation the runtime parses the final response's
+`Permissions-Policy` header with [sfv](https://docs.rs/sfv/0.15.0/sfv/).
+The `encrypted-media` feature defaults to `self`. Supported entries include
+`*`, `self`, HTTP(S) schemes and quoted HTTP(S) origins with optional
+subdomain and port wildcards. With `encrypted-media=()` or an allowlist
+excluding the document, key system requests reject with `SecurityError`
+before reaching the player.
+
+The [Permissions Policy query methods](https://w3c.github.io/webappsec-permissions-policy/#policy)
+expose a snapshot of the allowed origins for this feature. Disabled documents
+and sandboxed frames report an empty list. Modifying the query objects cannot
+grant access. Report-only policies and violation reporting are unsupported.
 
 An [inline sandboxed frame](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#attr-iframe-sandbox)
 without `allow-same-origin` has an opaque origin. The [runtime](crates/vibecast-runtime/src/worker/frame.rs)

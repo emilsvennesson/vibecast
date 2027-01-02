@@ -138,9 +138,10 @@ class Origin(BaseHTTPRequestHandler):
         elif self.path == "/direct":
             mime = "text/html"
             body = b"<script>cast.framework.CastReceiverContext.getInstance().start()</script>"
-        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse", "/mse-cenc", "/eme"):
+        elif self.path in ("/load", "/cloud", "/ads", "/vast", "/tracks", "/live", "/stitched", "/blob", "/mse", "/mse-cenc", "/eme", "/eme?enabled"):
             mime = "text/html"
-            body = b"<script>" + Path(__file__).with_name(self.path[1:] + ".js").read_bytes() + b"</script>"
+            script = self.path[1:].split("?", 1)[0]
+            body = b"<script>" + Path(__file__).with_name(script + ".js").read_bytes() + b"</script>"
             if self.path == "/mse-cenc":
                 body = getattr(self.server, "wpt_scripts", b"") + body
         elif self.path == "/broken":
@@ -301,6 +302,10 @@ class Origin(BaseHTTPRequestHandler):
                 end = min(int(match[2] or len(body) - 1), len(body) - 1)
                 body = body[start : end + 1]
         self.send_response(status)
+        if self.path == "/eme":
+            self.send_header("Permissions-Policy", "encrypted-media=()")
+        elif self.path == "/eme?enabled":
+            self.send_header("Permissions-Policy", "encrypted-media=(self)")
         if self.path.startswith("/hook-"):
             self.send_header("X-Encoded", "1")
         if self.path == "/intercepted.mpd":

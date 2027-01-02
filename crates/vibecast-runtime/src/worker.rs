@@ -6,6 +6,7 @@ mod dedicated;
 mod eme;
 mod frame;
 mod mse;
+mod policy;
 #[cfg(test)]
 mod wpt;
 mod xhr;
@@ -205,12 +206,19 @@ async fn preflight(
     Ok(())
 }
 
+#[derive(Default)]
+struct ResourceData {
+    body: String,
+    expiry: Option<Instant>,
+    media_policy: policy::MediaPolicy,
+}
+
 async fn get(
     client: &Client,
     url: Url,
     origin: Option<&Url>,
     kind: Resource,
-) -> Result<(String, Option<Instant>)> {
+) -> Result<ResourceData> {
     let external_script =
         kind == Resource::ClassicScript && origin.is_some_and(|page| page.origin() != url.origin());
     let mut response = client.get(url).send().await.map_err(|_| Error::Fetch)?;
@@ -250,7 +258,16 @@ async fn get(
         }
         body.extend_from_slice(&chunk);
     }
-    Ok((String::from_utf8(body).map_err(|_| Error::Invalid)?, expiry))
+    let media_policy = if kind == Resource::Document {
+        policy::MediaPolicy::from_response(response.headers(), response.url())
+    } else {
+        Default::default()
+    };
+    Ok(ResourceData {
+        body: String::from_utf8(body).map_err(|_| Error::Invalid)?,
+        expiry,
+        media_policy,
+    })
 }
 
 pub(super) async fn start(
@@ -305,7 +322,9 @@ async fn prepare(
         ("at", "1"),
         ("a", id),
     ]);
-    let (body, _) = get(&client, lookup.clone(), None, Resource::Document).await?;
+    let body = get(&client, lookup.clone(), None, Resource::Document)
+        .await?
+        .body;
     let app: Value = serde_json::from_str(body.trim_start().trim_start_matches(")]}'").trim())
         .map_err(|_| Error::Invalid)?;
     if !app["app_id"]
@@ -327,7 +346,7 @@ async fn prepare(
         .chars()
         .take(100)
         .collect();
-    let (html, _) = get(&client, page.clone(), None, Resource::Document).await?;
+    let document = get(&client, page.clone(), None, Resource::Document).await?;
     let (send, mut jobs) = mpsc::channel::<Job>(8);
     let (ready, rx) = oneshot::channel();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -382,7 +401,7 @@ async fn prepare(
                 deadline: Cell::new(Instant::now() + TIME),
                 requests: Default::default(),
             });
-            let (host, page, names) = match navigate(host, html) {
+            let (host, page, names) = match navigate(host, document) {
                 Ok(v) => v,
                 Err(e) => {
                     let _ = ready.send(Err(e));
@@ -573,6 +592,9 @@ impl Host {
         self.cancelled.load(Ordering::Relaxed) || Instant::now() >= self.deadline.get()
     }
     fn read(&self, url: Url, kind: Resource) -> Result<String> {
+        Ok(self.fetch(url, kind)?.body)
+    }
+    fn fetch(&self, url: Url, kind: Resource) -> Result<ResourceData> {
         if self.expired() {
             return Err(Error::Limit);
         }
@@ -588,11 +610,14 @@ impl Host {
         }
         if matches!(kind, Resource::ClassicScript | Resource::Module) {
             if let Some(script) = self.scripts.borrow().get(&url) {
-                return Ok(script);
+                return Ok(ResourceData {
+                    body: script,
+                    ..Default::default()
+                });
             }
         }
         charge(&self.requests.borrow(), 1)?;
-        let (body, expiry) = self.handle.block_on(async {
+        let data = self.handle.block_on(async {
             tokio::time::timeout_at(
                 self.deadline.get().into(),
                 get(&self.client, url.clone(), Some(&self.page), kind),
@@ -600,12 +625,12 @@ impl Host {
             .await
             .map_err(|_| Error::Limit)?
         })?;
-        if let Some(expiry) = expiry {
+        if let Some(expiry) = data.expiry {
             self.scripts
                 .borrow_mut()
-                .store(url, expiry, body.len(), body.clone());
+                .store(url, expiry, data.body.len(), data.body.clone());
         }
-        Ok(body)
+        Ok(data)
     }
 }
 
@@ -648,11 +673,14 @@ struct Page {
     location: Url,
 }
 
-fn navigate(mut host: Rc<Host>, mut html: String) -> Result<(Rc<Host>, Page, Vec<String>)> {
+fn navigate(
+    mut host: Rc<Host>,
+    mut document: ResourceData,
+) -> Result<(Rc<Host>, Page, Vec<String>)> {
     // Landing pages sometimes select a version by assigning location.href.
     // Always discard the old JS realm before evaluating a new document.
     for hop in 0..=3 {
-        let page = initialize(host.clone(), &html)?;
+        let page = initialize(host.clone(), document)?;
         if page.location == host.page {
             let names = page
                 .context
@@ -672,7 +700,7 @@ fn navigate(mut host: Rc<Host>, mut html: String) -> Result<(Rc<Host>, Page, Vec
         if hop == 3 {
             return Err(Error::Limit);
         }
-        html = host.read(page.location.clone(), Resource::Document)?;
+        document = host.fetch(page.location.clone(), Resource::Document)?;
         host = Rc::new(Host {
             page: page.location,
             capabilities: host.capabilities.clone(),
@@ -1021,7 +1049,7 @@ fn eme_requires_a_secure_document_or_loopback() {
     }
 }
 
-fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
+fn load_document(host: Rc<Host>, data: ResourceData) -> Result<Page> {
     let rt = Runtime::new()?;
     rt.set_memory_limit(64 * 1024 * 1024);
     rt.set_max_stack_size(2 * 1024 * 1024);
@@ -1029,7 +1057,8 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
     rt.set_interrupt_handler(Some(Box::new(move || guard.expired())));
     rt.set_loader(Imports(host.clone()), Imports(host.clone()));
     let context = Context::full(&rt)?;
-    let document = Html::parse_document(html);
+    let document = Html::parse_document(&data.body);
+    let allowed = data.media_policy.enabled();
     let provision = context.with(|ctx| -> Result<_> {
         let location = rquickjs::Object::new(ctx.clone())?;
         location.set("href", host.page.as_str())?;
@@ -1040,6 +1069,7 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
             .set("__capabilities", host.capabilities.as_str())?;
         let elements = elements(&document)?;
         ctx.globals().set("__elements", elements)?;
+        data.media_policy.install(&ctx)?;
         ctx.eval::<(), _>(include_str!("browser.js"))?;
         ctx.eval::<(), _>(include_str!("fetch.js"))?;
         ctx.eval::<(), _>(include_str!("messaging.js"))?;
@@ -1069,7 +1099,7 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
         let fire: Function = ctx.globals().get("__fireEvent")?;
         let provide: Function = ctx.eval(include_str!("receiver.js"))?;
         if secure {
-            eme::install(&ctx, &host, fire)?;
+            eme::install(&ctx, &host, fire, allowed)?;
         }
         ctx.globals().remove("__exposeMedia")?;
         ctx.globals().remove("__mediaBytes")?;
@@ -1136,8 +1166,8 @@ fn load_document(host: Rc<Host>, html: &str) -> Result<Page> {
     Ok(page)
 }
 
-fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
-    let mut page = load_document(host.clone(), html)?;
+fn initialize(host: Rc<Host>, document: ResourceData) -> Result<Page> {
+    let mut page = load_document(host.clone(), document)?;
     // Network chunks have arbitrary sizes. Bound bootstrap by the launch
     // deadline and byte budget, not by the number of callback events.
     while !host.expired() {

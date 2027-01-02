@@ -288,29 +288,29 @@
   // executes are sandboxed srcdoc frames with opaque origins.
   const policyToken = Symbol();
   class PermissionsPolicy {
-    #origin;
-    constructor(token = null,origin) {
+    #origins;
+    #allows;
+    constructor(token = null,origins=[],allows=null) {
       if (token !== policyToken) throw TypeError("Illegal constructor");
-      this.#origin = origin;
+      this.#origins = origins;
+      this.#allows = allows;
     }
     features() { return ["encrypted-media"]; }
     allowsFeature(feature,origin = undefined) {
       if (!arguments.length) throw TypeError("Missing feature");
-      if (String(feature) !== "encrypted-media" || this.#origin === "null") return false;
-      if (origin === undefined) return true;
-      try { return new URL(origin).origin === this.#origin; }
-      catch { return false; }
+      if (String(feature) !== "encrypted-media" || !this.#origins.length) return false;
+      return origin === undefined || this.#allows(String(origin));
     }
     allowedFeatures() { return this.features().filter(name=>this.allowsFeature(name)); }
     getAllowlistForFeature(feature) {
       if (!arguments.length) throw TypeError("Missing feature");
-      return this.allowsFeature(feature) ? [this.#origin] : [];
+      return this.allowsFeature(feature) ? this.#origins.slice() : [];
     }
     get [Symbol.toStringTag]() { return "PermissionsPolicy"; }
   }
   __exposeMedia(PermissionsPolicy);
   globalThis.HTMLIFrameElement = class extends Element {
-    #policy = new PermissionsPolicy(policyToken,"null");
+    #policy = new PermissionsPolicy(policyToken);
     get permissionsPolicy() { return this.#policy; }
   };
   globalThis.Image = class Image extends Element { constructor() { super("img"); } };
@@ -377,7 +377,9 @@
     constructor(src) { super("audio"); if (src) this.src = src; }
   };
   const doc = globalThis.document = new Element("#document");
-  const policy = new PermissionsPolicy(policyToken,location.origin);
+  const policy = new PermissionsPolicy(policyToken,globalThis.__mediaOrigins,globalThis.__mediaAllows);
+  delete globalThis.__mediaOrigins;
+  delete globalThis.__mediaAllows;
   Object.defineProperty(doc,"permissionsPolicy",{enumerable:true,configurable:true,get:()=>policy});
   const nodes = [doc];
   for (const [parent, name, attrs, text] of JSON.parse(__elements)) {

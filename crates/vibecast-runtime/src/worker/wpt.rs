@@ -60,10 +60,10 @@ fn media_source() {
 }
 
 fn run_page(host: Rc<Host>, player: &eme::Player) -> Result<Value> {
-    let html = host.read(host.page.clone(), Resource::Document)?;
+    let document = host.fetch(host.page.clone(), Resource::Document)?;
     // WPT documents do not start CAF. Service the first player command
     // directly instead of accumulating loads while waiting for CAF startup.
-    let page = load_document(host.clone(), &html)?;
+    let page = load_document(host.clone(), document)?;
     while !host.expired() {
         let delay = page.context.with(|ctx| -> Result<Option<u64>> {
             if !ctx.eval::<bool, _>(

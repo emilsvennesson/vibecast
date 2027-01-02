@@ -1,5 +1,5 @@
 // Expose EME only to secure Window contexts. The host owns the profiles.
-((select,send,receive,installSessions,fire,available) => {
+((select,send,receive,installSessions,fire,available,allowed) => {
   const keysChanged = globalThis.__mediaKeysChanged;
   delete globalThis.__mediaKeysChanged;
   globalThis.__needsMediaKeys = element => available && !attachments.get(element);
@@ -187,6 +187,7 @@
     if (arguments.length < 2) throw TypeError("Expected a key system and configurations");
     const system = string(keySystem);
     const candidates = sequence(supportedConfigurations,configuration);
+    if (!allowed) throw new DOMException("Encrypted media disabled by policy","SecurityError");
     if (!system || !candidates.length) throw TypeError("Key system and configurations must be nonempty");
     const selected = select(system,JSON.stringify(candidates));
     if (!selected) throw new DOMException("Unsupported key system configuration","NotSupportedError");

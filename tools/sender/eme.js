@@ -8,9 +8,17 @@ async function rejects(promise,name) {
   throw Error("expected rejection");
 }
 (async () => {
-  access = await navigator.requestMediaKeySystemAccess("example.fixture",[{
+  const request = navigator.requestMediaKeySystemAccess("example.fixture",[{
     initDataTypes:["cenc"],videoCapabilities:[{contentType:type,encryptionScheme:"cenc"}],
   }]);
+  if (!location.search) {
+    await rejects(request,"SecurityError");
+    if (document.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("policy");
+    location.href = "/eme?enabled";
+    return;
+  }
+  if (!document.permissionsPolicy.allowsFeature("encrypted-media")) throw Error("policy");
+  access = await request;
   const copy = access.getConfiguration();
   copy.videoCapabilities.length = 0;
   keys = await access.createMediaKeys();
