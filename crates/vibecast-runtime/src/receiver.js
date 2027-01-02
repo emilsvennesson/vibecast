@@ -454,6 +454,10 @@
     avc1:"h264", avc3:"h264", hev1:"hevc", hvc1:"hevc", vp08:"vp8", vp09:"vp9", av01:"av1",
     mp4a:"aac", "ac-3":"ac3", "ec-3":"eac3",
   };
+  // HEVC compatibility flags in codec strings use bit N for profile N.
+  // A legacy player that only reports "hevc" has unspecified profiles.
+  const hevcProfiles = (caps.video.includes("hevc-main") ? 1 << 1 : 0) |
+    (caps.video.includes("hevc-main10") ? 1 << 2 : 0);
   function canDisplayType(type, codec, width, height, fps) {
     if (width > caps.width || height > caps.height ||
         (caps.frameRates.length && fps > Math.max(...caps.frameRates))) return false;
@@ -472,6 +476,11 @@
       if (token === "mp4a" && ["69","6b"].includes(parts[1])) token = "mp3";
       if (token === "mp4a" && parts[1] === "a5") token = "ac-3";
       if (token === "mp4a" && parts[1] === "a6") token = "ec-3";
+      if (codecs[token] === "hevc" && hevcProfiles && parts.length > 1) {
+        if (!/^(?:[0-9]|[12]\d|3[01])$/.test(parts[1]) || !/^[\da-f]{1,8}$/.test(parts[2])) return false;
+        const compatible = (1 << Number(parts[1])) | parseInt(parts[2],16);
+        if (!(compatible & hevcProfiles)) return false;
+      }
       // Level-only probes omit dimensions. AVC level 5.1 and HEVC level 5
       // are common UHD decoder checks. Do not claim UHD on an HD output.
       const level = parts.find(p => /^[lh]\d+$/.test(p));
@@ -497,7 +506,7 @@
       updateTextTracks(this);
     },
   });
-  const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,caps.width,caps.height,
+  const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,caps.width,caps.height,hevcProfiles,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
     if (refill != null) {
       enqueue({type:"load",presentation:id,refill,data:{data:{media,currentTime:el.currentTime,autoplay:!el.paused}}});

@@ -2115,7 +2115,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                         "capabilities": {
                             "platform": "android",
                             **({"audioCodecs": codecs} if origin and hasattr(origin, "fragments") else {}),
-                            **({"videoCodecs": ["h264", "hevc"]} if origin and origin.hevc else {}),
+                            **({"videoCodecs": ["h264", "hevc", "hevc-main", "hevc-main10"]} if origin and origin.hevc else {}),
                             **({"videoCodecs": ["h264", "vp9"]} if origin and origin.vp9 else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],

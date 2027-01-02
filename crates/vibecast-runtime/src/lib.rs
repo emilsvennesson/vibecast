@@ -3098,6 +3098,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hevc_profile_probes_agree_across_caf_media_elements_and_mse() {
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const video=document.createElement("video");
+          c.getPlayerManager().setMessageInterceptor("LOAD",r=>{
+            const probes=["hvc1.1.2.L93.90","hev1.2.4.L93.90","hvc1.1.6.L93.90","hev1.4.10.L93.90"];
+            const result=probes.map(codec=>{
+              const type='video/mp4; codecs="'+codec+'"';
+              const allowed=c.canDisplayType("video/mp4",codec);
+              if(MediaSource.isTypeSupported(type)!==allowed || !!video.canPlayType(type)!==allowed)
+                throw Error("inconsistent profile");
+              return Number(allowed);
+            });
+            r.media.contentUrl="https://media.example/"+result.join("");
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        for (codecs, expected) in [
+            (vec!["h264"], "0000"),
+            (vec!["hevc"], "1111"),
+            (vec!["hevc", "hevc-main"], "1010"),
+            (vec!["hevc", "hevc-main10"], "0110"),
+            (vec!["hevc", "hevc-main", "hevc-main10"], "1110"),
+        ] {
+            let player = vibecast_sdk::PlayerCapabilities {
+                video_codecs: codecs.into_iter().map(str::to_owned).collect(),
+                ..Default::default()
+            };
+            let session = resolver.prepare("ABCDEF01", &player).await.unwrap().session;
+            let resolved = session
+                .resolve_media(&context(), &load("id"))
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved.streams[0].source.as_url().unwrap(),
+                format!("https://media.example/{expected}")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn one_page_observes_the_configured_profile_and_decoder_limits() {
         let (server,mut resolver) = fixture(r#"
           const c=cast.framework.CastReceiverContext.getInstance();

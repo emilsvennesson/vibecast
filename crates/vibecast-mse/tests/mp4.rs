@@ -198,18 +198,24 @@ fn avc_and_hevc_sample_entries_survive_dash_packaging() {
             24
         );
         for kind in ["video", "mux"] {
-            let player = |entry: &str, max_width| {
+            let player = |entry: &str, max_width, hevc_profiles| {
                 Presentation::with_mp4_video_limits(vibecast_mse::Mp4VideoLimits {
                     sample_entries: vec![entry.into()],
+                    hevc_profiles,
                     max_width,
                     max_height: 96,
                 })
             };
-            for unsupported in [player("vp09", 128), player(tag, 127)] {
+            for unsupported in [player("vp09", 128, 0), player(tag, 127, 0)] {
                 assert!(unsupported.append(kind, &output.stdout).is_none());
                 assert!(unsupported.track_info("video").is_none());
             }
-            let source = player(tag, 128);
+            if tag == "hev1" {
+                let main_only = player(tag, 128, 1 << 1);
+                assert!(main_only.append(kind, &output.stdout).is_none());
+                assert!(main_only.track_info("video").is_none());
+            }
+            let source = player(tag, 128, if tag == "hev1" { 1 << 2 } else { 1 << 1 });
             for chunk in output.stdout.chunks(997) {
                 source
                     .append(kind, chunk)

@@ -534,8 +534,13 @@ accepts clear AVC (`avc1`, `avc3`), single-layer HEVC (`hvc1`, `hev1`),
 VP8, VP9, Opus and AAC-LC fMP4 in separate buffers or one multiplexed
 video buffer. The MP4 parser checks the actual sample entry and dimensions
 of each video initialization against the configured decoder capabilities.
-The DASH codec string comes from that initialization. The `hevc` capability
-does not distinguish Main from Main 10. Additional player capabilities enable FLAC (`flac`), explicitly
+The DASH codec string comes from that initialization. Players that report `hevc`
+can narrow it with `hevc-main` and/or `hevc-main10`. The browser adapter
+probes both profiles. With neither refinement, the family token keeps its
+previous behavior. With either refinement, CAF, `canPlayType` and MSE use
+the profile ID and compatibility flags. The MP4 parser also checks the
+bit depth and 4:2:0 chroma format in every HEVC decoder configuration,
+including a bare `video/mp4` buffer or a rendition change. Additional player capabilities enable FLAC (`flac`), explicitly
 signaled HE-AAC (`heaac`) and MPEG-2 AAC-LC (`aac-mpeg2`) in MP4.
 The browser player probes these formats individually.
 Without a codecs parameter, `audio/mp4` uses AAC-LC and

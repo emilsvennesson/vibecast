@@ -87,7 +87,8 @@ dynamic_receivers = true
 # prefer_web_receivers = true
 # Optional reporting overrides for all web receivers and players.
 # receiver_resolution = [3840, 2160]
-# receiver_video_codecs = ["h264", "hevc"]
+# Add hevc-main and/or hevc-main10 to limit HEVC to specific profiles.
+# receiver_video_codecs = ["h264", "hevc", "hevc-main", "hevc-main10"]
 ```
 
 To try a bundled service's web receiver, enable both flags. This applies to

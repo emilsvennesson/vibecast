@@ -46,7 +46,10 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         "__openMedia",
         Function::new(
             ctx.clone(),
-            move |sample_entries: Vec<String>, max_width: u32, max_height: u32| {
+            move |sample_entries: Vec<String>,
+                  max_width: u32,
+                  max_height: u32,
+                  hevc_profiles: u32| {
                 let mut sources = owner.presentations.borrow_mut();
                 if sources.len() >= MEDIA_SLOTS {
                     return None;
@@ -54,6 +57,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                 let id = uuid::Uuid::new_v4().to_string();
                 let limits = vibecast_mse::Mp4VideoLimits {
                     sample_entries,
+                    hevc_profiles,
                     max_width,
                     max_height,
                 };

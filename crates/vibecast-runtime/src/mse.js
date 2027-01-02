@@ -1,10 +1,10 @@
 // Object URL revocation does not detach an already attached source.
-globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width, height, position, load, durationChanged, stop) => {
+globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width, height, hevcProfiles, position, load, durationChanged, stop) => {
   const mediaBytes = __mediaBytes;
   delete globalThis.__mediaBytes;
   const lookup = __objectURL, create = __openMedia, append = __appendMedia, end = __endMedia;
   const entries = ["avc1","avc3","hvc1","hev1","vp08","vp09"].filter(c=>canDisplayType("video/mp4",c));
-  const open = () => create(entries,width,height);
+  const open = () => create(entries,width,height,hevcProfiles);
   const timing = __mediaTiming, changeType = __changeMediaType;
   const makeRoom = __makeMediaRoom, reset = __resetMedia;
   const dimensions = __videoDimensions;

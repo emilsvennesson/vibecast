@@ -117,7 +117,8 @@ pub struct PlayerCapabilities {
     pub platform: Platform,
     /// DRM systems the player supports, with security levels.
     pub drm: Vec<DrmCapability>,
-    /// Video codecs the player can decode (neutral tokens).
+    /// Video codecs the player can decode (neutral tokens). Players reporting
+    /// `hevc` may specify supported profiles with `hevc-main` and `hevc-main10`.
     pub video_codecs: Vec<String>,
     /// Audio codecs the player can decode (neutral tokens).
     pub audio_codecs: Vec<String>,

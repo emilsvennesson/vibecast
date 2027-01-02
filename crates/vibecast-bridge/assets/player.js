@@ -205,7 +205,8 @@
   function detectVideoCodecs() {
     const checks = [
       ["h264", 'video/mp4; codecs="avc1.640028"'],
-      ["hevc", 'video/mp4; codecs="hvc1.1.6.L93.B0"'],
+      ["hevc-main", 'video/mp4; codecs="hvc1.1.6.L93.B0"'],
+      ["hevc-main10", 'video/mp4; codecs="hvc1.2.4.L93.B0"'],
       ["vp8", 'video/mp4; codecs="vp08.00.10.08"'],
       ["vp9", 'video/webm; codecs="vp9"'],
       ["av1", 'video/mp4; codecs="av01.0.05M.08"'],
@@ -213,7 +214,9 @@
     const ms = window.MediaSource;
     const out = [];
     for (const [name, mime] of checks) {
-      if (ms && ms.isTypeSupported && ms.isTypeSupported(mime)) out.push(name);
+      if (!ms?.isTypeSupported?.(mime)) continue;
+      if (name.startsWith("hevc-") && !out.includes("hevc")) out.push("hevc");
+      out.push(name);
     }
     return out.length ? out : ["h264"];
   }

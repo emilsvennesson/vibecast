@@ -65,6 +65,8 @@ pub struct Presentation(Mutex<State>);
 /// MP4 sample entries and coded frame sizes supported by the selected decoder.
 pub struct Mp4VideoLimits {
     pub sample_entries: Vec<String>,
+    /// Bit N allows HEVC profile N (Main = 1, Main 10 = 2). Zero means unspecified.
+    pub hevc_profiles: u32,
     pub max_width: u32,
     pub max_height: u32,
 }
@@ -151,6 +153,20 @@ impl Fragment {
     fn last_seconds(&self) -> f64 {
         self.last_pts as f64 / f64::from(self.scale)
     }
+}
+
+fn supports_hevc(c: &mp4_atom::Hvcc, profiles: u32) -> bool {
+    if profiles == 0 {
+        return true;
+    }
+    if c.general_profile_space != 0 || c.chroma_format_idc != 1 {
+        return false;
+    }
+    let compatible = u32::from_be_bytes(c.general_profile_compatibility_flags).reverse_bits()
+        | (1 << c.general_profile_idc);
+    let allowed = compatible & profiles;
+    let depth = c.bit_depth_luma_minus8.max(c.bit_depth_chroma_minus8);
+    (allowed & (1 << 1) != 0 && depth == 0) || (allowed & (1 << 2) != 0 && depth <= 2)
 }
 
 // ISO/IEC 14496-15 Annex E numbers compatibility flags from the most
@@ -340,6 +356,14 @@ impl Init {
 
     fn check_video(&self, limits: Option<&Mp4VideoLimits>) -> Option<()> {
         if let (Some((width, height)), Some(limits)) = (self.dimensions, limits) {
+            let hvcc = match &self.description.codecs[0] {
+                Codec::Hvc1(v) => Some(&v.hvcc),
+                Codec::Hev1(v) => Some(&v.hvcc),
+                _ => None,
+            };
+            if hvcc.is_some_and(|c| !supports_hevc(c, limits.hevc_profiles)) {
+                return None;
+            }
             let (tag, _) = self.codec.split_once('.')?;
             if !limits.sample_entries.iter().any(|entry| entry == tag)
                 || u32::from(width) > limits.max_width
@@ -1318,6 +1342,26 @@ impl Presentation {
 mod tests {
     use super::*;
     use mp4_atom::{Encode, Tfdt, Tfhd, Traf, Trun, TrunSamples};
+
+    #[test]
+    fn hevc_compatibility_cannot_override_depth_or_chroma_limits() {
+        let mut config = mp4_atom::Hvcc {
+            general_profile_idc: 1,
+            general_profile_compatibility_flags: [0x60, 0, 0, 0],
+            chroma_format_idc: 1,
+            ..Default::default()
+        };
+        assert!(supports_hevc(&config, 1 << 1));
+        assert!(supports_hevc(&config, 1 << 2));
+        config.bit_depth_chroma_minus8 = 2;
+        assert!(!supports_hevc(&config, 1 << 1));
+        assert!(supports_hevc(&config, 1 << 2));
+        config.bit_depth_luma_minus8 = 4;
+        assert!(!supports_hevc(&config, 1 << 2));
+        config.bit_depth_luma_minus8 = 2;
+        config.chroma_format_idc = 3;
+        assert!(!supports_hevc(&config, 1 << 2));
+    }
 
     fn track() -> Track {
         Track {
