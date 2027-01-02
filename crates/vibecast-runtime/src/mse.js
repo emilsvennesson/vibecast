@@ -406,27 +406,27 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
   delete globalThis.__installMediaTracks;
   function webmCodec(type, allowUnspecified = true) {
     const mime = type.trim().toLowerCase();
-    if ((allowUnspecified && mime === "audio/webm") ||
-        /^(?:audio|video)\/webm\s*;\s*codecs\s*=\s*(?:"opus"|opus)$/.test(mime))
-      return canDisplayType("audio/webm","opus") ? "opus" : null;
-    const mux = /^video\/webm\s*;\s*codecs\s*=\s*"(?:vp[89]\s*,\s*opus|opus\s*,\s*vp[89])"$/.test(mime);
-    if (mux) {
-      if (!canDisplayType(mime)) return null;
-    } else if (mime !== "video/webm" || !allowUnspecified) {
-      if (!/^video\/webm\s*;\s*codecs\s*=\s*(?:"vp[89]"|vp[89])$/.test(mime) ||
-          !canDisplayType(mime)) return null;
-    }
-    // A subsequent WebM initialization can switch codecs within this player's capabilities.
-    const vp8 = canDisplayType("video/webm","vp8");
-    const vp9 = canDisplayType("video/webm","vp9");
-    const video = vp8 && vp9 ? "vp8,vp9" : vp8 ? "vp8" : vp9 ? "vp9" : null;
-    return video && mux ? video + ",opus" : video;
+    const match = /^(video|audio)\/webm(?:\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([\w.]+))((?:\s*;\s*[\w-]+\s*=\s*(?:"[^"]*"|[\w.]+))*))?$/.exec(mime);
+    if (!match || /;\s*codecs\s*=/.test(match[4] ?? "")) return null;
+    const tokens = match[2] ?? match[3];
+    if (!tokens && !allowUnspecified) return null;
+    const requested = tokens ? tokens.split(",").map(c=>c.trim()) : [];
+    const video = tokens ? requested.some(c=>/^vp[89]$/.test(c)) : match[1] === "video";
+    const audio = tokens ? requested.some(c=>c === "opus" || c === "vorbis") : !video;
+    if ((video && match[1] !== "video") ||
+        (tokens && requested.length !== Number(video) + Number(audio))) return null;
+    // Allow implicit switches only within the chosen track set and player capabilities.
+    const supported = [];
+    if (video) supported.push(...["vp8","vp9"].filter(c=>canDisplayType("video/webm",c)));
+    if (audio) supported.push(...["opus","vorbis"].filter(c=>canDisplayType("audio/webm",c)));
+    if (!supported.length || !requested.every(c=>supported.includes(c))) return null;
+    return supported.join(",");
   }
   function bufferKind(type, allowUnspecified = true) {
     if (typeof type !== "string") return;
     const mime = type.trim().toLowerCase();
     const webm = webmCodec(type, allowUnspecified);
-    if (webm) return webm === "opus" ? "audio" : webm.endsWith(",opus") ? "mux" : "video";
+    if (webm) return !webm.startsWith("vp") ? "audio" : /opus|vorbis/.test(webm) ? "mux" : "video";
     if (mime === "audio/aac") return canDisplayType(mime,"aac") ? "audio" : undefined;
     if (mime === "audio/mp4") return canDisplayType(mime,"mp4a.40.2") ? "audio" : undefined;
     if (mime === "video/mp4") {
@@ -733,6 +733,7 @@ globalThis.__installMediaSource = (scheduleMedia, canDisplayType, position, load
     active.requested = true;
     const paused = el.paused;
     el.paused = false;
+    if (paused) queue(el,"play");
     if (paused && active.refill != null) resume();
     if (el.seeking && !bufferedAtPlayhead(el)) {
       if (paused) queue(el,"waiting");

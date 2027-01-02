@@ -225,6 +225,7 @@ fn decode(source: &Presentation, position: f64) -> Option<(Vec<f64>, f64, bool)>
             file.write_all(&source.read(&name)?.0).ok()?;
         }
         file.rewind().ok()?;
+        let webm = rep.attribute("codecs") == Some("vorbis");
         let output = Command::new("ffprobe")
             .args([
                 "-v",
@@ -232,7 +233,7 @@ fn decode(source: &Presentation, position: f64) -> Option<(Vec<f64>, f64, bool)>
                 "-protocol_whitelist",
                 "pipe",
                 "-f",
-                "mov",
+                if webm { "matroska" } else { "mov" },
                 "-threads",
                 "1",
                 "-count_packets",
@@ -260,7 +261,9 @@ fn decode(source: &Presentation, position: f64) -> Option<(Vec<f64>, f64, bool)>
             .parse::<usize>()
             .ok()?;
         if rep.attribute("id")? == "audio" {
-            if last["pts"].as_f64()? + last["duration"].as_f64()? < end {
+            // FFprobe truncates Vorbis block durations to whole WebM ticks.
+            let tolerance = if webm { 1.0 } else { 0.0 };
+            if last["pts"].as_f64()? + last["duration"].as_f64()? + tolerance < end {
                 return None;
             }
         } else if frames.len() != packets {

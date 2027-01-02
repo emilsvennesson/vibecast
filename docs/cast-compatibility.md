@@ -523,14 +523,14 @@ frame, sample rates up to 48 kHz and no codecs parameter. It generates
 timestamps in sequence mode, skips ID3 and Icecast metadata and uses the
 same fMP4 DASH output. MPEG Layer I/II/III input remains unsupported.
 
-WebM accepts VP8 or VP9 video and mono or stereo Opus. A multiplexed
+WebM accepts VP8 or VP9 video with Vorbis or mono or stereo Opus. A multiplexed
 SourceBuffer requires an explicit codec pair, for example
 `video/webm; codecs="vp9,opus"`. Either order works. Following the
 [WebM byte stream format](https://www.w3.org/TR/mse-byte-stream-format-webm/#webm-media-segments),
 each multiplexed cluster must contain both tracks in timestamp order.
 The tracks must use the same time base. Both updates share one timestamp
-offset and commit together. Single-track Opus uses
-`audio/webm` or an explicit Opus codec on `video/webm`. Its 48 kHz sample
+offset and commit together. Single-track audio uses `audio/webm` or an explicit
+audio codec on `video/webm`. The 48 kHz Opus sample
 clock accounts for encoder delay and positive final packet discard padding.
 A new Opus clip with encoder delay starts a fresh DASH period so that
 the decoder can apply its own pre-skip at the clip boundary.
@@ -540,7 +540,10 @@ Use explicit codecs for `isTypeSupported()`. When adding a single-track
 buffer or calling `changeType()` on one, the codec can be omitted. The receiver checks each initialization against the
 player's supported codecs, including during implicit switches. It uses
 [Symphonia](../crates/vibecast-mse/src/webm.rs) to demux clear media.
-The receiver repackages compressed frames as fMP4 for the same DASH output.
+DASH carries Vorbis in single-track WebM and other codecs in fMP4.
+The Vorbis path preserves codec delay and trailing discard padding and
+uses Symphonia to measure the final packet overlap. It accepts track IDs
+1 through 126 and clusters spanning up to 32767 ticks.
 This path requires sized clusters, initialization metadata up to 1 MiB,
 increasing timestamps, a time base with numerator one and profile 0 for VP9.
 The [MP4 demultiplexer](../crates/vibecast-mse/src/mux.rs)
@@ -805,7 +808,7 @@ Android TV.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
-  playing through unfilled gaps, Vorbis and error recovery.
+  playing through unfilled gaps and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide

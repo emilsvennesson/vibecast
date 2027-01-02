@@ -13,11 +13,11 @@ use mp4_atom::{Codec, Decode, Header, Moof, Moov, Stsd, Trex};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use timing::Timeline;
-pub use webm::WebmCodec;
+pub use webm::WebmCodecs;
 
 enum InputFormat {
     Mp4,
-    Webm(WebmCodec),
+    Webm(WebmCodecs),
     Adts,
 }
 
@@ -235,10 +235,13 @@ impl Init {
             && self.media_time == next.media_time
             && self.delay == next.delay
             && self.description == next.description
+            && (self.codec != "vorbis" || self.bytes == next.bytes)
     }
 
-    fn opus_pre_skip(&self) -> bool {
-        self.media_time > 0 && matches!(self.description.codecs.as_slice(), [Codec::Opus(_)])
+    fn decoder_pre_skip(&self) -> bool {
+        self.media_time > 0
+            && (self.codec == "vorbis"
+                || matches!(self.description.codecs.as_slice(), [Codec::Opus(_)]))
     }
 
     fn fragment(&self, moof: &Moof, visit: impl FnMut(trim::Sample)) -> Option<Fragment> {
@@ -732,7 +735,7 @@ impl Presentation {
     }
 
     /// Convert one WebM SourceBuffer into fragmented MP4.
-    pub fn append_webm(&self, codec: WebmCodec, data: &[u8], window: TimeRange) -> Option<()> {
+    pub fn append_webm(&self, codec: WebmCodecs, data: &[u8], window: TimeRange) -> Option<()> {
         self.append_input(codec.kind(), data, window, InputFormat::Webm(codec))
     }
 
@@ -961,13 +964,16 @@ impl Presentation {
         let (stem, ext) = name.split_once('.')?;
         let (kind, idx) = stem.split_once('-').unwrap_or((stem, ""));
         let track = state.tracks.get(kind)?;
-        let mime = if kind == "audio" {
+        let webm = matches!(ext, "init.webm" | "webm");
+        let mime = if webm {
+            "audio/webm"
+        } else if kind == "audio" {
             "audio/mp4"
         } else {
             "video/mp4"
         };
         match ext {
-            "mp4" => {
+            "mp4" | "init.webm" => {
                 if let Some(raw) = idx.strip_suffix("-raw") {
                     let id = raw.strip_prefix("init")?.parse().ok()?;
                     return Some((track.config(id)?.unedited_audio()?, mime));
@@ -977,9 +983,10 @@ impl Presentation {
                 } else {
                     idx.strip_prefix("init")?.parse().ok()?
                 };
-                Some((track.config(id)?.bytes.clone(), mime))
+                let init = track.config(id)?;
+                (webm == (init.codec == "vorbis")).then(|| (init.bytes.clone(), mime))
             }
-            "m4s" => {
+            "m4s" | "webm" => {
                 // Resolve the clock before looking up a tick. The same tick may
                 // refer to entirely different times after a configuration change.
                 let (id, address) = match idx.strip_prefix("init") {
@@ -990,6 +997,19 @@ impl Presentation {
                     None => (0, idx),
                 };
                 let init = track.config(id)?;
+                if webm != (init.codec == "vorbis") {
+                    return None;
+                }
+                let render = |bytes: Bytes| -> Option<_> {
+                    Some((
+                        if webm {
+                            webm::vorbis::cluster(init, &bytes)?
+                        } else {
+                            bytes
+                        },
+                        mime,
+                    ))
+                };
                 let scale = u128::from(init.scale);
                 let (address, shift) = match address.strip_prefix("raw-") {
                     Some(raw) if kind == "audio" && init.delay == 0 => (raw, init.media_time),
@@ -1006,7 +1026,7 @@ impl Presentation {
                     return None;
                 }
                 let Some(lower) = fields.next() else {
-                    return (f.start == time).then(|| (bytes.clone(), mime));
+                    return (f.start == time).then(|| bytes.clone()).and_then(render);
                 };
                 let start = lower.parse::<u64>().ok()?;
                 let end = fields.next()?.parse::<u64>().ok()?;
@@ -1014,13 +1034,13 @@ impl Presentation {
                     return None;
                 }
                 if f.start == time && f.end <= end {
-                    return Some((bytes.clone(), mime));
+                    return render(bytes.clone());
                 }
                 let slice = track.audio_slice(index, time, end)?;
                 if slice.first.timestamp != time {
                     return None;
                 }
-                Some((slice.encode()?, mime))
+                render(slice.encode()?)
             }
             _ => None,
         }

@@ -5,9 +5,17 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
 };
-use vibecast_mse::{Presentation, TimeRange, WebmCodec};
+use vibecast_mse::{Presentation, TimeRange, WebmCodecs};
+
+fn codecs(tokens: &str) -> WebmCodecs {
+    WebmCodecs::from_tokens(tokens).unwrap()
+}
 
 fn packets(data: &[u8]) -> String {
+    stream_packets(data, "v")
+}
+
+fn stream_packets(data: &[u8], selector: &str) -> String {
     let mut child = Command::new("ffprobe")
         .args([
             "-v",
@@ -15,7 +23,7 @@ fn packets(data: &[u8]) -> String {
             "-protocol_whitelist",
             "pipe",
             "-select_streams",
-            "v",
+            selector,
             "-show_frames",
             "-show_packets",
             "-show_data_hash",
@@ -64,8 +72,8 @@ fn single_period(source: &Presentation, kind: &str) -> Vec<u8> {
 fn preserves_webm_video_samples() {
     let dir = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/webm");
     for (name, codec) in [
-        ("test-v-128k-320x240-24fps-8kfr.webm", WebmCodec::Vp8),
-        ("test-vp9.webm", WebmCodec::Vp9),
+        ("test-v-128k-320x240-24fps-8kfr.webm", codecs("vp8")),
+        ("test-vp9.webm", codecs("vp9")),
     ] {
         let data = std::fs::read(dir.join(name)).unwrap();
         let source = Presentation::default();
@@ -101,7 +109,7 @@ fn webm_aborts_and_invalid_lengths_release_partial_input() {
     let source = Presentation::default();
     let append = |data: &[u8]| {
         source.append_webm(
-            WebmCodec::Vp9,
+            codecs("vp9"),
             data,
             TimeRange {
                 start: 0.,
@@ -135,15 +143,15 @@ fn webm_sniffs_each_initialization_within_player_capabilities() {
     };
     assert!(source.set_sequence("video", true));
     for (name, unsupported) in [
-        ("test-v-128k-320x240-24fps-8kfr.webm", WebmCodec::Vp9),
-        ("test-vp9.webm", WebmCodec::Vp8),
+        ("test-v-128k-320x240-24fps-8kfr.webm", codecs("vp9")),
+        ("test-vp9.webm", codecs("vp8")),
     ] {
         let data = std::fs::read(dir.join(name)).unwrap();
         let restricted = Presentation::default();
         assert!(restricted.append_webm(unsupported, &data, window).is_none());
         assert_eq!(restricted.retained_bytes(), 0);
         source
-            .append_webm(WebmCodec::Vp8OrVp9, &data, window)
+            .append_webm(codecs("vp8,vp9"), &data, window)
             .unwrap();
     }
     let duration = source.end().unwrap();
@@ -174,7 +182,7 @@ fn overlap_across_webm_codecs_keeps_the_preceding_frame_until_the_cut() {
     ] {
         assert!(source.set_timestamp_offset("video", offset));
         source
-            .append_webm(WebmCodec::Vp8OrVp9, data, window)
+            .append_webm(codecs("vp8,vp9"), data, window)
             .unwrap_or_else(|| panic!("append at {offset}"));
     }
     let ranges = source.buffered().unwrap();
@@ -195,7 +203,7 @@ fn video_replacement_shortens_display_without_changing_coded_samples() {
     };
     for offset in [0., 1.3] {
         assert!(source.set_timestamp_offset("video", offset));
-        source.append_webm(WebmCodec::Vp8, &data, window).unwrap();
+        source.append_webm(codecs("vp8"), &data, window).unwrap();
     }
     source.end().unwrap();
     let output = packets(&single_period(&source, "video"));
@@ -223,7 +231,7 @@ fn verify_opus(input: &[u8], channels: usize) {
     };
     for (index, chunk) in input.chunks(137).enumerate() {
         source
-            .append_webm(WebmCodec::Opus, chunk, window)
+            .append_webm(codecs("opus"), chunk, window)
             .unwrap_or_else(|| panic!("chunk {index}"));
     }
     let duration = source.end().unwrap();
@@ -304,7 +312,7 @@ fn adjacent_opus_clips_each_apply_their_own_pre_skip() {
     };
     for i in 0..2 {
         assert!(source.set_timestamp_offset("audio", (i * samples) as f64 / 48000.));
-        source.append_webm(WebmCodec::Opus, &input, window).unwrap();
+        source.append_webm(codecs("opus"), &input, window).unwrap();
     }
     assert_eq!(source.end().unwrap(), (2 * samples) as f64 / 48000.);
     let mpd = source.read(source.entry()).unwrap().0;
@@ -348,8 +356,8 @@ fn adjacent_opus_clips_each_apply_their_own_pre_skip() {
 #[ignore = "requires ffmpeg with libopus and libvpx, and ffprobe"]
 fn multiplexed_webm_keeps_track_packets_and_shared_timing() {
     for (encoder, first, second, codec) in [
-        ("libvpx", "0:v", "1:a", WebmCodec::Vp8Opus),
-        ("libvpx-vp9", "1:a", "0:v", WebmCodec::Vp9Opus),
+        ("libvpx", "0:v", "1:a", codecs("vp8,opus")),
+        ("libvpx-vp9", "1:a", "0:v", codecs("vp9,opus")),
     ] {
         let input = Command::new("ffmpeg")
             .args([
@@ -395,12 +403,12 @@ fn multiplexed_webm_keeps_track_packets_and_shared_timing() {
         };
         let source = Presentation::default();
         for rejected in [
-            WebmCodec::Opus,
-            WebmCodec::Vp8OrVp9,
+            codecs("opus"),
+            codecs("vp8,vp9"),
             if encoder == "libvpx" {
-                WebmCodec::Vp9Opus
+                codecs("vp9,opus")
             } else {
-                WebmCodec::Vp8Opus
+                codecs("vp8,opus")
             },
         ] {
             let other = Presentation::default();
@@ -470,4 +478,184 @@ fn multiplexed_webm_keeps_track_packets_and_shared_timing() {
         source.remove_track("mux");
         assert_eq!(source.retained_bytes(), 0);
     }
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT, ffmpeg and ffprobe"]
+fn vorbis_webm_dash_preserves_original_samples() {
+    let dir = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/webm");
+    for (name, tokens) in [
+        ("test-a-128k-44100Hz-1ch.webm", "vorbis"),
+        (
+            "test-av-384k-44100Hz-1ch-320x240-30fps-10kfr.webm",
+            "vp8,vorbis",
+        ),
+        ("test.webm", "vp8,vorbis"),
+    ] {
+        let input = std::fs::read(dir.join(name)).unwrap();
+        let source = Presentation::default();
+        for (i, chunk) in input.chunks(201).enumerate() {
+            source
+                .append_webm(
+                    codecs(tokens),
+                    chunk,
+                    TimeRange {
+                        start: 0.,
+                        end: f64::INFINITY,
+                    },
+                )
+                .unwrap_or_else(|| panic!("{name} at chunk {i}"));
+        }
+        source.end().unwrap();
+        let mpd = source.read(source.entry()).unwrap().0;
+        let xml = std::str::from_utf8(&mpd).unwrap();
+        assert!(
+            xml.contains("audio/webm") && xml.contains("vorbis"),
+            "{xml}"
+        );
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let template = doc
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("SegmentTemplate")
+                    && n.parent().unwrap().attribute("id") == Some("audio")
+            })
+            .unwrap();
+        let bytes = webm_audio(&source, template);
+        assert_eq!(stream_packets(&input, "a"), stream_packets(&bytes, "a"));
+        let decoded = common::pcm("webm", &bytes);
+        let original = common::pcm("webm", &input);
+        assert!(
+            decoded == original,
+            "{name} output {} vs {}",
+            decoded.len(),
+            original.len()
+        );
+        source.remove_track(codecs(tokens).kind());
+        assert_eq!(source.retained_bytes(), 0);
+    }
+}
+
+fn webm_audio(source: &Presentation, template: roxmltree::Node<'_, '_>) -> Vec<u8> {
+    let (header, mime) = source
+        .read(template.attribute("initialization").unwrap())
+        .unwrap();
+    assert_eq!(mime, "audio/webm");
+    let mut bytes = header.to_vec();
+    for segment in template.descendants().filter(|n| n.has_tag_name("S")) {
+        let time = segment.attribute("t").unwrap();
+        let url = template.attribute("media").unwrap().replace("$Time$", time);
+        let (cluster, mime) = source.read(&url).unwrap();
+        assert_eq!(mime, "audio/webm");
+        bytes.extend_from_slice(&cluster);
+    }
+    bytes
+}
+
+#[test]
+#[ignore = "requires ffmpeg and ffprobe"]
+fn vorbis_codec_delay_and_discard_survive_remux() {
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=sample_rate=48000",
+            "-t",
+            "1.24",
+            "-ac",
+            "2",
+            "-c:a",
+            "vorbis",
+            "-strict",
+            "experimental",
+            "-f",
+            "webm",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let source = Presentation::default();
+    source
+        .append_webm(
+            codecs("vorbis"),
+            &output.stdout,
+            TimeRange {
+                start: 0.,
+                end: f64::INFINITY,
+            },
+        )
+        .unwrap();
+    source.end().unwrap();
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let template = doc
+        .descendants()
+        .find(|n| n.has_tag_name("SegmentTemplate"))
+        .unwrap();
+    let bytes = webm_audio(&source, template);
+    let decoded = common::pcm("webm", &bytes);
+    let original = common::pcm("webm", &output.stdout);
+    assert_eq!(decoded.len(), original.len());
+    assert!(decoded == original);
+    assert_eq!(
+        stream_packets(&bytes, "a"),
+        stream_packets(&output.stdout, "a")
+    );
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn vorbis_and_video_resize_share_one_boundary_per_clip() {
+    let dir = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/webm");
+    let source = Presentation::default();
+    for (i, size) in ["320x240", "640x480", "320x240", "640x480"]
+        .iter()
+        .enumerate()
+    {
+        let data =
+            std::fs::read(dir.join(format!("test-av-384k-44100Hz-1ch-{size}-30fps-10kfr.webm")))
+                .unwrap();
+        assert!(source.set_timestamp_offset("mux", i as f64 / 2.));
+        source
+            .append_webm(
+                codecs("vp8,vorbis"),
+                &data,
+                TimeRange {
+                    start: 0.,
+                    end: f64::INFINITY,
+                },
+            )
+            .unwrap();
+    }
+    assert!(source.remove("mux", 2., f64::INFINITY));
+    source.end().unwrap();
+    let mpd = source.read(source.entry()).unwrap().0;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let periods: Vec<_> = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("Period"))
+        .map(|p| {
+            let video = p
+                .descendants()
+                .find(|r| r.attribute("id") == Some("video"))
+                .unwrap();
+            (
+                p.attribute("start").unwrap(),
+                video.attribute("width").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        periods,
+        [
+            ("PT0S", "320"),
+            ("PT0.5S", "640"),
+            ("PT1S", "320"),
+            ("PT1.5S", "640")
+        ]
+    );
 }

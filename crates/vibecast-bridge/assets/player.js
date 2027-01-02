@@ -206,6 +206,7 @@
     const checks = [
       ["h264", 'video/mp4; codecs="avc1.640028"'],
       ["hevc", 'video/mp4; codecs="hvc1.1.6.L93.B0"'],
+      ["vp8", 'video/mp4; codecs="vp08.00.10.08"'],
       ["vp9", 'video/webm; codecs="vp9"'],
       ["av1", 'video/mp4; codecs="av01.0.05M.08"'],
     ];
@@ -232,7 +233,8 @@
           trackControl: true,
           drm: [{ system: "com.widevine.alpha" }, { system: "org.w3.clearkey" }],
           videoCodecs: detectVideoCodecs(),
-          audioCodecs: ["aac", "opus"],
+          audioCodecs: window.MediaSource?.isTypeSupported?.('audio/webm; codecs="vorbis"')
+            ? ["aac", "opus", "vorbis"] : ["aac", "opus"],
           maxResolution: {
             width: screen.width || 1920,
             height: screen.height || 1080,

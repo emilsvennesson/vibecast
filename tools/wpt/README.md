@@ -26,7 +26,7 @@ subtest count and individual failures or a startup error. The command exits
 nonzero if any page fails, cannot start or has incomplete results. The
 Rust test stays ignored in ordinary offline Cargo runs.
 
-To compare the original WebM samples with the receiver's fMP4 output,
+To compare the original WebM samples with the receiver's DASH segments,
 run the following after fetching the checkout. FFprobe compares compressed
 packet hashes, timestamps, frame dimensions and keyframe flags. FFmpeg with libopus
 compares decoded floating-point audio over the published duration for
@@ -35,6 +35,9 @@ The adjacent-clip test decodes each period separately and checks both
 sample counts and DASH timestamps at the join. The multiplexed test
 requires libvpx and libopus. It checks VP8 and VP9 with Opus in opposite
 track orders, rejects clusters missing a track and replays after a reset.
+Vorbis tests compare compressed packets and decoded samples from WPT
+clips and FFmpeg's native encoder. A resize test checks period boundaries
+when audio leads video by three milliseconds.
 
 ```sh
 WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test webm -- --ignored

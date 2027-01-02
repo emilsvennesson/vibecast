@@ -78,17 +78,34 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     // Build periods from retained media, not from initialization arrival.
     // Replacing, removing or reappending fragments can change the boundaries.
     let mut starts = vec![0.];
-    for track in state.tracks.values().filter(|t| !t.disabled) {
+    // Establish audio boundaries first. A multiplexed configuration change
+    // can start audio just before the first picture of the new clip.
+    for kind in ["audio", "video"] {
+        let Some(track) = state.tracks.get(kind).filter(|t| !t.disabled) else {
+            continue;
+        };
+        let audio_boundaries = &starts[..];
+        let mut changes = Vec::new();
         for pair in track.segments.windows(2) {
             let next = &pair[1].0;
-            // Opus restarts require a fresh decoder even with unchanged dOps.
+            // Clips with decoder pre-skip need a fresh decoder on restart.
             if pair[0].0.init_id != next.init_id
                 || (next.decode == next.start
-                    && track.config(next.init_id).is_some_and(Init::opus_pre_skip))
+                    && track
+                        .config(next.init_id)
+                        .is_some_and(Init::decoder_pre_skip))
             {
-                starts.push(pair[1].0.start_seconds());
+                let start = next.start_seconds();
+                if kind == "video" {
+                    let i = audio_boundaries.partition_point(|&t| t <= pair[0].0.last_seconds());
+                    if audio_boundaries.get(i).is_some_and(|&t| t <= start) {
+                        continue;
+                    }
+                }
+                changes.push(start);
             }
         }
+        starts.extend(changes);
     }
     starts.sort_by(f64::total_cmp);
     starts.dedup();
@@ -126,15 +143,11 @@ fn write_track(
     start: f64,
     stop: Option<f64>,
 ) -> std::io::Result<()> {
-    // Keep absolute track timestamps across periods. Assign each AAC
-    // sample to the period containing its start, even if its tail crosses.
-    let first = track.segments.partition_point(|(f, _)| {
-        if kind == "audio" {
-            f.last_pts < (start * f64::from(f.scale)).round() as u64
-        } else {
-            f.end_seconds() <= start
-        }
-    });
+    // Assign samples to the period containing their start, even when the
+    // last frame of the old configuration extends across the boundary.
+    let first = track
+        .segments
+        .partition_point(|(f, _)| f.last_pts < (start * f64::from(f.scale)).round() as u64);
     let Some((f, data)) = track.segments.get(first) else {
         return Ok(());
     };
@@ -152,7 +165,7 @@ fn write_track(
     let limit = stop.map_or(u64::MAX, ticks);
     let slice_audio = kind == "audio" && (offset > 0 || stop.is_some());
     let init = track.config(f.init_id).unwrap();
-    let shift = if kind == "audio" && offset > 0 && init.delay == 0 && !init.opus_pre_skip() {
+    let shift = if kind == "audio" && offset > 0 && init.delay == 0 && !init.decoder_pre_skip() {
         init.media_time
     } else {
         0
@@ -167,18 +180,23 @@ fn write_track(
     } else {
         format!("{kind}-init{}", init.id)
     };
-    let initialization = format!("{prefix}.mp4");
-    let media = if slice_audio {
-        format!("{prefix}-$Time$-{offset}-{limit}.m4s")
+    let (init_ext, media_ext, container) = if init.codec == "vorbis" {
+        ("init.webm", "webm", "webm")
     } else {
-        format!("{prefix}-$Time$.m4s")
+        ("mp4", "m4s", "mp4")
+    };
+    let initialization = format!("{prefix}.{init_ext}");
+    let media = if slice_audio {
+        format!("{prefix}-$Time$-{offset}-{limit}.{media_ext}")
+    } else {
+        format!("{prefix}-$Time$.{media_ext}")
     };
     let scale = scale.to_string();
     let bandwidth =
         (8.0 * data.len() as f64 * f64::from(init.scale) / (f.end - f.start) as f64).ceil() as u64;
     xml.create_element("AdaptationSet")
         .with_attribute(("contentType", kind))
-        .with_attribute(("mimeType", format!("{kind}/mp4").as_str()))
+        .with_attribute(("mimeType", format!("{kind}/{container}").as_str()))
         .write_inner_content(|w| {
             let mut rep = w
                 .create_element("Representation")

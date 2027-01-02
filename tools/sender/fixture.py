@@ -2091,7 +2091,7 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
                         "name": "Fixture",
                         "capabilities": {
                             "platform": "android",
-                            **({"audioCodecs": ["aac", "opus"]} if origin and hasattr(origin, "fragments") else {}),
+                            **({"audioCodecs": ["aac", "opus"] + (["vorbis"] if origin.webm else [])} if origin and hasattr(origin, "fragments") else {}),
                             **({"videoCodecs": ["h264", "vp9"]} if origin and origin.vp9 else {}),
                             "trackControl": True,
                             "playbackRateRange": [50, 200],

@@ -109,7 +109,7 @@ impl Track {
                 }
             }
             let dts = u64::try_from(decode + i128::from(bias)).ok()?;
-            let origin = if first.dts == 0 && init.opus_pre_skip() {
+            let origin = if first.dts == 0 && init.decoder_pre_skip() {
                 dts
             } else {
                 0
@@ -237,6 +237,8 @@ impl Track {
             let mut splice = None;
             let mut resume = None;
             let boundary = (start * scale).round() as u64;
+            // WebM can discard a partial tail packet at a Vorbis splice.
+            let keep_prefix = init.dimensions.is_some() || init.codec == "vorbis";
             let original = init.fragment_from(&moof, f.start, |sample| {
                 let t = sample.timestamp as f64 / scale;
                 if replacing
@@ -244,7 +246,7 @@ impl Track {
                     && sample.timestamp.saturating_add(u64::from(sample.duration)) > boundary
                 {
                     splice = Some(sample);
-                    if init.dimensions.is_none() {
+                    if !keep_prefix {
                         cut = Some(sample);
                     }
                 }
@@ -268,8 +270,8 @@ impl Track {
             // Video can display the preceding frame until the replacement
             // begins. Only shorten the last retained decode sample, so that
             // no subsequent decoding timestamp moves.
-            if let Some(sample) = splice
-                .filter(|s| init.dimensions.is_some() && cut.is_none_or(|c| s.index < c.index))
+            if let Some(sample) =
+                splice.filter(|s| keep_prefix && cut.is_none_or(|c| s.index < c.index))
             {
                 let count = cut.map_or_else(
                     || moof.traf[0].trun.iter().map(|run| run.samples.len()).sum(),
@@ -414,7 +416,7 @@ impl AudioSlice<'_> {
     }
 }
 
-fn parse(mut bytes: &[u8]) -> Option<(Moof, &[u8])> {
+pub(super) fn parse(mut bytes: &[u8]) -> Option<(Moof, &[u8])> {
     let mut moof = None;
     let mut moof_start = 0;
     while !bytes.is_empty() {

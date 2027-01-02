@@ -1,5 +1,5 @@
 //! Preserve the Opus 48 kHz sample clock across coarse WebM timestamps.
-use super::{element, remux, Bytes, Detected, MkvReader, MkvTrack, Packet, TrunEntry, CLUSTER};
+use super::{remux, Bytes, Detected, MkvReader, MkvTrack, Packet, TrunEntry};
 use mp4_atom::{Audio, Codec, Dops, Opus};
 use symphonia_common::xiph::audio::opus::OpusHead;
 use symphonia_core::{
@@ -76,67 +76,9 @@ fn samples(data: &[u8]) -> Option<u32> {
     (1..=5760).contains(&n).then_some(n)
 }
 
-// Symphonia demuxes the packets but does not expose BlockGroup DiscardPadding.
-fn child<'a>(input: &mut &'a [u8]) -> Option<(u32, &'a [u8])> {
-    let (id, len, prefix) = element(input)??;
-    let (item, rest) = input.split_at(len);
-    *input = rest;
-    Some((id, &item[prefix..]))
-}
-
-// A Block or SimpleBlock starts with the EBML variable-length track number.
-fn track_number(block: &[u8]) -> Option<u32> {
-    let n = block.first()?.leading_zeros() as usize + 1;
-    if n > 8 {
-        return None;
-    }
-    let raw = block
-        .get(..n)?
-        .iter()
-        .fold(0u64, |v, &b| (v << 8) | u64::from(b));
-    u32::try_from(raw ^ (1u64 << (7 * n))).ok()
-}
-
-fn end_padding(mut cluster: &[u8], audio: u32) -> Option<u32> {
-    let (CLUSTER, mut body) = child(&mut cluster)? else {
-        return None;
-    };
-    let mut padding = None;
-    while !body.is_empty() {
-        let (id, mut group) = child(&mut body)?;
-        if id == 0xa3 && padding.is_some() && track_number(group)? == audio {
-            return None;
-        }
-        if id != 0xa0 {
-            continue;
-        }
-        let mut track = None;
-        let mut discard = None;
-        while !group.is_empty() {
-            let (field, value) = child(&mut group)?;
-            match field {
-                0xa1 if track.is_none() => track = Some(track_number(value)?),
-                0x75a2 if discard.is_none() => discard = Some(value),
-                0xa1 | 0x75a2 => return None,
-                _ => (),
-            }
-        }
-        if track? != audio {
-            continue;
-        }
-        if padding.is_some() {
-            return None;
-        }
-        if let Some(value) = discard {
-            if value.len() > 8 || value.first()? & 0x80 != 0 {
-                return None;
-            }
-            let ns = value.iter().fold(0u128, |n, &b| (n << 8) | u128::from(b));
-            padding =
-                Some(u32::try_from((ns * u128::from(RATE) + 500_000_000) / 1_000_000_000).ok()?);
-        }
-    }
-    Some(padding.unwrap_or(0))
+fn end_padding(cluster: &[u8], audio: u32) -> Option<u32> {
+    let ns = u128::from(super::end_padding_ns(cluster, audio)?);
+    u32::try_from((ns * u128::from(RATE) + 500_000_000) / 1_000_000_000).ok()
 }
 
 impl Clock {

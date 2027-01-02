@@ -286,7 +286,7 @@ context.addCustomMessageListener(namespace,async event=>{
       other.removeSourceBuffer(replacement);
       step = "WebM audio";
       const opusType = 'audio/webm; codecs="opus"';
-      if (!MediaSource.isTypeSupported(opusType) || MediaSource.isTypeSupported('audio/webm; codecs="vorbis"'))
+      if (!MediaSource.isTypeSupported(opusType) || MediaSource.isTypeSupported('audio/webm; codecs="vorbis"') !== event.data.webm)
         throw Error("WebM codec support");
       const opus = other.addSourceBuffer(opusType);
       const bytes = new Uint8Array(await (await fetch("/audio.webm")).arrayBuffer());
@@ -346,6 +346,12 @@ context.addCustomMessageListener(namespace,async event=>{
         if (mux.audioTracks.length !== 1 || mux.videoTracks.length !== 1 ||
             mux.buffered.length !== 1 || mux.buffered.end(0) !== 1.24)
           throw Error("multiplexed WebM tracks");
+        mux.changeType('video/webm; codecs="vp9,vorbis"');
+        mux.timestampOffset = 1.24;
+        await append(mux,new Uint8Array(await (await fetch("/vorbis.webm")).arrayBuffer()));
+        if (mux.audioTracks.length !== 1 || mux.videoTracks.length !== 1 ||
+            mux.buffered.end(mux.buffered.length-1) < 2.45)
+          throw Error("multiplexed WebM changeType");
         other.removeSourceBuffer(mux);
       }
       const finalBuffer = other.addSourceBuffer("audio/mp4");
