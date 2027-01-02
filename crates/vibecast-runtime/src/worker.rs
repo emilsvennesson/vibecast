@@ -482,10 +482,11 @@ async fn prepare(
                                     loads.insert(
                                         i,
                                         vibecast_sdk::StreamSource::Files(
-                                            vibecast_sdk::MediaFiles(Arc::new(mse::Files(
-                                                source.clone(),
-                                                host.eme.attachment(&action["eme"])?,
-                                            ))),
+                                            vibecast_sdk::MediaFiles(Arc::new(mse::Files {
+                                                id: id.to_owned(),
+                                                source: source.clone(),
+                                                attachment: host.eme.attachment(&action["eme"])?,
+                                            })),
                                         ),
                                     );
                                 } else if let Some(encoded) =

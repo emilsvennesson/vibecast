@@ -907,5 +907,6 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     detach(el);
     queue(el,"error");
   }
-  return {play,pause,keysChanged,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release,playerFailed};
+  const element = id => presentations.get(id)?.deref()?.element;
+  return {element,play,pause,keysChanged,finishPlay,requestSeek,awaitingSeek,seek,resize,reload,monitor,release,playerFailed};
 };

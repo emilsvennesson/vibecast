@@ -769,7 +769,7 @@ impl AppSession for Session {
         let _ = self
             .dispatch(
                 ctx,
-                json!({"type":"seek","position":position,"refill":refill}),
+                json!({"type":"seek","position":position,"refill":refill,"presentation":ctx.presentation_id.as_deref()}),
             )
             .await;
     }
@@ -804,7 +804,10 @@ impl AppSession for Session {
             "idleReason":state.idle_reason, "playerState":state.player_state
         });
         let _ = self
-            .dispatch(ctx, json!({"type":"state","data":data}))
+            .dispatch(
+                ctx,
+                json!({"type":"state","data":data,"presentation":ctx.presentation_id.as_deref()}),
+            )
             .await;
     }
     async fn on_stop(&self, ctx: &AppContext) {
@@ -1374,6 +1377,105 @@ mod tests {
             result.streams[0].source.as_url().unwrap(),
             "https://cdn.example/abc"
         );
+    }
+
+    #[tokio::test]
+    async fn mse_reports_follow_their_attachment_across_other_loads_and_detach() {
+        use vibecast_sdk::{PlaybackController, PlayerState};
+        let (_server, resolver) = fixture(
+            r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          const audio=[new Audio(),new Audio()], events=[];
+          c.addCustomMessageListener("urn:x-cast:test.media",async e=>{
+            if (e.data==="detach") return audio[0].removeAttribute("src");
+            for (const [i,el] of audio.entries()) {
+              const source=new MediaSource();
+              const opened=new Promise(resolve=>source.onsourceopen=resolve);
+              el.src=URL.createObjectURL(source);
+              await opened;
+              const buffer=source.addSourceBuffer("audio/aac");
+              const appended=new Promise(resolve=>buffer.onupdateend=resolve);
+              // AAC-LC silence, mono at 48 kHz.
+              buffer.appendBuffer(new Uint8Array([0xff,0xf1,0x4c,0x40,1,0x7f,0xfc,1,0x18,0x20,7]));
+              await appended;
+              source.endOfStream();
+              for (const name of ["playing","seeking","seeked","ended"])
+                el.addEventListener(name,()=>events.push(i+name));
+              await el.play();
+            }
+          });
+          c.getPlayerManager().setMessageInterceptor("LOAD",r=>{
+            if (audio[1].currentTime!==0.02 || events.join()!=="0playing,1playing,0seeking,0seeked,1ended") throw Error(events);
+            r.media.contentUrl="https://cdn.example/ok";
+            return r;
+          });
+          c.start();
+        "#,
+        )
+        .await;
+        struct Player(tokio::sync::mpsc::UnboundedSender<Arc<str>>);
+        #[async_trait]
+        impl PlaybackController for Player {
+            async fn load(&self, media: PlaybackMedia) {
+                let StreamSource::Files(files) = &media.streams[0].source else {
+                    panic!("expected local presentation")
+                };
+                self.0
+                    .send(files.0.presentation_id().unwrap().into())
+                    .unwrap();
+            }
+            async fn play(&self) {}
+            async fn pause(&self) {}
+            async fn stop(&self) {}
+            async fn seek(&self, _: f64) {}
+        }
+        let app = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let session = app.session;
+        let mut first = context().with_playback_controller(Arc::new(Player(tx)));
+        session
+            .on_message(&first, &app.namespaces[0], &json!("start"))
+            .await;
+        let mut second = first.clone();
+        first.presentation_id = Some(rx.try_recv().unwrap());
+        second.presentation_id = Some(rx.try_recv().unwrap());
+        assert_ne!(first.presentation_id, second.presentation_id);
+        let playing = PlaybackState {
+            player_state: PlayerState::Playing,
+            current_time: 0.01,
+            duration: None,
+            idle_reason: None,
+        };
+        session.on_playback_update(&first, playing.clone()).await;
+        session.on_playback_update(&second, playing.clone()).await;
+        session.on_seek(&first, 0.01, None).await;
+        session.on_playback_update(&first, playing.clone()).await;
+        session
+            .on_message(&first, &app.namespaces[0], &json!("detach"))
+            .await;
+        session.on_playback_update(&second, playing.clone()).await;
+        let finished = PlaybackState {
+            player_state: PlayerState::Idle,
+            idle_reason: Some(vibecast_sdk::IdleReason::Finished),
+            ..playing
+        };
+        session.on_playback_update(&first, finished.clone()).await;
+        session
+            .on_playback_update(
+                &second,
+                PlaybackState {
+                    current_time: 0.02,
+                    ..finished
+                },
+            )
+            .await;
+        session
+            .resolve_media(&second, &load("verify"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

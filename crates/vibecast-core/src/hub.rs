@@ -270,7 +270,7 @@ enum AppJob {
         namespace: String,
         data: Value,
     },
-    Seek(f64, Option<i64>),
+    Seek(AppContext, f64, Option<i64>),
     /// Canonical playback state changed.
     PlaybackUpdate {
         ctx: AppContext,
@@ -391,7 +391,7 @@ async fn run_app_session(
                     tracing::debug!(namespace = %namespace, "app left message unhandled");
                 }
             }
-            AppJob::Seek(position, refill) => app.on_seek(&ctx, position, refill).await,
+            AppJob::Seek(ctx, position, refill) => app.on_seek(&ctx, position, refill).await,
             AppJob::PlaybackUpdate {
                 ctx,
                 state,
@@ -1276,9 +1276,14 @@ impl DeviceHub {
             .await;
             // The refill owns the waiting event. Mark the seek before reporting
             // buffering so the app cannot mistake it for a playback stall.
-            let _ = self.sessions[session_id]
+            let session = &self.sessions[session_id];
+            let _ = session
                 .jobs
-                .send(AppJob::Seek(position, Some(generation)))
+                .send(AppJob::Seek(
+                    Self::callback_context(session, None),
+                    position,
+                    Some(generation),
+                ))
                 .await;
             self.notify_app(session_id).await;
             return;
@@ -1313,9 +1318,14 @@ impl DeviceHub {
         }
         self.notify_app(session_id).await;
         if buffer.is_some() {
-            let _ = self.sessions[session_id]
+            let session = &self.sessions[session_id];
+            let _ = session
                 .jobs
-                .send(AppJob::Seek(position, None))
+                .send(AppJob::Seek(
+                    Self::callback_context(session, None),
+                    position,
+                    None,
+                ))
                 .await;
         }
     }
@@ -1695,7 +1705,16 @@ impl DeviceHub {
         mut prepared: Option<Box<PlayerPreload>>,
     ) {
         media.session_id = session_id.to_string();
-        let coordinator = &self.sessions[session_id].coordinator;
+        // Keep the attachment across seek refills, even while the proxy is unregistered.
+        let session = self.sessions.get_mut(session_id).unwrap();
+        session.ctx.presentation_id = match media.streams.as_slice() {
+            [vibecast_sdk::PlaybackStream {
+                source: vibecast_sdk::StreamSource::Files(files),
+                ..
+            }] => files.0.presentation_id().map(Arc::from),
+            _ => None,
+        };
+        let coordinator = &session.coordinator;
         let load_id = coordinator.generation;
         if let Some(original) = &coordinator.current_media {
             inherit_track_info(&mut media, original);

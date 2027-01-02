@@ -433,6 +433,8 @@
     getMediaInformation: () => media,
     setMediaInformation(info, broadcast = true) {
       if (!info || typeof info !== "object") throw TypeError("expected media information");
+      const binding = presentations.get(activeElement);
+      if (binding && binding.info === media) binding.info = elementMedia = info;
       media = info;
       void emit(new events.MediaInformationChangedEvent(info));
       if (publicId) enqueue({type:"information", broadcast,
@@ -564,11 +566,12 @@
   });
   // A directly attached MediaSource has no sender LOAD. Use only explicit
   // receiver defaults, never license credentials from a previous item.
-  let presentationLicense;
+  const presentations = new WeakMap();
   function loadPresentation(el, presentation, refill) {
-    const data = {media,currentTime:el.currentTime,autoplay:refill == null || !el.paused};
+    const {info, license} = presentations.get(el);
+    const data = {media:info,currentTime:el.currentTime,autoplay:refill == null || !el.paused};
     const eme = globalThis.__emeAttachment?.(el);
-    enqueue({type:"load",presentation,refill,eme,data:{data,...(eme ? {} : presentationLicense)}});
+    enqueue({type:"load",presentation,refill,eme,data:{data,...(eme ? {} : license)}});
   }
   const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,caps.width,caps.height,hevcProfiles,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {
@@ -585,14 +588,16 @@
       metadata:{title:el.title || el.getAttribute("title")}};
     loading = true;
     const {licenseUrl,protectionSystem,licenseRequestHandler,licenseHandler} = defaults;
-    presentationLicense = licenseUrl ? {licenseUrl,protectionSystem,
+    const license = licenseUrl ? {licenseUrl,protectionSystem,
       network:bindNetwork({licenseRequestHandler,licenseHandler},false)} : undefined;
+    presentations.set(el,{info:media,license});
     loadPresentation(el,id);
   }, (el,duration) => {
     if (el === activeElement && media && media.duration !== duration) {
       player.setMediaInformation({...media,duration});
     }
   }, el => {
+    presentations.delete(el);
     if (activeElement === el) {
       activeElement = null;
       player.stop();
@@ -664,6 +669,7 @@
     if (status === "IDLE") {
       mediaSource.finishPlay(el,"AbortError");
       mediaSource.awaitingSeek.delete(el);
+      presentations.delete(el);
       const completedSeek = el.seeking && state.idleReason === "FINISHED";
       el.seeking = false;
       activeElement = null;
@@ -895,7 +901,7 @@
     return namespaces();
   };
   let result;
-  globalThis.__take = () => {
+  globalThis.__take = (consume = false) => {
     if (shutdown) return JSON.stringify({actions:actions.filter(action=>action.type === "send")});
     let delay = __delay();
     if (idleDeadline !== null) {
@@ -905,6 +911,7 @@
     }
     if (stopping) return JSON.stringify({stopApplication:true});
     const response = JSON.stringify({result, actions, statusText, maxInactivity, delay});
+    if (consume) actions = [];
     maxInactivity = undefined;
     statusText = undefined;
     return response;
@@ -1019,9 +1026,24 @@
       const callback = event.type === "SENDER_CONNECTED" ? "onSenderConnected" : "onSenderDisconnected";
       await manager[callback]?.(change);
       await system.fire(event.type, change);
-    } else if (event.type === "seek") {
-      mediaSource.seek(activeElement,event.position,event.refill);
-    } else if (event.type === "state") {
+    } else if (event.type === "seek" || event.type === "state") {
+      // A decoder may acknowledge a load after another element requested playback.
+      // Route identified reports to the attachment that issued that load.
+      if (event.presentation != null) {
+        const el = mediaSource.element(event.presentation);
+        const binding = presentations.get(el);
+        // A detached element must not consume playback events for its replacement.
+        if (!binding && (activeElement || event.data?.playerState !== "IDLE")) return;
+        if (binding && el !== activeElement) {
+          activeElement = el;
+          media = elementMedia = binding.info;
+          publicId = media.contentId;
+          statusContentId = null;
+          state = binding.state ?? {};
+        }
+        if (binding && event.type === "state") binding.state = event.data;
+      }
+      if (event.type === "seek") return mediaSource.seek(activeElement,event.position,event.refill);
       const previous = state;
       state = event.data;
       if ((previous.playerState ?? "IDLE") !== state.playerState) resetIdleTimeout(state.playerState);

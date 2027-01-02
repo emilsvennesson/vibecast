@@ -721,6 +721,15 @@ A new attachment using a revoked URL or an already attached source
 reports `NETWORK_NO_SOURCE` and `MEDIA_ERR_SRC_NOT_SUPPORTED` on the
 requesting element. The original element can continue playback.
 
+Each generated DASH source supplies its opaque attachment ID to the hub.
+The hub snapshots it for playback and seek callbacks before the receiver
+processes them. Seek refills retain the ID across proxy replacement. The
+runtime uses that ID to route reports to the original element, including
+when another load is pending. A late report from a detached source cannot
+advance or finish the replacement. The ID stays internal to the app session.
+The player still uses the existing load ID and the sender sees the public
+content ID.
+
 `sourceBuffers` lists all attached buffers. In the window, an initialization
 segment populates `audioTracks` and `videoTracks` on the source buffer and
 the media element. Both lists reference the same track objects. The

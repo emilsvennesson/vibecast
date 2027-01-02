@@ -190,6 +190,8 @@ impl ReceiverContext {
 pub struct AppContext {
     /// Session id.
     pub session_id: String,
+    /// Local presentation owning this playback callback, if supplied by the app.
+    pub presentation_id: Option<Arc<str>>,
     /// Transport id for the session.
     pub transport_id: String,
     /// Launched Cast app id.
@@ -226,6 +228,7 @@ impl AppContext {
         let app_id = app_id.into();
         Self {
             session_id: session_id.into(),
+            presentation_id: None,
             transport_id: transport_id.into(),
             settings: vibecast_settings::SettingsService::empty_reader(app_id.clone()),
             app_id,

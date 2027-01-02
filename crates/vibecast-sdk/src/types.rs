@@ -71,6 +71,10 @@ pub struct MediaBuffer {
 
 /// A load-local resource provider. Return only files owned by this presentation.
 pub trait MediaResources: Send + Sync {
+    /// Opaque app-local attachment identity for playback and seek callbacks.
+    fn presentation_id(&self) -> Option<&str> {
+        None
+    }
     /// Direct CDM attachment (player document, element, keys) for this presentation.
     fn eme_attachment(&self) -> Option<(&str, u32, u32)> {
         None
