@@ -1348,9 +1348,15 @@ compares FFmpeg frame checksums and timestamps before and after packaging
 
 `test mse-switch` changes AVC from 320×180 at 24 fps to 640×360 at 30 fps
 at six seconds. The two periods use different MP4 timescales. The sender
-checks both resolutions in Chrome and a disposable Kodi instance. The receiver page exposes `videoWidth` and `videoHeight`
-from the AVC sample description at the playhead. It queues `resize` when
-the dimensions change. The sender checks that buffering a future period
+checks both resolutions in Chrome and a disposable Kodi instance. For
+MSE playback, the receiver reads `videoWidth` and `videoHeight` from the
+sample description at the playhead. For direct video URLs, it reads the
+current player's dimensions from `AppContext.video_info`. When dimensions
+are known at startup, the runtime queues [resize](https://html.spec.whatwg.org/multipage/media.html#dom-video-videowidth)
+before `loadedmetadata`. Repeated observations of the same size do not
+fire another event. The headless sender replays the first period as a
+direct URL and checks event order and dimension reset on source removal.
+The sender checks that buffering a future period
 does not resize the video early and that a simulated seek across the cut
 in either direction selects the right size. FFmpeg verifies the timestamps
 and dimensions of all 324 video frames and checks for missing or

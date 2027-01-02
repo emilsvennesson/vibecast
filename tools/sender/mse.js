@@ -2,6 +2,7 @@ const context = cast.framework.CastReceiverContext.getInstance();
 const namespace = "urn:x-cast:test.fragments";
 let source, buffers, video;
 const sizes = [];
+let initialSize;
 const streaming = [];
 let evictions = 0;
 function update(buffer,action) {
@@ -51,6 +52,23 @@ context.addCustomMessageListener(namespace,async event=>{
   const reply = data => context.sendCustomMessage(namespace,event.senderId,data);
   let step = "open";
   try {
+    if (event.data.direct) {
+      const clip = document.createElement("video");
+      const events = [];
+      for (const name of ["resize","loadedmetadata","playing"]) {
+        clip.addEventListener(name, e=>{
+          events.push([e.type,clip.videoWidth,clip.videoHeight,e.isTrusted]);
+          if (name === "playing") clip.pause();
+        });
+      }
+      clip.onpause = () => {
+        clip.removeAttribute("src");
+        reply({type:"direct",events,reset:[clip.videoWidth,clip.videoHeight,clip.readyState]});
+      };
+      clip.src = "/sample.mp4";
+      await clip.play();
+      return;
+    }
     if (event.data.decoderFailure) {
       step = "prepare decoder failure";
       if (event.data.reopen) await update(buffers[0],()=>buffers[0].remove(10,Infinity));
@@ -193,6 +211,7 @@ context.addCustomMessageListener(namespace,async event=>{
       video = document.createElement("video");
       if (video.videoWidth !== 0 || video.videoHeight !== 0) throw Error("initial dimensions");
       video.onresize = () => sizes.push([video.videoWidth,video.videoHeight]);
+      video.onloadedmetadata = () => { initialSize = sizes.at(-1); };
       source = event.data.managed ? new ManagedMediaSource() : new MediaSource();
       if (event.data.managed) {
         source.onstartstreaming = source.onendstreaming = () => streaming.push(source.streaming);
@@ -579,7 +598,7 @@ context.addCustomMessageListener(namespace,async event=>{
         video.seekable.length !== 1 || video.seekable.start(0) !== 0 ||
         video.seekable.end(0) !== (duration === Infinity ? video.buffered.end(0) : duration))
       throw Error("incorrect duration or seek bounds");
-    reply({type:"ready",start:video.buffered.start(0),end:video.buffered.end(0),state:source.readyState,sizes,streaming,evictions});
+    reply({type:"ready",start:video.buffered.start(0),end:video.buffered.end(0),state:source.readyState,sizes,initialSize,streaming,evictions});
   } catch(e) {reply({type:"failure",step,reason:e.message});}
 });
 context.start();

@@ -203,6 +203,8 @@ pub struct AppContext {
     pub session_id: String,
     /// Local presentation owning this playback callback, if supplied by the app.
     pub presentation_id: Option<Arc<str>>,
+    /// Observed video on this playback callback, independent of receiver limits.
+    pub video_info: Option<crate::VideoInformation>,
     /// Transport id for the session.
     pub transport_id: String,
     /// Launched Cast app id.
@@ -240,6 +242,7 @@ impl AppContext {
         Self {
             session_id: session_id.into(),
             presentation_id: None,
+            video_info: None,
             transport_id: transport_id.into(),
             settings: vibecast_settings::SettingsService::empty_reader(app_id.clone()),
             app_id,

@@ -2567,12 +2567,9 @@ impl DeviceHub {
                     duration: coordinator.current_media.as_ref().and_then(|m| m.duration),
                     idle_reason: coordinator.idle_reason,
                 };
-                (
-                    session.jobs.clone(),
-                    Self::callback_context(session, None),
-                    state,
-                    coordinator.current_time,
-                )
+                let mut ctx = Self::callback_context(session, None);
+                ctx.video_info = coordinator.video_info();
+                (session.jobs.clone(), ctx, state, coordinator.current_time)
             }
             None => return,
         };

@@ -261,6 +261,13 @@ impl MediaSession {
             .map(|v| (self.generation, v));
     }
 
+    /// Last video observation for the active load, shared by sender and app callbacks.
+    pub fn video_info(&self) -> Option<VideoInformation> {
+        let (generation, info) = self.video_info?;
+        (generation == self.generation && !self.loading && self.player_state != PlayerState::Idle)
+            .then_some(info)
+    }
+
     fn media_status(&self) -> Option<MediaStatus> {
         if self.loading {
             return self
@@ -319,10 +326,7 @@ impl MediaSession {
             break_status: client
                 .map(ClientBreak::status)
                 .or_else(|| ad.map(|clip| clip.status)),
-            video_info: self
-                .video_info
-                .filter(|(generation, _)| is_active && *generation == self.generation)
-                .map(|(_, info)| info),
+            video_info: self.video_info(),
             live_seekable_range: self.live_seekable_range.filter(|_| is_active).map(|range| {
                 LiveSeekableRange {
                     start: self.content_time(range.start),

@@ -252,6 +252,7 @@ def exercise(cast, origin, player, recover):
             response = channel.received["ready"]
             if origin.switch:
                 assert response["sizes"] == [[320, 180]], response
+                assert response["initialSize"] == [320, 180], response
             assert response["state"] == ("ended" if last else "open")
             expected = clip_end if clip_end and last else (stop - 1) * 2
             assert abs(response["end"] - expected) < 0.1, response
@@ -500,6 +501,14 @@ def exercise(cast, origin, player, recover):
             expect_error(origin.mpd_url, 404)
         finally:
             cast.unregister_handler(channel)
+        channel = send(cast, "urn:x-cast:test.fragments", {"direct": True})
+        try:
+            wait_for("direct video events", lambda: bool(channel.received))
+            assert channel.received["direct"]["reset"] == [0, 0, 0]
+            events = channel.received["direct"]["events"]
+            assert events == [[name, 320, 180, True] for name in ("resize", "loadedmetadata", "playing")], events
+        finally:
+            cast.unregister_handler(channel)
     else:
         complete = inspect_mpd(origin, 12, True)
         if not origin.muxed:
@@ -732,6 +741,8 @@ def inspect_switch(origin):
             frames = decoded["frames"]
             fps = (24, 30)[i]
             assert len(frames) == 6 * fps
+            if i == 0:
+                origin.meter["/sample.mp4"] = ("video/mp4", bytes(data))
             first = frames[0]
             origin.video_periods.append((float(first["pts_time"]), {
                 "width": first["width"], "height": first["height"], "hdrType": "sdr",

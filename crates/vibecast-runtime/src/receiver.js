@@ -802,11 +802,18 @@
   function reportMedia(previous) {
     const el = activeElement;
     if (!el) return;
-    const fire = type => el.dispatchEvent({type,target:el});
+    const direct = !presentations.has(el);
+    const url = el.currentSrc;
+    const dispatch = type => {
+      if (direct) mediaTasks.push(()=>{
+        if (el.currentSrc === url) fire(el,new Event(type));
+      });
+      else fire(el,new Event(type));
+    };
     // A coordinator position update can precede the seek notification.
     if (mediaSource.awaitingSeek.has(el) && state.playerState !== "IDLE") return;
     el._time = state.currentTime;
-    mediaSource.resize(el);
+    if (!direct) mediaSource.resize(el);
     if (state.duration != null) el.duration = state.duration;
     const status = state.playerState;
     mediaSource.monitor(el,previous === "PLAYING" && status === "BUFFERING");
@@ -821,30 +828,32 @@
       el.ended = state.idleReason === "FINISHED";
       if (state.idleReason === "ERROR" && mediaSource.playerFailed(el)) return;
       if (completedSeek) {
-        fire("timeupdate");
-        fire("seeked");
+        dispatch("timeupdate");
+        dispatch("seeked");
       }
-      fire(el.ended ? "ended" : state.idleReason === "ERROR" ? "error" : "emptied");
+      dispatch(el.ended ? "ended" : state.idleReason === "ERROR" ? "error" : "emptied");
       return;
     }
     if (status === "BUFFERING") return;
     el.paused = status === "PAUSED";
-    if (el.readyState < 3) {
-      const needsMetadata = el.readyState === 0;
-      el.readyState = 4;
-      if (needsMetadata) fire("loadedmetadata");
-      fire("canplay");
+    const needsMetadata = el.readyState === 0;
+    const canPlay = el.readyState < 3;
+    if (canPlay) el.readyState = 4;
+    if (direct) mediaSource.resize(el,state.videoInfo);
+    if (canPlay) {
+      if (needsMetadata) dispatch("loadedmetadata");
+      dispatch("canplay");
     }
     const sought = el.seeking;
     if (sought) {
       el.seeking = false;
       el.readyState = 4;
-      fire("timeupdate");
-      fire("seeked");
+      dispatch("timeupdate");
+      dispatch("seeked");
     }
-    if (previous !== status) fire(el.paused ? "pause" : "playing");
+    if (previous !== status || needsMetadata) dispatch(el.paused ? "pause" : "playing");
     mediaSource.finishPlay(el,el.paused ? "AbortError" : null);
-    if (!sought) fire("timeupdate");
+    if (!sought) dispatch("timeupdate");
   }
   // READY can publish state before the host attaches the session channel.
   let maxInactivity, statusText, stopping = false, shutdown = false;

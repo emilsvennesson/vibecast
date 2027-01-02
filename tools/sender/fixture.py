@@ -496,7 +496,8 @@ def respond(ws, origin):
                 for _ in range(2):
                     ws.send(json.dumps(dict(report, playerState="IDLE", idleReason="FINISHED")))
                 continue
-            if origin.page == "/mse":
+            direct_video = origin.page == "/mse" and url == root + "/sample.mp4"
+            if origin.page == "/mse" and not direct_video:
                 import mse
                 assert cmd["media"]["streams"][0]["contentType"] == "application/dash+xml"
                 if hasattr(origin, "mpd_url"):
@@ -517,10 +518,12 @@ def respond(ws, origin):
                         assert reply.status == 206
                         assert reply.read() == {"8-11":b"WAVE", "-4":Origin.audio[-4:], "12-":Origin.audio[12:]}[spec]
                 expect_error(Request(url, headers={"Range":"bytes=99999999-"}), 416)
-            elif url not in (root + "/audio.wav", root + "/second.wav", root + "/short-ad.wav"):
+            elif not direct_video and url not in (root + "/audio.wav", root + "/second.wav", root + "/short-ad.wav"):
                 raise ValueError("unexpected audio route")
             with urlopen(url, timeout=5) as response:
-                if origin.page != "/mse":
+                if direct_video:
+                    assert response.read() == origin.meter["/sample.mp4"][1]
+                elif origin.page != "/mse":
                     audio = response.read()
                     if audio[:4] != b"RIFF":
                         raise ValueError("not audio")

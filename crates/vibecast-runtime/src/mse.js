@@ -91,10 +91,12 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     videoWidth: {get() { return sizes.get(this)?.[0] ?? 0; }},
     videoHeight: {get() { return sizes.get(this)?.[1] ?? 0; }},
   });
-  function resize(el) {
+  function resize(el, videoInfo) {
     const source = attached.get(el);
-    if (!source || !(el instanceof HTMLVideoElement) || !el.readyState) return;
-    const size = dimensions(source.id,el.currentTime) ?? [0,0];
+    if (!(el instanceof HTMLVideoElement) || !el.readyState || (!source && !videoInfo)) return;
+    // MSE knows the frame at a seek target before the decoder acknowledges it.
+    const size = source ? dimensions(source.id,el.currentTime) ?? [0,0]
+                        : [videoInfo.width,videoInfo.height];
     if (size[0] === el.videoWidth && size[1] === el.videoHeight) return;
     sizes.set(el,size);
     queue(el,"resize");
@@ -423,6 +425,7 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
           updateActive(this);
           if ([...source.sourceBuffers].every(initialized) && source.element.readyState === HTMLMediaElement.HAVE_NOTHING) {
             source.element.readyState = HTMLMediaElement.HAVE_METADATA;
+            resize(source.element);
             queue(source.element,"loadedmetadata");
           }
         }
@@ -703,15 +706,16 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
   }
   function detach(el) {
     const old = attached.get(el);
+    if (!old && !el.currentSrc) return;
+    stop(el);
+    sizes.delete(el);
     if (old) {
-      stop(el);
       finishPlay(el,"AbortError");
       attached.delete(el);
       old.resource?.owner.active.delete(old.resource);
       awaitingSeek.delete(el);
       endSeeks.delete(el);
       el.seeking = false;
-      sizes.delete(el);
       old[state] = "closed";
       managed.monitor(old);
       for (const buffer of old.sourceBuffers) {
@@ -723,15 +727,15 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
       abandoned.unregister(presentations.get(old.id));
       releasePresentation(old.id);
       old.element = null;
-      el.currentSrc = "";
-      el.paused = true;
-      el.ended = false;
-      el._time = 0;
-      el.readyState = 0;
-      el.duration = NaN;
-      el.buffered = el.seekable = ranges();
       queue(old,"sourceclose");
     }
+    el.currentSrc = "";
+    el.paused = true;
+    el.ended = false;
+    el._time = 0;
+    el.readyState = HTMLMediaElement.HAVE_NOTHING;
+    el.duration = NaN;
+    el.buffered = el.seekable = ranges();
   }
   const providers = new WeakMap();
   Object.defineProperty(proto,"srcObject",{
@@ -926,8 +930,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, width
     });
   }
   function reload(el) {
-    if (!attached.has(el)) return;
-    attach(el);
+    if (attached.has(el)) attach(el);
+    else detach(el);
   }
   function monitor(el, stalled) {
     const source = attached.get(el);

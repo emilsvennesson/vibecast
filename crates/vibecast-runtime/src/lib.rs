@@ -868,6 +868,7 @@ impl AppSession for Session {
     async fn on_timeline_update(&self, ctx: &AppContext, state: PlaybackState, raw_time: f64) {
         let data = json!({
             "rawCurrentTime":raw_time,
+            "videoInfo":ctx.video_info,
             "currentTime":state.current_time,
             "duration":state.duration,
             "idleReason":state.idle_reason, "playerState":state.player_state
@@ -3755,8 +3756,11 @@ mod tests {
           const mgr=cast.receiver.CastReceiverManager.getInstance();
           const bus=mgr.getCastMessageBus("urn:x-cast:remote","JSON");
           const video=document.createElement("VIDEO");
+          const sizes=[];
+          video.onresize=()=>sizes.push(video.videoWidth+"x"+video.videoHeight);
           bus.onMessage=async e=>{
             if (e.data.key==="objects") {
+              if (sizes.join()!=="640x360,1280x720") throw Error("resize sequence");
               for (const byte of [1,2]) {
                 const url=URL.createObjectURL(new Blob([new Uint8Array([byte])],{type:"audio/wav"}));
                 await new Audio(url).play();
@@ -3820,7 +3824,7 @@ mod tests {
         let (tx, mut received) = tokio::sync::mpsc::unbounded_channel();
         let (updates, mut metadata) = tokio::sync::mpsc::unbounded_channel();
         let player = Arc::new(Player(tx, Default::default(), updates));
-        let ctx = context().with_playback_controller(player.clone());
+        let mut ctx = context().with_playback_controller(player.clone());
         let app = resolver
             .prepare("ABCDEF01", &Default::default())
             .await
@@ -3837,17 +3841,24 @@ mod tests {
         let content_id = media.content_id.unwrap();
         assert!(!content_id.contains("private"));
         assert_eq!(media.start_time, 4.0);
-        app.session
-            .on_playback_update(
-                &ctx,
-                PlaybackState {
-                    player_state: PlayerState::Playing,
-                    current_time: 5.0,
-                    duration: Some(60.0),
-                    idle_reason: None,
-                },
-            )
-            .await;
+        for (width, height) in [(640, 360), (640, 360), (1280, 720)] {
+            ctx.video_info = Some(vibecast_sdk::VideoInformation {
+                width,
+                height,
+                hdr_type: vibecast_sdk::HdrType::Sdr,
+            });
+            app.session
+                .on_playback_update(
+                    &ctx,
+                    PlaybackState {
+                        player_state: PlayerState::Playing,
+                        current_time: 5.0,
+                        duration: Some(60.0),
+                        idle_reason: None,
+                    },
+                )
+                .await;
+        }
         tokio::time::timeout(std::time::Duration::from_secs(1), player.1.notified())
             .await
             .unwrap();
