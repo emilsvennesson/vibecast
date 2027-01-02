@@ -32,7 +32,9 @@ packet hashes, timestamps, frame dimensions and keyframe flags. FFmpeg with libo
 compares decoded floating-point audio over the published duration for
 the WPT Opus clip and generated stereo WebM with several frame lengths.
 The adjacent-clip test decodes each period separately and checks both
-sample counts and DASH timestamps at the join.
+sample counts and DASH timestamps at the join. The multiplexed test
+requires libvpx and libopus. It checks VP8 and VP9 with Opus in opposite
+track orders, rejects clusters missing a track and replays after a reset.
 
 ```sh
 WPT_ROOT=target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test webm -- --ignored

@@ -2,16 +2,17 @@
 //! the track and packets. Repackage the compressed samples using the same MP4
 //! path as native fMP4 input, including windows, offsets and DASH periods.
 mod opus;
-use super::{remux, Bytes, BytesMut, TimeRange, Timeline, Track, LIMIT};
-use mp4_atom::{Codec, TrunEntry, Visual, Vp08, Vp09, VpcC};
+use super::{remux, Bytes, BytesMut, Init, State, TimeRange, Timeline, Track, LIMIT};
+use mp4_atom::{Codec, Decode, Ftyp, Moof, Moov, TrunEntry, Visual, Vp08, Vp09, VpcC};
 use std::io::Cursor;
 use symphonia_core::{
     codecs::video::{
         well_known::{CODEC_ID_VP8, CODEC_ID_VP9},
         VideoCodecId,
     },
-    formats::FormatReader,
+    formats::{FormatReader, Track as MkvTrack},
     io::MediaSourceStream,
+    packet::Packet,
 };
 use symphonia_format_mkv::MkvReader;
 
@@ -27,20 +28,31 @@ pub enum WebmCodec {
     Vp9,
     /// An unspecified codec on a player supporting both formats.
     Vp8OrVp9,
+    Vp8Opus,
+    Vp9Opus,
+    Vp8OrVp9Opus,
 }
 
 impl WebmCodec {
     pub(super) fn kind(self) -> &'static str {
         if self == Self::Opus {
             "audio"
+        } else if matches!(self, Self::Vp8Opus | Self::Vp9Opus | Self::Vp8OrVp9Opus) {
+            "mux"
         } else {
             "video"
         }
     }
     fn accepts(self, codec: VideoCodecId) -> bool {
         match codec {
-            CODEC_ID_VP8 => matches!(self, Self::Vp8 | Self::Vp8OrVp9),
-            CODEC_ID_VP9 => matches!(self, Self::Vp9 | Self::Vp8OrVp9),
+            CODEC_ID_VP8 => matches!(
+                self,
+                Self::Vp8 | Self::Vp8OrVp9 | Self::Vp8Opus | Self::Vp8OrVp9Opus
+            ),
+            CODEC_ID_VP9 => matches!(
+                self,
+                Self::Vp9 | Self::Vp8OrVp9 | Self::Vp9Opus | Self::Vp8OrVp9Opus
+            ),
             _ => false,
         }
     }
@@ -55,10 +67,15 @@ enum Detected {
 #[derive(Clone, Default)]
 pub(super) struct Input {
     header: Bytes,
-    codec: Option<Detected>,
+    tracks: Vec<(u32, Detected)>,
     pending: BytesMut,
     scanned: usize,
     sequence: u32,
+}
+
+struct Output {
+    init: bool,
+    tracks: Vec<(&'static str, Bytes)>,
 }
 
 impl Input {
@@ -68,8 +85,10 @@ impl Input {
 
     pub fn abort(&mut self) -> usize {
         self.scanned = 0;
-        if let Some(Detected::Opus(clock)) = &mut self.codec {
-            clock.next = None;
+        for (_, codec) in &mut self.tracks {
+            if let Detected::Opus(clock) = codec {
+                clock.next = None;
+            }
         }
         std::mem::take(&mut self.pending).len()
     }
@@ -78,7 +97,82 @@ impl Input {
         !self.pending.is_empty()
     }
 
-    fn next(&mut self, codec: WebmCodec) -> Option<Option<Bytes>> {
+    fn initialize(&mut self, header: Bytes, codec: WebmCodec) -> Option<Output> {
+        let mkv = reader(&header, &[0x1f, 0x43, 0xb6, 0x75, 0x80])?;
+        let mux = codec.kind() == "mux";
+        if mkv.tracks().len() != 1 + usize::from(mux) {
+            return None;
+        }
+        if mux && mkv.tracks()[0].time_base != mkv.tracks()[1].time_base {
+            return None;
+        }
+        let mut detected = Vec::new();
+        let mut tracks = Vec::new();
+        for track in mkv.tracks() {
+            let audio = track.codec_params.as_ref()?.audio().is_some();
+            let kind = if audio { "audio" } else { "video" };
+            if (!mux && kind != codec.kind())
+                || tracks.iter().any(|(k, _)| *k == kind)
+                || detected.iter().any(|(id, _)| *id == track.id)
+            {
+                return None;
+            }
+            let (init, format) = if audio {
+                opus::initialization(&mkv, track)?
+            } else {
+                initialization(&mkv, track, codec)?
+            };
+            tracks.push((kind, init));
+            detected.push((track.id, format));
+        }
+        self.header = header;
+        self.tracks = detected;
+        Some(Output { init: true, tracks })
+    }
+
+    fn cluster(&mut self, cluster: &[u8], codec: WebmCodec) -> Option<Output> {
+        let mut mkv = reader(&self.header, cluster)?;
+        let mut packets = [Vec::new(), Vec::new()];
+        let mut last = i64::MIN;
+        while let Some(packet) = mkv.next_packet().ok()? {
+            let index = self
+                .tracks
+                .iter()
+                .position(|(id, _)| *id == packet.track_id)?;
+            // Compare presentation times after Symphonia applies CodecDelay.
+            let timestamp = packet.pts.get();
+            if timestamp < last || packets[index].len() >= 65536 {
+                return None;
+            }
+            last = timestamp;
+            packets[index].push(packet);
+        }
+        let mut tracks = Vec::new();
+        for ((id, format), packets) in self.tracks.iter_mut().zip(packets) {
+            if packets.is_empty() {
+                return None;
+            }
+            tracks.push(match format {
+                Detected::Video(v) if codec.accepts(*v) => {
+                    ("video", fragment(*id, packets, *v, self.sequence)?)
+                }
+                Detected::Opus(clock) if codec.kind() != "video" => (
+                    "audio",
+                    clock.fragment(*id, packets, cluster, self.sequence)?,
+                ),
+                _ => return None,
+            });
+        }
+        if tracks.is_empty() {
+            return None;
+        }
+        Some(Output {
+            init: false,
+            tracks,
+        })
+    }
+
+    fn next(&mut self, codec: WebmCodec) -> Option<Option<Output>> {
         while let Some((id, len, _)) = element(&self.pending[self.scanned..])? {
             self.scanned += len;
             if self.scanned > 1024 * 1024 && (id == EBML || self.scanned > len) {
@@ -91,25 +185,13 @@ impl Input {
                     // Do not retain the backing allocation of an entire movie.
                     let header = Bytes::copy_from_slice(&self.pending.split_to(self.scanned));
                     self.scanned = 0;
-                    let (init, detected) = initialization(&header, codec)?;
-                    self.header = header;
-                    self.codec = Some(detected);
-                    return Some(Some(init));
+                    return self.initialize(header, codec).map(Some);
                 }
                 CLUSTER if self.scanned == len => {
-                    let detected = self.codec.as_mut()?;
                     let cluster = self.pending.split_to(len);
                     self.scanned = 0;
                     self.sequence = self.sequence.wrapping_add(1);
-                    return Some(Some(match detected {
-                        Detected::Video(id) if codec.accepts(*id) => {
-                            fragment(&self.header, &cluster, *id, self.sequence)?
-                        }
-                        Detected::Opus(clock) if codec == WebmCodec::Opus => {
-                            clock.fragment(&self.header, &cluster, self.sequence)?
-                        }
-                        _ => return None,
-                    }));
+                    return self.cluster(&cluster, codec).map(Some);
                 }
                 // Info, SeekHead, Cues, Tags, Void and CRC-32.
                 0x1549a966 | 0x114d9b74 | 0x1c53bb6b | 0x1254c367 | 0xec | 0xbf => {
@@ -196,12 +278,11 @@ fn reader(header: &[u8], cluster: &[u8]) -> Option<MkvReader<'static>> {
     MkvReader::try_new(input, Default::default()).ok()
 }
 
-fn initialization(header: &[u8], expected: WebmCodec) -> Option<(Bytes, Detected)> {
-    let mkv = reader(header, &[0x1f, 0x43, 0xb6, 0x75, 0x80])?;
-    let [track] = mkv.tracks() else { return None };
-    if expected == WebmCodec::Opus {
-        return opus::initialization(&mkv);
-    }
+fn initialization(
+    mkv: &MkvReader<'_>,
+    track: &MkvTrack,
+    expected: WebmCodec,
+) -> Option<(Bytes, Detected)> {
     let params = track.codec_params.as_ref()?.video()?;
     let clock = track.time_base?;
     if !expected.accepts(params.codec) || clock.numer.get() != 1 || track.id == 0 {
@@ -240,21 +321,16 @@ fn initialization(header: &[u8], expected: WebmCodec) -> Option<(Bytes, Detected
 }
 
 fn fragment(
-    header: &[u8],
-    cluster: &[u8],
+    track_id: u32,
+    packets: Vec<Packet>,
     codec: VideoCodecId,
     sequence_number: u32,
 ) -> Option<Bytes> {
-    let mut mkv = reader(header, cluster)?;
-    let track_id = mkv.tracks().first()?.id;
     let mut data = Vec::new();
     let mut samples: Vec<TrunEntry> = Vec::new();
     let mut first = None;
     let mut previous = 0;
-    while let Some(packet) = mkv.next_packet().ok()? {
-        if packet.track_id != track_id || samples.len() >= 65536 {
-            return None;
-        }
+    for packet in packets {
         let pts = u64::try_from(packet.pts.get()).ok()?;
         first.get_or_insert(pts);
         if let Some(last) = samples.last_mut() {
@@ -299,12 +375,69 @@ impl Track {
             let before = input.len();
             let next = input.next(codec);
             *used -= before - input.len();
-            let Some(bytes) = next? else { return Some(()) };
+            let Some(output) = next? else { return Some(()) };
+            let (_, bytes) = output.tracks.into_iter().next()?;
             if bytes.len() > LIMIT - *used {
                 return None;
             }
             *used += bytes.len();
             self.append(codec.kind(), &bytes, window, timeline, used)?;
         }
+    }
+}
+
+impl State {
+    pub(super) fn append_webm_mux(
+        &mut self,
+        codec: WebmCodec,
+        data: &[u8],
+        window: TimeRange,
+    ) -> Option<()> {
+        if self.mux.is_none() && !self.tracks.is_empty() {
+            return None;
+        }
+        if !self.mux.get_or_insert_default().is_empty() {
+            return None;
+        }
+        let mut input = self.webm_mux.take().unwrap_or_default();
+        self.used -= input.len();
+        input.pending.extend_from_slice(data);
+        let result = self.split_webm(&mut input, codec, window);
+        if result.is_none() {
+            input.abort();
+            self.timelines.entry("mux".into()).or_default().reset();
+        }
+        self.used += input.len();
+        self.webm_mux = Some(input);
+        result
+    }
+
+    fn split_webm(&mut self, input: &mut Input, codec: WebmCodec, window: TimeRange) -> Option<()> {
+        while let Some(output) = input.next(codec)? {
+            if output.init {
+                let mut tracks = std::collections::BTreeMap::new();
+                for (kind, bytes) in output.tracks {
+                    let mut cursor = bytes.as_ref();
+                    Ftyp::decode(&mut cursor).ok()?;
+                    let mut init = Init::parse(kind, Moov::decode(&mut cursor).ok()?)?;
+                    init.bytes = bytes;
+                    tracks.insert(kind.to_string(), init);
+                }
+                if self.install_mux(tracks, input.len()).is_none() {
+                    // A rejected initialization cannot authorize subsequent clusters.
+                    *input = Input::default();
+                    return None;
+                }
+            } else {
+                let mut inputs = Vec::new();
+                for (kind, bytes) in output.tracks {
+                    let moof = Moof::decode(&mut bytes.as_ref()).ok()?;
+                    let init = self.tracks.get(kind)?.init.as_ref()?;
+                    inputs.push((kind.to_string(), init.fragment(&moof, |_| {})?, bytes));
+                }
+                self.commit_mux(inputs, input.len(), window)?;
+            }
+        }
+        Some(())
     }
 }

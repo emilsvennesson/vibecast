@@ -14,6 +14,8 @@ fn packets(data: &[u8]) -> String {
             "error",
             "-protocol_whitelist",
             "pipe",
+            "-select_streams",
+            "v",
             "-show_frames",
             "-show_packets",
             "-show_data_hash",
@@ -29,8 +31,11 @@ fn packets(data: &[u8]) -> String {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(data).unwrap();
-    let result = child.wait_with_output().unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(move || pipe.write_all(data).unwrap());
+        child.wait_with_output().unwrap()
+    });
     assert!(
         result.status.success() && result.stderr.is_empty(),
         "{}",
@@ -42,9 +47,13 @@ fn packets(data: &[u8]) -> String {
 fn single_period(source: &Presentation, kind: &str) -> Vec<u8> {
     let mut bytes = source.read(&format!("{kind}.mp4")).unwrap().0.to_vec();
     let mpd = source.read(source.entry()).unwrap().0;
-    let xml = std::str::from_utf8(&mpd).unwrap();
-    for segment in xml.split("<S t=\"").skip(1) {
-        let time = segment.split('"').next().unwrap();
+    let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+    let rep = doc
+        .descendants()
+        .find(|n| n.has_tag_name("Representation") && n.attribute("id") == Some(kind))
+        .unwrap();
+    for segment in rep.descendants().filter(|n| n.has_tag_name("S")) {
+        let time = segment.attribute("t").unwrap();
         bytes.extend_from_slice(&source.read(&format!("{kind}-{time}.m4s")).unwrap().0);
     }
     bytes
@@ -333,4 +342,132 @@ fn adjacent_opus_clips_each_apply_their_own_pre_skip() {
         total += tick - offset;
     }
     assert_eq!(total, 2 * samples);
+}
+
+#[test]
+#[ignore = "requires ffmpeg with libopus and libvpx, and ffprobe"]
+fn multiplexed_webm_keeps_track_packets_and_shared_timing() {
+    for (encoder, first, second, codec) in [
+        ("libvpx", "0:v", "1:a", WebmCodec::Vp8Opus),
+        ("libvpx-vp9", "1:a", "0:v", WebmCodec::Vp9Opus),
+    ] {
+        let input = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=128x72:rate=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=sample_rate=48000",
+                "-map",
+                first,
+                "-map",
+                second,
+                "-t",
+                "1.24",
+                "-c:v",
+                encoder,
+                "-lag-in-frames",
+                "0",
+                "-g",
+                "10",
+                "-c:a",
+                "libopus",
+                "-f",
+                "webm",
+                "pipe:1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            input.status.success(),
+            "{}",
+            String::from_utf8_lossy(&input.stderr)
+        );
+        let input = input.stdout;
+        let window = TimeRange {
+            start: 0.,
+            end: f64::INFINITY,
+        };
+        let source = Presentation::default();
+        for rejected in [
+            WebmCodec::Opus,
+            WebmCodec::Vp8OrVp9,
+            if encoder == "libvpx" {
+                WebmCodec::Vp9Opus
+            } else {
+                WebmCodec::Vp8Opus
+            },
+        ] {
+            let other = Presentation::default();
+            assert!(other.append_webm(rejected, &input, window).is_none());
+            assert_eq!(other.retained_bytes(), 0);
+        }
+        // A Cluster carrying just one track must not publish half a segment.
+        let cluster = input
+            .windows(4)
+            .position(|w| w == [0x1f, 0x43, 0xb6, 0x75])
+            .unwrap();
+        let broken = Presentation::default();
+        broken
+            .append_webm(codec, &input[..cluster], window)
+            .unwrap();
+        let header_bytes = broken.retained_bytes();
+        let video = if first == "0:v" { 0x81 } else { 0x82 };
+        let incomplete = [
+            0x1f, 0x43, 0xb6, 0x75, 0x8a, 0xe7, 0x81, 0, 0xa3, 0x85, video, 0, 0, 0x80, 0x80,
+        ];
+        assert!(broken.append_webm(codec, &incomplete, window).is_none());
+        assert_eq!(broken.retained_bytes(), header_bytes);
+        assert!(broken.ranges("video").is_empty() && broken.ranges("audio").is_empty());
+        broken
+            .append_webm(codec, &input[cluster..], window)
+            .unwrap();
+        assert_eq!(broken.ranges("audio"), [0., 1.24]);
+        assert!(broken.reset());
+        assert_eq!(broken.retained_bytes(), header_bytes);
+        broken
+            .append_webm(codec, &input[cluster..cluster + 9], window)
+            .unwrap();
+        assert!(!broken.set_timestamp_offset("mux", 1.));
+        broken.abort("mux");
+        assert!(broken.set_timestamp_offset("mux", 1.));
+        broken
+            .append_webm(codec, &input[cluster..], window)
+            .unwrap();
+        assert_eq!(broken.ranges("audio"), [1., 2.24]);
+        broken.change_type("mux");
+        assert!(broken
+            .append_webm(codec, &input[cluster..], window)
+            .is_none());
+        broken.remove_track("mux");
+        assert_eq!(broken.retained_bytes(), 0);
+        source.append_webm(codec, &input[..8], window).unwrap();
+        source.abort("mux");
+        assert_eq!(source.retained_bytes(), 0);
+        for (i, chunk) in input.chunks(109).enumerate() {
+            source
+                .append_webm(codec, chunk, window)
+                .unwrap_or_else(|| panic!("{encoder} chunk {i}"));
+        }
+        assert_eq!(source.ranges("audio"), [0., 1.24]);
+        assert_eq!(source.ranges("video").len(), 2);
+        source.end().unwrap();
+        let video = packets(&single_period(&source, "video"));
+        let original = packets(&input);
+        assert_eq!(video.matches("frame|").count(), 31);
+        for (a, b) in original.lines().zip(video.lines()) {
+            assert_eq!(a, b);
+        }
+        assert_eq!(video.lines().count(), original.lines().count());
+        let audio = common::pcm("mp4", &single_period(&source, "audio"));
+        let original = common::pcm("webm", &input);
+        assert!(audio.starts_with(&original));
+        source.remove_track("mux");
+        assert_eq!(source.retained_bytes(), 0);
+    }
 }

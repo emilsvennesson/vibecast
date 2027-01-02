@@ -1,6 +1,6 @@
-//! Split a multiplexed AVC/AAC SourceBuffer into the same elementary track
+//! Split a multiplexed MP4 SourceBuffer into the same elementary track
 //! storage used for separate buffers. All byte offsets refer to the input moof.
-use super::{trim::encode_fragment, BytesMut, Init, State, TimeRange, LIMIT};
+use super::{trim::encode_fragment, Bytes, BytesMut, Fragment, Init, State, TimeRange, LIMIT};
 use mp4_atom::{Codec, Decode, Encode, Header, Moof, Moov};
 
 impl State {
@@ -50,7 +50,6 @@ impl State {
                         return None;
                     }
                     let mut tracks = std::collections::BTreeMap::new();
-                    let mut total = self.used;
                     for trak in &moov.trak {
                         let kind = match trak.mdia.minf.stbl.stsd.codecs.as_slice() {
                             [Codec::Mp4a(_) | Codec::Opus(_)] => "audio",
@@ -66,36 +65,14 @@ impl State {
                             .retain(|t| t.track_id == trak.tkhd.track_id);
                         let mut bytes = pending[..pos].to_vec();
                         single.encode(&mut bytes).ok()?;
-                        total += bytes.len();
                         let mut init = Init::parse(kind, single)?;
                         init.bytes = bytes.into();
-                        if self
-                            .tracks
-                            .get(kind)
-                            .and_then(|t| t.init.as_ref())
-                            .is_some_and(|old| !old.accepts(&init))
-                        {
-                            return None;
-                        }
                         tracks.insert(kind.to_string(), init);
                     }
-                    if tracks.len() != moov.trak.len()
-                        || !tracks.contains_key("video")
-                        || (!self.tracks.is_empty() && !self.tracks.keys().eq(tracks.keys()))
-                        || total + pending.len() - end > LIMIT
-                    {
+                    if tracks.len() != moov.trak.len() {
                         return None;
                     }
-                    for (kind, init) in tracks {
-                        self.tracks
-                            .entry(kind)
-                            .or_default()
-                            .initialize(init, &mut total);
-                    }
-                    self.used = total;
-                    if let Some(t) = self.timelines.get_mut("mux") {
-                        t.pending_init = false;
-                    }
+                    self.install_mux(tracks, pending.len() - end)?;
                     let _ = pending.split_to(end);
                     pos = 0;
                     continue;
@@ -142,7 +119,7 @@ impl State {
         }
         let mut inputs = Vec::new();
         let mut extents = Vec::new();
-        let mut total = self.used;
+
         for mut traf in moof.traf {
             let h = &traf.tfhd;
             let (kind, init) = self.tracks.iter().find_map(|(kind, t)| {
@@ -186,6 +163,58 @@ impl State {
             let bytes = encode_fragment(single, &data)?;
             inputs.push((kind, f, bytes));
         }
+        extents.sort_unstable();
+        if extents.windows(2).any(|p| p[0].1 > p[1].0) {
+            return None;
+        }
+        self.commit_mux(inputs, pending, window)
+    }
+
+    pub(super) fn install_mux(
+        &mut self,
+        tracks: std::collections::BTreeMap<String, Init>,
+        pending: usize,
+    ) -> Option<()> {
+        if !tracks.contains_key("video")
+            || (!self.tracks.is_empty() && !self.tracks.keys().eq(tracks.keys()))
+        {
+            return None;
+        }
+        let mut total = self.used;
+        for (kind, init) in &tracks {
+            total += init.bytes.len();
+            if self
+                .tracks
+                .get(kind)
+                .and_then(|t| t.init.as_ref())
+                .is_some_and(|old| !old.accepts(init))
+            {
+                return None;
+            }
+        }
+        if total + pending > LIMIT {
+            return None;
+        }
+        for (kind, init) in tracks {
+            self.tracks
+                .entry(kind)
+                .or_default()
+                .initialize(init, &mut total);
+        }
+        self.used = total;
+        if let Some(t) = self.timelines.get_mut("mux") {
+            t.pending_init = false;
+        }
+        Some(())
+    }
+
+    pub(super) fn commit_mux(
+        &mut self,
+        inputs: Vec<(String, Fragment, Bytes)>,
+        pending: usize,
+        window: TimeRange,
+    ) -> Option<()> {
+        let mut total = self.used;
         let mut timeline = self.timelines.get("mux").copied().unwrap_or_default();
         let restart = timeline.begin(inputs.iter().map(|(k, f, _)| (&self.tracks[k], f)))?;
         let mut ready = Vec::new();
@@ -197,10 +226,6 @@ impl State {
                 return None;
             }
             ready.push((kind, prepared));
-        }
-        extents.sort_unstable();
-        if extents.windows(2).any(|p| p[0].1 > p[1].0) {
-            return None;
         }
         if restart {
             for track in self.tracks.values_mut() {

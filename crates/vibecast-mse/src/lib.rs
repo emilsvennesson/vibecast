@@ -1,4 +1,4 @@
-//! fMP4, WebM video and ADTS audio SourceBuffers, exposed to players as a growing DASH presentation.
+//! fMP4, WebM and ADTS audio SourceBuffers, exposed to players as a growing DASH presentation.
 #![forbid(unsafe_code)]
 
 mod adts;
@@ -40,6 +40,7 @@ struct State {
     availability_start: Option<time::OffsetDateTime>,
     tracks: BTreeMap<String, Track>,
     mux: Option<BytesMut>,
+    webm_mux: Option<webm::Input>,
     used: usize,
     ended: bool,
 }
@@ -730,7 +731,7 @@ impl Presentation {
         self.append_input(kind, data, window, InputFormat::Mp4)
     }
 
-    /// Convert one elementary WebM SourceBuffer into fragmented MP4.
+    /// Convert one WebM SourceBuffer into fragmented MP4.
     pub fn append_webm(&self, codec: WebmCodec, data: &[u8], window: TimeRange) -> Option<()> {
         self.append_input(codec.kind(), data, window, InputFormat::Webm(codec))
     }
@@ -765,7 +766,11 @@ impl Presentation {
                     .get(kind)
                     .map_or(0, |track| track.segments.len())
             });
-            state.append_mux(data, window)?;
+            match format {
+                InputFormat::Webm(codec) => state.append_webm_mux(codec, data, window)?,
+                InputFormat::Mp4 if state.webm_mux.is_none() => state.append_mux(data, window)?,
+                _ => return None,
+            }
             for (kind, len) in ["audio", "video"].into_iter().zip(before) {
                 if let Some(track) = state.tracks.get_mut(kind) {
                     track.last_growth = track.segments.len().saturating_sub(len);
@@ -865,6 +870,14 @@ impl Presentation {
                     track.decode_bias = 0;
                     track.need_sync = true;
                 }
+                if let Some(mut input) = state.webm_mux.take() {
+                    state.used -= input.abort();
+                    if change_type {
+                        state.used -= input.len();
+                    } else {
+                        state.webm_mux = Some(input);
+                    }
+                }
                 if let Some(bytes) = state.mux.as_mut() {
                     state.used -= std::mem::take(bytes).len();
                 }
@@ -900,6 +913,10 @@ impl Presentation {
                 disabled: track.disabled,
                 ..Default::default()
             };
+        }
+        if let Some(input) = state.webm_mux.as_mut() {
+            input.abort();
+            used += input.len();
         }
         if let Some(pending) = state.mux.as_mut() {
             *pending = BytesMut::new();

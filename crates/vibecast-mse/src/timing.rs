@@ -101,10 +101,11 @@ impl Presentation {
         };
         state.ended = false;
         let parsing = match kind {
-            "mux" => state
-                .mux
-                .as_ref()
-                .is_some_and(|p| !state.tracks.is_empty() && !p.is_empty()),
+            "mux" => state.mux.as_ref().is_some_and(|p| {
+                !state.tracks.is_empty()
+                    && (!p.is_empty()
+                        || state.webm_mux.as_ref().is_some_and(|input| input.parsing()))
+            }),
             "audio" | "video" => state.tracks.get(kind).is_some_and(|t| {
                 t.init.is_some()
                     && (!t.pending.is_empty()

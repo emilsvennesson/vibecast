@@ -331,6 +331,23 @@ context.addCustomMessageListener(namespace,async event=>{
       if (picture.videoTracks.length !== 1 || picture.audioTracks.length || picture.buffered.length !== 1)
         throw Error("inferred video tracks");
       other.removeSourceBuffer(picture);
+      step = "multiplexed WebM";
+      const combined = 'video/webm; codecs="opus, vp9"';
+      if (MediaSource.isTypeSupported(combined) !== event.data.vp9 ||
+          MediaSource.isTypeSupported('video/webm; codecs="vp8,opus"'))
+        throw Error("multiplexed codec capabilities");
+      if (event.data.webm) {
+        const mux = other.addSourceBuffer(combined);
+        const data = new Uint8Array(await (await fetch("/mux.webm")).arrayBuffer());
+        await append(mux,data.subarray(0,7));
+        mux.abort();
+        await append(mux,data.subarray(0,311));
+        await append(mux,data.subarray(311));
+        if (mux.audioTracks.length !== 1 || mux.videoTracks.length !== 1 ||
+            mux.buffered.length !== 1 || mux.buffered.end(0) !== 1.24)
+          throw Error("multiplexed WebM tracks");
+        other.removeSourceBuffer(mux);
+      }
       const finalBuffer = other.addSourceBuffer("audio/mp4");
       step = "secondary network failure";
       await append(finalBuffer,init);

@@ -1,5 +1,5 @@
 //! Preserve the Opus 48 kHz sample clock across coarse WebM timestamps.
-use super::{element, reader, remux, Bytes, Detected, MkvReader, TrunEntry, CLUSTER};
+use super::{element, remux, Bytes, Detected, MkvReader, MkvTrack, Packet, TrunEntry, CLUSTER};
 use mp4_atom::{Audio, Codec, Dops, Opus};
 use symphonia_common::xiph::audio::opus::OpusHead;
 use symphonia_core::{
@@ -11,11 +11,11 @@ const RATE: u32 = 48000;
 #[derive(Clone)]
 pub(super) struct Clock {
     skip: u16,
+    scale: u32,
     pub(super) next: Option<u64>,
 }
 
-pub(super) fn initialization(mkv: &MkvReader<'_>) -> Option<(Bytes, Detected)> {
-    let track = mkv.tracks().first()?;
+pub(super) fn initialization(mkv: &MkvReader<'_>, track: &MkvTrack) -> Option<(Bytes, Detected)> {
     let params = track.codec_params.as_ref()?.audio()?;
     let extra = params.extra_data.as_deref()?;
     if params.codec != CODEC_ID_OPUS || extra.get(18) != Some(&0) || track.id == 0 {
@@ -53,6 +53,7 @@ pub(super) fn initialization(mkv: &MkvReader<'_>) -> Option<(Bytes, Detected)> {
         bytes,
         Detected::Opus(Clock {
             skip: head.pre_skip,
+            scale: base.denom.get(),
             next: None,
         }),
     ))
@@ -83,25 +84,51 @@ fn child<'a>(input: &mut &'a [u8]) -> Option<(u32, &'a [u8])> {
     Some((id, &item[prefix..]))
 }
 
-fn end_padding(mut cluster: &[u8]) -> Option<u32> {
+// A Block or SimpleBlock starts with the EBML variable-length track number.
+fn track_number(block: &[u8]) -> Option<u32> {
+    let n = block.first()?.leading_zeros() as usize + 1;
+    if n > 8 {
+        return None;
+    }
+    let raw = block
+        .get(..n)?
+        .iter()
+        .fold(0u64, |v, &b| (v << 8) | u64::from(b));
+    u32::try_from(raw ^ (1u64 << (7 * n))).ok()
+}
+
+fn end_padding(mut cluster: &[u8], audio: u32) -> Option<u32> {
     let (CLUSTER, mut body) = child(&mut cluster)? else {
         return None;
     };
     let mut padding = None;
     while !body.is_empty() {
         let (id, mut group) = child(&mut body)?;
-        if padding.is_some() && matches!(id, 0xa0 | 0xa3) {
+        if id == 0xa3 && padding.is_some() && track_number(group)? == audio {
             return None;
         }
         if id != 0xa0 {
             continue;
         }
+        let mut track = None;
+        let mut discard = None;
         while !group.is_empty() {
             let (field, value) = child(&mut group)?;
-            if field != 0x75a2 {
-                continue;
+            match field {
+                0xa1 if track.is_none() => track = Some(track_number(value)?),
+                0x75a2 if discard.is_none() => discard = Some(value),
+                0xa1 | 0x75a2 => return None,
+                _ => (),
             }
-            if padding.is_some() || value.len() > 8 || value.first()? & 0x80 != 0 {
+        }
+        if track? != audio {
+            continue;
+        }
+        if padding.is_some() {
+            return None;
+        }
+        if let Some(value) = discard {
+            if value.len() > 8 || value.first()? & 0x80 != 0 {
                 return None;
             }
             let ns = value.iter().fold(0u128, |n, &b| (n << 8) | u128::from(b));
@@ -115,25 +142,19 @@ fn end_padding(mut cluster: &[u8]) -> Option<u32> {
 impl Clock {
     pub(super) fn fragment(
         &mut self,
-        header: &[u8],
+        id: u32,
+        packets: Vec<Packet>,
         cluster: &[u8],
         sequence: u32,
     ) -> Option<Bytes> {
-        let mut mkv = reader(header, cluster)?;
-        let track = mkv.tracks().first()?;
-        let id = track.id;
-        let scale = track.time_base?.denom.get();
         // CodecDelay and block timestamps round independently to WebM ticks.
-        let tolerance = 2 * u64::from(RATE.div_ceil(scale));
+        let tolerance = 2 * u64::from(RATE.div_ceil(self.scale));
         let mut entries = Vec::new();
         let mut data = Vec::new();
         let mut first = None;
         let mut next = self.next.unwrap_or(0);
-        while let Some(packet) = mkv.next_packet().ok()? {
-            if packet.track_id != id || entries.len() >= 65536 {
-                return None;
-            }
-            let pts = packet.pts.get().checked_mul(RATE.into())? / i64::from(scale);
+        for packet in packets {
+            let pts = packet.pts.get().checked_mul(RATE.into())? / i64::from(self.scale);
             let dts = pts.checked_add(self.skip.into())?;
             if i128::from(dts).abs_diff(next.into()) > tolerance.into() {
                 if first.is_some() {
@@ -152,7 +173,7 @@ impl Clock {
             });
             data.extend_from_slice(&packet.data);
         }
-        let padding = end_padding(cluster)?;
+        let padding = end_padding(cluster, id)?;
         let last = entries.last_mut()?;
         last.duration = Some(last.duration?.checked_sub(padding).filter(|&d| d > 0)?);
         self.next = Some(next.checked_sub(padding.into())?);
@@ -177,14 +198,17 @@ mod tests {
 
     #[test]
     fn reject_leading_or_interior_padding() {
-        // BlockGroup with a signed, one-byte DiscardPadding.
-        let mut cluster = vec![
-            0x1f, 0x43, 0xb6, 0x75, 0x86, 0xa0, 0x84, 0x75, 0xa2, 0x81, 0xff,
+        // A 1 ms audio discard followed by a video block is valid.
+        let mut cluster = [
+            0x1f, 0x43, 0xb6, 0x75, 0x8e, 0xa0, 0x89, 0xa1, 0x81, 0x82, 0x75, 0xa2, 0x83, 0x0f,
+            0x42, 0x40, 0xa3, 0x81, 0x81,
         ];
-        assert_eq!(end_padding(&cluster), None);
-        cluster[10] = 1;
-        cluster[4] = 0x88;
-        cluster.extend([0xa3, 0x80]);
-        assert_eq!(end_padding(&cluster), None);
+        assert_eq!(end_padding(&cluster, 2), Some(48));
+        assert_eq!(end_padding(&cluster, 1), Some(0));
+        cluster[18] = 0x82;
+        assert_eq!(end_padding(&cluster, 2), None);
+        cluster[18] = 0x81;
+        cluster[13] = 0xff;
+        assert_eq!(end_padding(&cluster, 2), None);
     }
 }

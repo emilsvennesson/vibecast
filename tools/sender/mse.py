@@ -78,6 +78,12 @@ def generate(stack, origin, rolling, muxed, switch):
                 "-lag-in-frames", "0", "-g", "60", "-c:a", "aac", "-dash_segment_type", "mp4",
             ]
             if origin.webm:
+                origin.fragments["mux.webm"] = subprocess.check_output([
+                    "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x72:rate=25",
+                    "-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "1.24",
+                    "-c:v", "libvpx-vp9", "-lag-in-frames", "0", "-g", "10",
+                    "-c:a", "libopus", "-f", "webm", "pipe:1",
+                ], timeout=20)
                 # Avoid shifting WebM timestamps to accommodate AAC encoder delay.
                 command = command[:command.index("-c:a")] + ["-an"]
         subprocess.run([*command, "-b:a", "160k", *output[:-1], str(high / "media.mpd")], check=True)

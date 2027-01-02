@@ -205,6 +205,9 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
                 } else if let Some(codec) = input {
                     let codec = match codec.as_str() {
                         "opus" => vibecast_mse::WebmCodec::Opus,
+                        "vp8,opus" => vibecast_mse::WebmCodec::Vp8Opus,
+                        "vp9,opus" => vibecast_mse::WebmCodec::Vp9Opus,
+                        "vp8,vp9,opus" => vibecast_mse::WebmCodec::Vp8OrVp9Opus,
                         "vp8" => vibecast_mse::WebmCodec::Vp8,
                         "vp9" => vibecast_mse::WebmCodec::Vp9,
                         "vp8,vp9" => vibecast_mse::WebmCodec::Vp8OrVp9,
