@@ -1503,6 +1503,22 @@ Use the [system reference](https://developers.google.com/cast/docs/reference/web
 to build a matrix per player. Separate the configured receiver identity
 from decoder and display limits.
 
+The optional [videoInfo](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.MediaStatus#videoInfo)
+field in a player's `state` message describes the current video. Supply
+`loadId`, positive pixel dimensions and the Cast dynamic range, for example
+`"videoInfo":{"width":1920,"height":1080,"hdrType":"hdr"}`. Omit the field for
+audio or unknown dimensions. Each report replaces the previous observation.
+The receiver keeps this information scoped to one physical load and includes
+it in status even when a sender skips media metadata. The receiver script
+gets a [VideoInformation](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.messages.VideoInformation)
+instance before its status interceptor runs.
+
+The browser reads dimensions from the video element and classifies the
+active variant as `dv` for Dolby Vision codecs, `hdr` for PQ or HLG, and
+`sdr` otherwise. Missing manifest signaling can cause an HDR stream to be
+reported as SDR. This describes the source and does not verify HDR output
+on the display. Players without video reports omit the field.
+
 - [Platform configuration](../crates/vibecast-platform/src/config.rs) and
   [receiver.js](../crates/vibecast-runtime/src/receiver.js) already influence
   model and capability probes. Add getDeviceInformation and readiness

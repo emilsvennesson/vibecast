@@ -148,6 +148,11 @@
     await listeners.fire(type, event, failure);
     await listeners.fire("ALL", event, failure);
   }
+  class VideoInformation {
+    constructor(width,height,hdrType) {
+      Object.assign(this,{width,height,hdrType});
+    }
+  }
   class LiveSeekableRange {
     constructor(start,end,isMovingWindow,isLiveDone) {
       Object.assign(this,{start,end,isMovingWindow,isLiveDone});
@@ -441,6 +446,10 @@
       if (!data.status.length) available = null;
       for (const entry of data.status) {
         const id = entry.mediaSessionId;
+        if (entry.videoInfo) {
+          const {width,height,hdrType} = entry.videoInfo;
+          entry.videoInfo = new VideoInformation(width,height,hdrType);
+        }
         await queue.status(entry);
         await updateLiveRange(entry);
         await tracks.status(entry,loading);
@@ -1009,6 +1018,7 @@
            State: names, PlayerDataEventType: names, Controls: singleton({clearDefaultSlotAssignments: noop, assignButton: noop}),
            ControlsSlot: names, ControlsButton: names},
       messages: {
+        VideoInformation, HdrType:Object.freeze({SDR:"sdr",HDR:"hdr",DV:"dv"}),
         LiveSeekableRange, Track:tracks.Track, TextTrackStyle:tracks.TextTrackStyle,
         TrackType:values("AUDIO TEXT VIDEO"), TextTrackType:values("SUBTITLES CAPTIONS DESCRIPTIONS CHAPTERS METADATA"),
         ...ads.messages, QueueData:queue.QueueData, QueueItem:queue.QueueItem, RepeatMode:values("REPEAT_OFF REPEAT_ALL REPEAT_SINGLE REPEAT_ALL_AND_SHUFFLE"),

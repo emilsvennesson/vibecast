@@ -214,7 +214,7 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
     static probeSupport() { return {drm}; }
     attach(element) { this.element = element; }
     getNetworkingEngine() { return null; }
-    getVariantTracks() { return []; }
+    getVariantTracks() { return this.variants ?? []; }
     getTextTracks() { return textTracks; }
     isTextTrackVisible() { return false; }
     getConfiguration() { return {abr:{enabled:true}}; }
@@ -222,7 +222,7 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
     isLive() { return false; }
     trickPlay() {}
     load() {
-      loads.push({element:this.element,keys:this.element.mediaKeys,
+      loads.push({player:this,element:this.element,keys:this.element.mediaKeys,
         parser:this.config.manifest?.dash?.manifestPreprocessorTXml});
     }
   }
@@ -245,6 +245,28 @@ async function registeredPlayer(MediaSource = {isTypeSupported:()=>true},drm = {
   }
   return {caps:messages[0].player.capabilities,messages,loads,video,nativeKeys,send};
 }
+
+test("state uses decoded dimensions and the active variant dynamic range",async()=>{
+  const {messages,loads,video,send} = await registeredPlayer();
+  const streams = [{url:"https://player.example/film.mpd",contentType:"application/dash+xml"}];
+  await send({type:"load",sessionId:"cast",media:{loadId:1,autoplay:false,streams}});
+  assert.equal(messages.at(-1).videoInfo,undefined);
+  Object.assign(video,{videoWidth:1280,videoHeight:720,paused:true,readyState:4});
+  const track = {active:true,width:3840,height:2160,videoCodec:"avc1.4d401e"};
+  loads[0].player.variants = [{active:false,hdr:"PQ"},track];
+  for (const [hdr,expected] of [["SDR","sdr"],["HLG","hdr"],["PQ","hdr"],[null,"sdr"]]) {
+    track.hdr = hdr;
+    video.dispatchEvent(new Event("resize"));
+    assert.deepEqual(messages.at(-1).videoInfo,{width:1280,height:720,hdrType:expected});
+  }
+  track.videoCodec = "dvh1.05.06";
+  Object.assign(video,{videoWidth:1920,videoHeight:1080});
+  video.dispatchEvent(new Event("resize"));
+  assert.deepEqual(messages.at(-1).videoInfo,{width:1920,height:1080,hdrType:"dv"});
+  video.videoWidth = 0;
+  video.dispatchEvent(new Event("resize"));
+  assert.equal(messages.at(-1).videoInfo,undefined);
+});
 
 test("forced text and regular subtitles retain distinct Cast IDs",async()=>{
   const text = [{id:1,language:"sv",forced:true},{id:2,language:"sv"}];

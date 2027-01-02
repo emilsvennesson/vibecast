@@ -393,6 +393,24 @@ pub struct LiveSeekableRange {
     pub is_live_done: bool,
 }
 
+/// Dynamic range of the current video, independent of display capabilities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HdrType {
+    Sdr,
+    Hdr,
+    Dv,
+}
+
+/// Dimensions and dynamic range reported by the active player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoInformation {
+    pub width: u32,
+    pub height: u32,
+    pub hdr_type: HdrType,
+}
+
 /// A single media-session status entry within a MEDIA_STATUS response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -401,6 +419,8 @@ pub struct MediaStatus {
     pub break_status: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_seekable_range: Option<LiveSeekableRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_info: Option<VideoInformation>,
     /// Media session id.
     pub media_session_id: i64,
     /// Current media (omitted while IDLE).
@@ -631,6 +651,7 @@ mod tests {
         let status = MediaStatus {
             break_status: None,
             live_seekable_range: None,
+            video_info: None,
             media_session_id: 2,
             media: None,
             player_state: PlayerState::Playing,

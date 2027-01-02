@@ -598,6 +598,7 @@ impl DeviceHub {
 
     pub(super) async fn clip_report(&mut self, id: &str, report: PlayerReport) {
         let PlayerReport::State {
+            video_info,
             player_state,
             current_time,
             duration,
@@ -628,6 +629,7 @@ impl DeviceHub {
             return;
         };
         let c = &mut session.coordinator;
+        c.set_video_info(video_info);
         let Some(ad) = &mut c.client_break else {
             return;
         };

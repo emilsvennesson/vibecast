@@ -372,6 +372,15 @@
     });
   }
 
+  function currentVideoInfo() {
+    const {videoWidth:width, videoHeight:height} = videoEl;
+    if (!app.activeLoad?.ready || audioQueue?.current || !width || !height) return;
+    const track = app.player?.getVariantTracks().find(t => t.active);
+    const dolby = /^(dvhe|dvh1|dvav|dva1|dav1)(\.|$)/i.test(track?.videoCodec);
+    const hdrType = dolby ? "dv" : ["PQ","HLG"].includes(track?.hdr) ? "hdr" : "sdr";
+    return {width,height,hdrType};
+  }
+
   function sendStateReport(sessionId, playerState, idleReason = null, force = false, loadId = app.activeLoad?.media.loadId) {
     if (!canSend()) return;
 
@@ -407,7 +416,9 @@
         else if (duration !== null && duration >= live.start) live.end = duration;
       }
     }
-    const key = [sessionId, playerState, idleReason || "none", roundedTime, roundedDuration,
+    const videoInfo = playerState === "IDLE" ? undefined : currentVideoInfo();
+    const key = [sessionId, videoInfo?.width, videoInfo?.height, videoInfo?.hdrType,
+      playerState, idleReason || "none", roundedTime, roundedDuration,
       bufferedUntil, live?.start, live?.end, live?.isLiveDone].join("|");
 
     if (!force && key === app.lastStateKey) return;
@@ -419,6 +430,7 @@
       sessionId,
       playerState,
       currentTime,
+      videoInfo,
       bufferedUntil,
     };
     if (live) payload.liveSeekableRange = live;
@@ -1696,6 +1708,7 @@
       if (audioQueue?.current) void audioQueue.context.suspend();
       sendCurrentState(true);
     });
+    videoEl.addEventListener("resize", () => sendCurrentState());
     videoEl.addEventListener("waiting", () => sendCurrentState(true));
     videoEl.addEventListener("seeking", () => sendCurrentState(true));
     videoEl.addEventListener("seeked", () => sendCurrentState(true));

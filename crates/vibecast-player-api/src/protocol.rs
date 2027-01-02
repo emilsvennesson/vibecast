@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use cast_messages::{IdleReason, LiveSeekableRange, MediaImage, PlayerState, StreamType, Track};
+use cast_messages::{
+    IdleReason, LiveSeekableRange, MediaImage, PlayerState, StreamType, Track, VideoInformation,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use vibecast_settings::SettingValue;
@@ -281,6 +283,9 @@ pub enum PlayerReport {
         idle_reason: Option<IdleReason>,
         #[serde(default)]
         live_seekable_range: Option<LiveSeekableRange>,
+        /// Current decoded video. Omit for audio or unknown dimensions.
+        #[serde(default)]
+        video_info: Option<VideoInformation>,
         /// End of the continuous buffer containing the playback position.
         #[serde(default)]
         buffered_until: Option<f64>,
@@ -442,6 +447,9 @@ pub enum ClientMessage {
         idle_reason: Option<IdleReason>,
         #[serde(default)]
         live_seekable_range: Option<LiveSeekableRange>,
+        /// Current decoded video. Omit for audio or unknown dimensions.
+        #[serde(default)]
+        video_info: Option<VideoInformation>,
         /// End of the continuous buffer containing the playback position.
         #[serde(default)]
         buffered_until: Option<f64>,
@@ -484,6 +492,7 @@ impl ClientMessage {
                 duration,
                 idle_reason,
                 live_seekable_range,
+                video_info,
                 buffered_until,
                 playback_rate_range,
             } => Some(PlayerReport::State {
@@ -495,6 +504,7 @@ impl ClientMessage {
                 duration,
                 idle_reason,
                 live_seekable_range,
+                video_info,
                 buffered_until,
                 playback_rate_range,
             }),

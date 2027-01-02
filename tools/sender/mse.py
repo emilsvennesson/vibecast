@@ -482,6 +482,9 @@ def exercise(cast, origin, player, recover):
             mc.seek(time_s)
             wait_for("seek across periods", lambda: abs(mc.status.current_time - time_s) < 1)
             check_sizes(sizes)
+            expected = dict(width=size[0], height=size[1], hdrType="sdr")
+            wait_for("Cast video dimensions after seek", lambda:
+                     media_request(cast, "GET_STATUS")["status"][0].get("videoInfo") == expected)
         reopen = origin.high_codec == "vp9"
         channel = send(cast, "urn:x-cast:test.fragments", {"decoderFailure": True, "reopen": reopen})
         try:
@@ -677,6 +680,7 @@ def inspect_switch(origin):
     clocks = []
     audio = []
     audio_stream = bytearray()
+    origin.video_periods = []
     for i, period in enumerate(periods):
         start = i * 6
         assert float(period.attrib["start"][2:-1]) == start
@@ -728,6 +732,10 @@ def inspect_switch(origin):
             frames = decoded["frames"]
             fps = (24, 30)[i]
             assert len(frames) == 6 * fps
+            first = frames[0]
+            origin.video_periods.append((float(first["pts_time"]), {
+                "width": first["width"], "height": first["height"], "hdrType": "sdr",
+            }))
             for n, frame in enumerate(frames):
                 assert (frame["width"], frame["height"]) == (320*(i+1), 180*(i+1))
                 expected = start + (round(n * scale / fps) / scale if origin.webm and i else n / fps)

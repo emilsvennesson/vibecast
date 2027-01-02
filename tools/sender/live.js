@@ -8,6 +8,13 @@ player.addEventListener(cast.framework.events.EventType.ALL, event => {
   }
 });
 player.setMessageInterceptor("MEDIA_STATUS", status => {
+  if (status.videoInfo) {
+    const {VideoInformation,HdrType} = cast.framework.messages;
+    const {width,height,hdrType} = status.videoInfo;
+    if (!(status.videoInfo instanceof VideoInformation) ||
+        new VideoInformation(width,height,hdrType).hdrType !== hdrType ||
+        ![HdrType.SDR,HdrType.HDR,HdrType.DV].includes(hdrType)) throw Error();
+  }
   if (status.liveSeekableRange) {
     const range = player.getLiveSeekableRange();
     if (!(range instanceof cast.framework.messages.LiveSeekableRange) ||

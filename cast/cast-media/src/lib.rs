@@ -113,6 +113,7 @@ pub struct MediaSession {
     pending: Option<(Sender, i64)>,
     transfer_owner: Option<(Sender, i64)>,
     pub live_seekable_range: Option<LiveSeekableRange>,
+    video_info: Option<(i64, VideoInformation)>,
     pub playback_rate: f64,
     pub playback_rate_range: Option<[u16; 2]>,
     pub track_control: bool,
@@ -145,6 +146,7 @@ impl MediaSession {
             pending: None,
             transfer_owner: None,
             live_seekable_range: None,
+            video_info: None,
             playback_rate: 1.0,
             playback_rate_range: None,
             track_control: false,
@@ -252,6 +254,13 @@ impl MediaSession {
         message
     }
 
+    /// Bind observed video to this physical load, including during ad transitions.
+    pub fn set_video_info(&mut self, info: Option<VideoInformation>) {
+        self.video_info = info
+            .filter(|v| v.width > 0 && v.height > 0)
+            .map(|v| (self.generation, v));
+    }
+
     fn media_status(&self) -> Option<MediaStatus> {
         if self.loading {
             return self
@@ -310,6 +319,10 @@ impl MediaSession {
             break_status: client
                 .map(ClientBreak::status)
                 .or_else(|| ad.map(|clip| clip.status)),
+            video_info: self
+                .video_info
+                .filter(|(generation, _)| is_active && *generation == self.generation)
+                .map(|(_, info)| info),
             live_seekable_range: self.live_seekable_range.filter(|_| is_active).map(|range| {
                 LiveSeekableRange {
                     start: self.content_time(range.start),
@@ -354,6 +367,7 @@ impl MediaSession {
         let status = MediaStatus {
             break_status: None,
             live_seekable_range: None,
+            video_info: None,
             media_session_id: self.media_session_id,
             media: Some(media.clone()),
             player_state: PlayerState::Idle,
@@ -1367,6 +1381,30 @@ mod tests {
         assert_eq!(session.status_response(0).status[0].preloaded_item_id, None);
         session.advance().unwrap();
         assert!(!session.can_promote(key));
+    }
+
+    #[test]
+    fn video_information_belongs_to_one_physical_load() {
+        let mut session = MediaSession::new(Volume::default());
+        let load =
+            serde_json::from_value(json!({"requestId":1,"media":{"contentId":"one"}})).unwrap();
+        session.begin_item(&load);
+        let info = VideoInformation {
+            width: 1920,
+            height: 1080,
+            hdr_type: HdrType::Hdr,
+        };
+        session.set_video_info(Some(info));
+        assert_eq!(session.status_response(0).status[0].video_info, None);
+        let ready = session.report(PlayerState::Playing, 0., None, None, 0);
+        assert_eq!(ready.status[0].video_info, Some(info));
+        session.generation += 1;
+        assert_eq!(session.status_response(0).status[0].video_info, None);
+        session.set_video_info(Some(VideoInformation { width: 0, ..info }));
+        assert_eq!(session.status_response(0).status[0].video_info, None);
+        session.set_video_info(Some(info));
+        let idle = session.report(PlayerState::Idle, 10., None, Some(IdleReason::Finished), 0);
+        assert_eq!(idle.status[0].video_info, None);
     }
 
     #[test]

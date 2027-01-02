@@ -621,6 +621,12 @@ def respond(ws, origin):
             "windowRelative": origin.page == "/mse" or getattr(origin, "relative_clock", False),
             **({"liveSeekableRange": window} if window else {"bufferedUntil": 60, "duration": 60}),
         }
+        if hasattr(origin, "video_periods"):
+            report["videoInfo"] = next(info for start, info in reversed(origin.video_periods) if start <= position)
+        if window and window["start"] != window["end"] and origin.page == "/live":
+            report["videoInfo"] = (dict(width=3840, height=2160, hdrType="dv") if window["isLiveDone"]
+                                   else dict(width=1920, height=1080, hdrType="hdr") if window["isMovingWindow"]
+                                   else dict(width=1280, height=720, hdrType="sdr"))
         if origin.page in ("/mse", "/load") or hasattr(origin, "report_position"):
             def report_position(status, time, base=report):
                 data = dict(base, playerState=status, currentTime=time)
@@ -880,6 +886,8 @@ def exercise_live(cast, origin, dynamic, cast_port, player):
 
     media_request(cast, "LOAD", media=media)
     at(120, 0)
+    initial = media_request(cast, "GET_STATUS", options=3)["status"][0]
+    assert initial["videoInfo"] == dict(width=1280, height=720, hdrType="sdr")
     media_request(cast, "LOAD", media=media, currentTime=0)
     at(0, 0)
     media_request(cast, "PAUSE")
@@ -888,6 +896,7 @@ def exercise_live(cast, origin, dynamic, cast_port, player):
         peer.media_controller.block_until_active(timeout=5)
         paused = media_request(peer, "GET_STATUS")["status"][0]
         assert paused["liveSeekableRange"]["start"] == 100
+        assert paused["videoInfo"] == dict(width=1920, height=1080, hdrType="hdr")
         assert paused["playerState"] == "PAUSED"
         media_request(peer, "PLAY")
     at(100, 100)
@@ -895,11 +904,14 @@ def exercise_live(cast, origin, dynamic, cast_port, player):
     at(150, 100, True)
     media_request(cast, "SEEK", currentTime=5)
     at(100, 100, True)
+    final = media_request(cast, "GET_STATUS")["status"][0]
+    assert final["videoInfo"] == dict(width=3840, height=2160, hdrType="dv")
     if dynamic:
         status = media_request(cast, "GET_STATUS")["status"][0]
         assert status["customData"] == ["LIVE_IS_MOVING_WINDOW_CHANGED", "LIVE_ENDED"]
     media_request(cast, "LOAD", media=dict(media, contentUrl=origin.root + "/second.wav"))
     at(120, 120)
+    assert "videoInfo" not in media_request(cast, "GET_STATUS")["status"][0]
     assert not media_request(cast, "GET_STATUS")["status"][0]["supportedMediaCommands"] & 2
     media_request(cast, "SEEK", "INVALID_REQUEST", currentTime=15)
     media_request(cast, "QUEUE_LOAD", items=[

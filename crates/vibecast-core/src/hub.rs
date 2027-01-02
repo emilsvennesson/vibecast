@@ -2200,6 +2200,7 @@ impl DeviceHub {
                 duration,
                 idle_reason,
                 live_seekable_range,
+                video_info,
                 buffered_until,
                 playback_rate_range,
                 ..
@@ -2307,6 +2308,7 @@ impl DeviceHub {
                     .map(|t| t + offset)
                     .filter(|t| t.is_finite() && *t >= current_time);
                 let coordinator = &mut session.coordinator;
+                coordinator.set_video_info(video_info);
                 if let Some([min, max]) = playback_rate_range {
                     coordinator.playback_rate_range =
                         (min > 0 && min <= 100 && max >= 100).then_some([min, max]);
