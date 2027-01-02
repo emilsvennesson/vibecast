@@ -666,6 +666,12 @@
   }
   // READY can publish state before the host attaches the session channel.
   let maxInactivity, statusText, stopping = false, shutdown = false;
+  let disableIdleTimeout = false, idleDeadline = null;
+  // Receiver checklist. Repeated player reports must not extend an idle session.
+  function resetIdleTimeout(status) {
+    const minutes = status === "IDLE" ? 5 : status === "PAUSED" ? 20 : 0;
+    idleDeadline = !disableIdleTimeout && minutes ? Date.now() + minutes * 60_000 : null;
+  }
   const context = {
     setInactivityTimeout(seconds) {
       if (Number.isFinite(seconds)) maxInactivity = Math.max(5,seconds);
@@ -709,6 +715,7 @@
       enqueue({type: "send", namespace, data, senderId: id, broadcast: id == null});
     },
     start(options = {}) {
+      disableIdleTimeout = options?.disableIdleTimeout === true;
       context.setInactivityTimeout(options?.maxInactivity ?? 10);
       queue.start(options?.queue);
       configured = options?.supportedCommands != null;
@@ -843,6 +850,7 @@
   globalThis.__ready = async () => {
     if (!started || ready || stopping) return;
     ready = true;
+    resetIdleTimeout("IDLE");
     await system.fire("READY", new SystemEvent("READY"));
   };
   globalThis.__started = () => started;
@@ -853,8 +861,14 @@
   let result;
   globalThis.__take = () => {
     if (shutdown) return JSON.stringify({actions:actions.filter(action=>action.type === "send")});
+    let delay = __delay();
+    if (idleDeadline !== null) {
+      const remaining = idleDeadline - Date.now();
+      if (remaining <= 0) context.stop();
+      else delay = Math.min(delay ?? remaining, remaining);
+    }
     if (stopping) return JSON.stringify({stopApplication:true});
-    const response = JSON.stringify({result, actions, statusText, maxInactivity, delay: __delay()});
+    const response = JSON.stringify({result, actions, statusText, maxInactivity, delay});
     maxInactivity = undefined;
     statusText = undefined;
     return response;
@@ -956,6 +970,7 @@
     } else if (event.type === "state") {
       const previous = state;
       state = event.data;
+      if ((previous.playerState ?? "IDLE") !== state.playerState) resetIdleTimeout(state.playerState);
       const previousMedia = media;
       reportMedia(previous.playerState);
       await reportEvents(previous, previousMedia);

@@ -2351,6 +2351,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receiver_idle_timeout_tracks_playback_transitions() {
+        use vibecast_sdk::{PlaybackController, PlayerState};
+        struct Probe(std::sync::atomic::AtomicBool);
+        #[async_trait]
+        impl PlaybackController for Probe {
+            fn stop_application(&self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            async fn load(&self, _: PlaybackMedia) {}
+            async fn play(&self) {}
+            async fn pause(&self) {}
+            async fn seek(&self, _: f64) {}
+            async fn stop(&self) {
+                panic!("expected application exit");
+            }
+        }
+        for (disabled, state) in [
+            (false, None),
+            (false, Some(PlayerState::Idle)),
+            (false, Some(PlayerState::Paused)),
+            (true, Some(PlayerState::Idle)),
+            (true, Some(PlayerState::Paused)),
+        ] {
+            let (_server, resolver) = fixture(&format!(
+                r#"
+              const c=cast.framework.CastReceiverContext.getInstance();
+              let now=0;
+              const clock=Date.now;
+              Date.now=()=>now;
+              c.addCustomMessageListener("urn:x-cast:test.clock", e=>{{
+                if (e.data === "resume") {{
+                  const start=clock();
+                  Date.now=()=>299975 + clock()-start;
+                }} else now=e.data;
+              }});
+              c.start({{disableIdleTimeout:{disabled}}});
+            "#
+            ))
+            .await;
+            let app = resolver
+                .prepare("ABCDEF01", &Default::default())
+                .await
+                .unwrap();
+            let probe = Arc::new(Probe(Default::default()));
+            let ctx = context().with_playback_controller(probe.clone());
+            let update = |player_state| {
+                app.session.on_playback_update(
+                    &ctx,
+                    PlaybackState {
+                        player_state,
+                        current_time: 0.,
+                        duration: None,
+                        idle_reason: None,
+                    },
+                )
+            };
+            let advance = |time| {
+                let app = &app;
+                let ctx = &ctx;
+                async move {
+                    app.session
+                        .on_message(ctx, &app.namespaces[0], &json!(time))
+                        .await;
+                }
+            };
+            let stopped = || probe.0.load(std::sync::atomic::Ordering::SeqCst);
+            app.session.on_sender_connected(&ctx, "phone").await;
+            let Some(state) = state else {
+                // Leave the last 25 ms of the initial idle interval to the worker.
+                app.session
+                    .on_message(&ctx, &app.namespaces[0], &json!("resume"))
+                    .await;
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while !stopped() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                continue;
+            };
+            update(PlayerState::Playing).await;
+            app.session.on_sender_disconnected(&ctx, "phone").await;
+            advance(2_000_000).await;
+            assert!(!stopped());
+            let interval = if state == PlayerState::Paused {
+                1_200_000
+            } else {
+                300_000
+            };
+            update(state).await;
+            advance(2_000_000 + interval - 1_000).await;
+            update(state).await;
+            assert!(!stopped());
+            advance(2_000_000 + interval).await;
+            assert_eq!(stopped(), !disabled);
+        }
+    }
+
+    #[tokio::test]
     async fn receiver_readiness_and_namespaces_follow_the_application_lifecycle() {
         let (_server, resolver) = fixture(r#"
           const f=cast.framework, c=f.CastReceiverContext.getInstance(), s=f.system;

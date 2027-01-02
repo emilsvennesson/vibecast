@@ -164,6 +164,13 @@ last app subscription closes or the app stops. A timeout reports
 TRANSPORT_TOO_LONG_INACTIVE. The headless load scenario silences a second
 sender and confirms the first can still query active playback.
 
+Application idle time follows the [receiver checklist](https://developers.google.com/cast/docs/design_checklist/receiver).
+A downloaded receiver exits after five minutes idle from READY or a return
+to IDLE, or twenty minutes continuously paused. Playing and buffering clear
+the deadline. Repeated state reports and heartbeats leave it unchanged.
+Starting with [disableIdleTimeout](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.CastReceiverOptions#disableIdleTimeout)
+set to true disables this policy independently of connection monitoring.
+
 The [disconnect reason](https://developers.google.com/cast/docs/reference/web_receiver/cast.framework.system#DisconnectReason)
 distinguishes an explicit virtual CLOSE, transport EOF, a peer reset and a
 protocol framing error. Other I/O failures remain UNKNOWN. Unsupported
