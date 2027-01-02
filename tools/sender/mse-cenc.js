@@ -6,8 +6,10 @@ let reply;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
   const chunks = event.data.chunks ? chunkFixture(event.data.rotation) : null;
+  const surround = event.data.surroundCodec;
+  const audioType = `audio/mp4; codecs="${surround || "mp4a.40.2"}"`;
   if (event.data.clearKey) {
-    await prepareClearKey(chunks ?? content["mp4-av-multikey"]);
+    await prepareClearKey(chunks ?? {...content["mp4-av-multikey"],audio:{type:audioType}});
   } else if (event.data.direct) {
     const late = event.data.late;
     if (late) delete playbackConfig.licenseUrl;
@@ -44,18 +46,19 @@ context.addCustomMessageListener(namespace, async event => {
       continue;
     }
     const buffer = source.addSourceBuffer(kind === "video"
-      ? 'video/mp4; codecs="avc1.4d401e"' : 'audio/mp4; codecs="mp4a.40.2"');
+      ? 'video/mp4; codecs="avc1.4d401e"' : audioType);
     const bytes = await (await fetch("/" + kind)).arrayBuffer();
     await new Promise((resolve, reject) => {
       buffer.onupdateend = resolve;
       buffer.onerror = reject;
       buffer.appendBuffer(bytes);
     });
-    // Each pinned movie has two adjacent PSSH boxes. Compare locally to
-    // keep the initialization data out of Cast messages.
+    // The pinned movies have two adjacent PSSH boxes, Shaka emits one.
+    // Keep the initialization data out of Cast messages.
     const raw = new Uint8Array(bytes), view = new DataView(bytes);
     const pos = raw.findIndex((_,j) => j+4 <= raw.length && view.getUint32(j) === 0x70737368) - 4;
-    const length = view.getUint32(pos) + view.getUint32(pos + view.getUint32(pos));
+    let length = view.getUint32(pos);
+    if (!surround || kind === "video") length += view.getUint32(pos + length);
     const header = headers.shift();
     if (headers.length || header?.length !== length || !header.every((v,j) => v === raw[pos+j])) {
       reply("invalidEvents");

@@ -21,7 +21,7 @@ class BrowserEme {
       ...["hvc1","hev1"].flatMap(entry => ["1.6","2.4"].flatMap(profile =>
         [93,120,150,153].map(level => `${entry}.${profile}.L${level}.B0`))),
     ]);
-    const audioCapabilities = capabilities("audio", ["mp4a.40.2","opus"]);
+    const audioCapabilities = capabilities("audio", ["mp4a.40.2","opus","ac-3","ec-3"]);
     if (!videoCapabilities.length && !audioCapabilities.length) return [];
     const software = ["SW_SECURE_DECODE","SW_SECURE_CRYPTO"];
     const hardware = ["HW_SECURE_ALL","HW_SECURE_DECODE","HW_SECURE_CRYPTO"];

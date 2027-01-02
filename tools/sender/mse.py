@@ -897,6 +897,29 @@ def encrypted_clips():
             "audio": (clips / "audio_aac-lc_128k_enc_dashinit.mp4").read_bytes()}
 
 
+def encrypted_surround(encoder):
+    """Reuse the pinned WPT mp4-av-multikey public audio test vector."""
+    import shutil
+    if not shutil.which("packager"):
+        raise SystemExit("Install Shaka Packager on PATH for encrypted surround fixtures")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000",
+            "-ac", "6", "-frames:a", "160", "-c:a", encoder,
+            "-use_editlist", "0", "tone.mp4",
+        ], cwd=root, check=True, timeout=15)
+        # Keep key material out of process arguments and diagnostics.
+        (root / "flags").write_text(
+            "--keys=label=:key_id=558ee541b90ab2f3950d00ade3760d45:key=91039263016da635770d57db92f98bd0\n"
+        )
+        subprocess.run([
+            "packager", "in=tone.mp4,stream=audio,output=audio.mp4",
+            "--enable_raw_key_encryption", "--flagfile=flags", "--clear_lead=0", "--segment_duration=1",
+        ], cwd=root, check=True, capture_output=True, timeout=15)
+        return (root / "audio.mp4").read_bytes()
+
+
 def encrypted_tracks(origin, stream):
     with urlopen(stream["url"], timeout=5) as response:
         mpd = ElementTree.fromstring(response.read())
@@ -934,7 +957,7 @@ def exercise_cenc(cast, origin):
     direct = bool(getattr(origin, "eme_profiles", None))
     clear_key = hasattr(origin, "wpt_scripts")
     channel = send(cast, "urn:x-cast:test.fragments", {
-        "chunks": origin.encoded_chunks, "rotation": origin.rotation,
+        "chunks": origin.encoded_chunks, "rotation": origin.rotation, "surroundCodec": origin.surround_codec,
         "type": "start", "direct": direct, "late": getattr(origin, "late", False), "clearKey": clear_key,
     })
     try:
@@ -961,6 +984,8 @@ def exercise_cenc(cast, origin):
                 expect_error(stream["url"], 404)
                 if origin.rotation:
                     print("PASS two Clear Key sessions, three DASH periods, 300 decoded frames and backward seek")
+                elif origin.surround_codec:
+                    print("PASS Clear Key", origin.surround_codec, "5.1, 160 decoded frames, seek and closure")
                 else:
                     print("PASS Clear Key license, decoded audio and video, backward seek and closure")
                 return

@@ -2713,6 +2713,8 @@ def run(
                 raise SystemExit(f"{name} requires the headless test player")
             import mse
             origin.page = "/mse-cenc"
+            origin.surround_encoder = name.removeprefix("mse-clearkey-") if name.startswith("mse-clearkey-") else None
+            origin.surround_codec = {"ac3": "ac-3", "eac3": "ec-3"}.get(origin.surround_encoder)
             origin.rotation = name == "mse-cenc-rotation"
             origin.encoded_chunks = origin.rotation or name == "mse-cenc-chunks"
             origin.fragments = mse.chunk_inputs(origin) if origin.encoded_chunks else mse.encrypted_clips()
@@ -2720,8 +2722,15 @@ def run(
                 origin.late = name == "mse-eme-late"
                 import eme
                 origin.eme_profiles = [eme.PROFILE]
-                if name == "mse-clearkey" or origin.encoded_chunks:
+                if name == "mse-clearkey" or origin.encoded_chunks or origin.surround_codec:
                     origin.eme_profiles = [eme.CHUNK_KEYS if origin.encoded_chunks else eme.CLEAR_KEY]
+                    if origin.surround_codec:
+                        codec = origin.surround_codec
+                        origin.fragments["audio"] = mse.encrypted_surround(origin.surround_encoder)
+                        config = {**eme.CLEAR_KEY["configuration"], "audioCapabilities": [
+                            {"contentType": f"audio/mp4;codecs={codec}", "encryptionScheme": "cenc"},
+                        ]}
+                        origin.eme_profiles = [{**eme.CLEAR_KEY, "configuration": config}]
                     origin.wpt_scripts = eme.wpt_scripts()
         elif name in MSE_SCENARIOS:
             import mse
@@ -2895,6 +2904,8 @@ def start(stack, origin, chrome, kodi, android, dynamic, force_relay):
         codecs = ["aac", "opus"]
         if origin and origin.webm:
             codecs.append("vorbis")
+        if getattr(origin, "surround_encoder", None):
+            codecs.append(origin.surround_encoder)
         if origin and origin.surround:
             codecs.extend(["ac3", "eac3"])
         if origin and origin.rate_switch:

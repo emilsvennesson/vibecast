@@ -452,6 +452,22 @@ that both keys are still usable before closing the session. The sender
 checks the same Cast media session survived and STOP revoked the manifest.
 This test uses no external license service, hardware CDM or sound output.
 
+For encrypted surround tests, add [Shaka Packager](https://github.com/shaka-project/shaka-packager/releases)
+to PATH as `packager` (tested with 3.9.3). Run these commands from the same
+directory with `WPT_ROOT` set as above.
+
+```sh
+uv run --locked sender.py test mse-clearkey-ac3
+uv run --locked sender.py test mse-clearkey-eac3
+```
+
+FFmpeg generates a 48 kHz 5.1 tone. Packager applies CENC using the public
+audio test vector from WPT's `mp4-av-multikey`. The receiver verifies the
+single Common PSSH event for audio and the two concatenated video PSSH
+boxes. The simulated player checks the negotiated codec, DASH layout,
+unchanged encrypted tracks and all 160 decoded audio timestamps before
+the same seek and closure checks. Packager is only used by these tests.
+
 In `mse-cenc-chunks` FFmpeg generates five seconds of VP9 and Opus.
 The downloaded test receiver creates two fresh test keys, completes a
 Clear Key exchange using the WPT handler, then encrypts the packets with

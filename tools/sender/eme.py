@@ -89,7 +89,7 @@ def decode_tracks(origin, stream, keys):
                 assert hashes == origin.packet_hashes[kind][first:first + len(hashes)], f"{kind} packet mismatch"
                 media.seek(0)
             result = subprocess.run([*probe, "-show_frames", "-show_entries",
-                                     "frame=pts_time,duration_time:stream=codec_type", "fd:"],
+                                     "frame=pts_time,duration_time:stream=codec_type,codec_name,channels,sample_rate", "fd:"],
                                     stdin=media, capture_output=True, timeout=5)
         if result.returncode or result.stderr:
             raise AssertionError(f"encrypted {kind} decode failed")
@@ -97,6 +97,14 @@ def decode_tracks(origin, stream, keys):
         assert output["streams"][0]["codec_type"] == kind
         times = [float(frame["pts_time"]) for frame in output["frames"]]
         assert times
+        if kind == "audio" and origin.surround_codec:
+            rep = track.find("{*}Representation")
+            assert rep.attrib["codecs"] == origin.surround_codec
+            assert rep.find("{*}AudioChannelConfiguration").attrib["value"] == "6"
+            audio = output["streams"][0]
+            assert audio["codec_name"] == origin.surround_encoder
+            assert audio["channels"] == 6 and int(audio["sample_rate"]) == 48000
+            assert times == [i * 1536 / 48000 for i in range(160)]
         if origin.encoded_chunks:
             assert len(times) == len(hashes)
             # Decoders may omit duration_time. Check every presentation timestamp
@@ -296,6 +304,10 @@ def respond(ws, origin):
         elif op["name"] == "createMediaKeys":
             assert op["keySystem"] == origin.eme_profiles[0]["keySystem"]
             assert len(op["configuration"]["videoCapabilities"]) == 1
+            if getattr(origin, "surround_codec", None):
+                capability, = op["configuration"]["audioCapabilities"]
+                assert capability["contentType"] == f'audio/mp4; codecs="{origin.surround_codec}"'
+                assert capability["encryptionScheme"] == "cenc"
             if op["configuration"]["sessionTypes"] == ["persistent-license"]:
                 assert op["configuration"]["persistentState"] == "required"
                 persistent = op["keysId"]

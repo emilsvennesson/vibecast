@@ -146,7 +146,12 @@ use the IV size of each run to locate its records. A metadata test mixes
 8-byte and 16-byte IVs in one fragment, cuts inside the second run and
 reappends the result for both inline and auxiliary-only records.
 [Decoding the rotating fixture](tools/wpt/README.md) remains incomplete.
-Hardware output protection also remains unverified.
+
+The [sender tests](tools/sender/README.md#encrypted-delivery) also pair
+the pinned encrypted AVC track with synthetic CENC AC-3 and E-AC-3 audio.
+They use a temporary Clear Key session and verify all 160 six-channel
+frames, DASH codec and speaker layout, seek and closure.
+Hardware output protection remains unverified.
 
 ## Encrypted media permissions and sandboxed document origins
 
@@ -369,8 +374,8 @@ separately in `emeProfiles`.
 The [adapter](crates/vibecast-bridge/assets/eme.js) probes key systems
 reported by Shaka using the browser's own EME API in a secure context.
 The CENC probe offers a bounded set of AVC, HEVC, VP9, AV1, AAC and Opus
-MP4 codec strings. For HD and UHD it includes eight- and ten-bit VP9
-and AV1 candidates. The [sender test](tools/sender/eme.js) checks that a
+MP4 codec strings. It also checks AC-3 and E-AC-3 separately. For HD and
+UHD it includes eight- and ten-bit VP9 and AV1 candidates. The [sender test](tools/sender/eme.js) checks that a
 player with both clear HDR decoders can restrict encrypted HDR to VP9.
 The browser filters candidates through `MediaSource.isTypeSupported`
 before requesting access. It tries combined audio and video first, then
