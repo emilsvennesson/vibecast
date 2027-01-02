@@ -27,6 +27,16 @@ fn media_kind(slot: &str) -> &str {
     }
 }
 
+// Standalone ISO BMFF metadata is outside the initialization and media
+// segments. In particular a trailing random access index must not become
+// the prefix of a subsequent append or keep the parser in a partial box.
+fn standalone_box(kind: &[u8; 4]) -> bool {
+    matches!(
+        kind,
+        b"mfra" | b"pdin" | b"free" | b"skip" | b"meta" | b"uuid"
+    )
+}
+
 enum InputFormat {
     Mp4,
     Webm(WebmCodecs),
@@ -68,7 +78,7 @@ struct Track {
     scanned: usize,
     init: Option<Init>,
     previous: BTreeMap<u64, Init>,
-    fragment: Option<Fragment>,
+    fragment: Option<(Fragment, Option<Box<Moof>>)>,
     need_sync: bool,
     segments: Vec<(Fragment, Bytes)>,
     last_growth: usize,
@@ -290,6 +300,37 @@ impl Init {
                 || matches!(self.description.codecs.as_slice(), [Codec::Opus(_)]))
     }
 
+    // Some constant-rate video muxers write zero for the final sample
+    // because there is no following DTS. Infer it only from a uniform run
+    // with an explicit duration on every preceding sample.
+    fn repair_tail(&self, moof: &mut Moof) -> bool {
+        let [traf] = moof.traf.as_mut_slice() else {
+            return false;
+        };
+        let [run] = traf.trun.as_mut_slice() else {
+            return false;
+        };
+        // Re-encoding the moof could move auxiliary data offsets.
+        if self.dimensions.is_none() || !traf.saio.is_empty() || run.samples.len() > 65536 {
+            return false;
+        }
+        let mp4_atom::TrunSamples::Explicit(entries) = &mut run.samples else {
+            return false;
+        };
+        let Some((last, prefix)) = entries.split_last_mut() else {
+            return false;
+        };
+        if last.duration != Some(0) || prefix.is_empty() {
+            return false;
+        }
+        let duration = prefix[0].duration;
+        if duration.unwrap_or_default() == 0 || !prefix.iter().all(|s| s.duration == duration) {
+            return false;
+        }
+        last.duration = duration;
+        true
+    }
+
     fn fragment(&self, moof: &Moof, visit: impl FnMut(trim::Sample)) -> Option<Fragment> {
         self.fragment_from(moof, 0, visit)
     }
@@ -483,26 +524,38 @@ impl Track {
                     timeline.pending_init = false;
                     self.scanned = 0;
                 }
+                kind if standalone_box(kind) && self.fragment.is_none() => {
+                    if self.scanned == len {
+                        let _ = self.pending.split_to(len);
+                        *used -= len;
+                        self.scanned = 0;
+                    }
+                }
                 b"styp" | b"sidx" | b"emsg" | b"prft" | b"free" => (),
                 b"moof"
                     if self.fragment.is_none()
                         && !timeline.pending_init
                         && self.pending.get(4..8) != Some(b"ftyp") =>
                 {
-                    let f = self
-                        .init
-                        .as_ref()?
-                        .fragment(&Moof::decode(&mut atom).ok()?, |_| {})?;
-                    self.fragment = Some(f);
+                    let init = self.init.as_ref()?;
+                    let mut moof = Moof::decode(&mut atom).ok()?;
+                    let repaired = init.repair_tail(&mut moof);
+                    let f = init.fragment(&moof, |_| {})?;
+                    self.fragment = Some((f, repaired.then(|| Box::new(moof))));
                 }
                 b"mdat" => {
-                    let f = self.fragment.take()?;
+                    let (f, repaired) = self.fragment.take()?;
                     if size != f.size {
                         return None;
                     }
                     let bytes = self.pending.split_to(self.scanned).freeze();
                     self.scanned = 0;
                     *used -= bytes.len();
+                    let bytes = if let Some(moof) = repaired {
+                        trim::encode_fragment(*moof, &bytes[bytes.len() - size..])?
+                    } else {
+                        bytes
+                    };
                     let mut next = *timeline;
                     let restart = next.begin(std::iter::once((&*self, &f)))?;
                     let prepared = self.prepare(f, bytes, window, next.offset, restart)?;
@@ -1604,6 +1657,60 @@ mod tests {
             assert_eq!(source.read("audio-2048.m4s").unwrap().0, replacement);
             assert!(source.read("audio-3072.m4s").is_none());
             assert_eq!(source.retained_bytes(), left.len() + len + right.len());
+        }
+    }
+
+    #[test]
+    fn only_a_uniform_video_run_can_supply_a_missing_final_duration() {
+        for (kind, durations, valid) in [
+            ("video", [100, 100, 0], true),
+            ("video", [100, 101, 0], false),
+            ("video", [100, 0, 100], false),
+            ("audio", [100, 100, 0], false),
+        ] {
+            let source = Presentation::default();
+            let mut input = track();
+            let init = input.init.as_mut().unwrap();
+            init.media_time = 0;
+            init.dimensions = (kind == "video").then_some((320, 180));
+            source.0.lock().unwrap().tracks.insert(kind.into(), input);
+            let samples = durations
+                .into_iter()
+                .map(|duration| mp4_atom::TrunEntry {
+                    size: Some(2),
+                    duration: Some(duration),
+                    cts: None,
+                    flags: None,
+                })
+                .collect();
+            let bytes = remux::fragment(1, 1, 0, samples, b"abcdef").unwrap();
+            let split = bytes.len() - 6;
+            assert_eq!(source.append(kind, &bytes[..split]).is_some(), valid);
+            if valid {
+                source.append(kind, &bytes[split..]).unwrap();
+                let data = source.read("video-0.m4s").unwrap().0;
+                let output = Moof::decode(&mut data.as_ref()).unwrap();
+                assert!(output.traf[0].trun[0]
+                    .samples
+                    .iter()
+                    .all(|s| s.duration == Some(100)));
+                assert!(data.ends_with(b"abcdef"));
+            } else {
+                assert!(source.ranges(kind).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_boxes_release_partial_append_storage_on_completion() {
+        for kind in ["video", "mux"] {
+            let source = Presentation::default();
+            let padding = b"\0\0\0\x0cfreeabcd";
+            source.append(kind, &padding[..9]).unwrap();
+            assert_eq!(source.retained_bytes(), 9);
+            source.append(kind, &padding[9..]).unwrap();
+            assert_eq!(source.retained_bytes(), 0);
+            assert!(source.set_timestamp_offset(kind, 1.0));
         }
     }
 

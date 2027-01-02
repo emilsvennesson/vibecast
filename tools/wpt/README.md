@@ -35,6 +35,13 @@ clock reduction and stable addresses across manifest refreshes. The upstream
 `SourceBuffer-short-frame-endOfStream.html` test also runs through FFprobe.
 It decodes eight frames and verifies the final playback position.
 
+The native MP4 suite also appends the WPT `test-boxes` tracks, reads both
+DASH representations, reappends audio and checks the sealed presentation.
+FFmpeg compares decoded frame checksums, timestamps and durations against
+the source clips at both steps. This covers the media data behind the
+`mediasource-correct-frames` tests. Their browser assertions still require
+canvas and Web Audio and are scored separately.
+
 ```sh
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored
 ```

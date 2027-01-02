@@ -721,6 +721,15 @@ and every track covers its end. Sample timestamps are unchanged. The MSE
 duration and the final buffered intersection still use the longest track end. Apps that supply a manifest URL continue to
 use their original format, including HLS.
 
+The [ISO BMFF parser](../crates/vibecast-mse/src/lib.rs) discards standalone
+metadata boxes such as trailing random access indexes (`mfra`) between
+segments, following the [byte stream format](https://www.w3.org/TR/mse-byte-stream-format-isobmff/).
+For clear video with a single run, an explicit zero duration on the last
+sample inherits the preceding duration only when all preceding samples
+have the same explicit positive duration. This is a compatibility heuristic.
+The receiver rewrites the sample table and preserves the compressed bytes.
+Audio, irregular runs and interior zero durations still fail validation.
+
 Some decoders read large unsigned MP4 timescales as negative. For clocks
 above 2,147,483,647 Hz, the [DASH clock conversion](../crates/vibecast-mse/src/clock.rs)
 uses a common integer divisor of the clock and timing fields. This keeps

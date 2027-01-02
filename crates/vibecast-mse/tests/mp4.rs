@@ -104,6 +104,82 @@ fn end_of_stream_with_sub_microsecond_frames() {
 mod common;
 use mp4_atom::{Codec, Decode, Encode, Ftyp, Moov};
 
+#[test]
+#[ignore = "requires WPT_ROOT and ffmpeg"]
+fn decoded_audio_and_video_survive_reappend_with_original_timestamps() {
+    fn frames(input: &[u8]) -> Vec<u8> {
+        let report = common::decode(
+            "mov",
+            input,
+            &[
+                "-copyts",
+                "-fps_mode:v",
+                "passthrough",
+                "-enc_time_base:v",
+                "demux",
+                "-f",
+                "framecrc",
+            ],
+        );
+        assert!(report
+            .split(|&b| b == b'\n')
+            .any(|line| line.starts_with(b"0,")));
+        report
+    }
+
+    let root = PathBuf::from(std::env::var_os("WPT_ROOT").unwrap()).join("media-source/mp4");
+    let source = Presentation::default();
+    let video = std::fs::read(root.join("test-boxes-video.mp4")).unwrap();
+    let audio = std::fs::read(root.join("test-boxes-audio.mp4")).unwrap();
+    let original = [("video", frames(&video)), ("audio", frames(&audio))];
+    // A bare video/mp4 SourceBuffer takes the multiplexed parser path.
+    let bare = Presentation::default();
+    for chunk in video.chunks(8192) {
+        bare.append("mux", chunk).unwrap();
+    }
+    source.append("video", &video).unwrap();
+    source.append("audio", &audio).unwrap();
+    assert_eq!(bare.ranges("video"), source.ranges("video"));
+    assert!(bare.set_timestamp_offset("mux", 1.0));
+    for reappend in [false, true] {
+        if reappend {
+            source.append("audio", &audio).unwrap();
+            source.end().unwrap();
+        }
+        let mpd = source.read(source.entry()).unwrap().0;
+        let doc = roxmltree::Document::parse(std::str::from_utf8(&mpd).unwrap()).unwrap();
+        for (kind, expected) in &original {
+            let rep = doc
+                .descendants()
+                .find(|n| n.has_tag_name("Representation") && n.attribute("id") == Some(*kind))
+                .unwrap();
+            let template = rep
+                .children()
+                .find(|n| n.has_tag_name("SegmentTemplate"))
+                .unwrap();
+            assert_eq!(template.attribute("presentationTimeOffset"), Some("0"));
+            let mut data = source
+                .read(template.attribute("initialization").unwrap())
+                .unwrap()
+                .0
+                .to_vec();
+            for s in template.descendants().filter(|n| n.has_tag_name("S")) {
+                let name = template
+                    .attribute("media")
+                    .unwrap()
+                    .replace("$Time$", s.attribute("t").unwrap());
+                data.extend_from_slice(&source.read(&name).unwrap().0);
+            }
+            // framecrc reports the time base, DTS, PTS, duration, size and
+            // checksum of each decoded frame, including PCM audio packets.
+            assert!(
+                frames(&data) == *expected,
+                "{kind} changed with reappend={reappend}"
+            );
+        }
+    }
+}
+
 fn audio(encoder: &str, options: &[&str], expected: &str) {
     let output = std::process::Command::new("ffmpeg")
         .args([

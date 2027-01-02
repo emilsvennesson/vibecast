@@ -116,6 +116,12 @@ impl State {
                     pos = 0;
                     continue;
                 }
+                kind if super::standalone_box(kind) && movie.is_none() => {
+                    if pos == 0 {
+                        let _ = pending.split_to(end);
+                        continue;
+                    }
+                }
                 b"styp" | b"sidx" | b"emsg" | b"prft" | b"free" => (),
                 _ => return None,
             }
@@ -172,10 +178,11 @@ impl State {
                 extents.push((begin, end));
                 offset = Some(end);
             }
-            let single = Moof {
+            let mut single = Moof {
                 mfhd: moof.mfhd.clone(),
                 traf: vec![traf],
             };
+            init.repair_tail(&mut single);
             let f = init.fragment(&single, |_| {})?;
             let bytes = encode_fragment(single, &data)?;
             inputs.push((kind, f, bytes));
