@@ -369,6 +369,22 @@
   const pending = new Map();
   let nextId = 1;
   const blobs = new WeakMap();
+  globalThis.TextEncoder = class TextEncoder {
+    get encoding() { return "utf-8"; }
+    get [Symbol.toStringTag]() { return "TextEncoder"; }
+    encode(input = "") {
+      return __encodeUtf8(`${input}`.toWellFormed());
+    }
+    encodeInto(input, destination) {
+      if (!(destination instanceof Uint8Array)) throw TypeError();
+      // One extra code unit keeps a pair intact at the capacity boundary.
+      const text = `${input}`.slice(0,destination.length + 1).toWellFormed();
+      const read = __utf8Prefix(text,destination.length);
+      const bytes = __encodeUtf8(text.slice(0,read));
+      destination.set(bytes);
+      return {read,written:bytes.length};
+    }
+  };
   function bytesOf(value) {
     if (blobs.has(value)) return blobs.get(value);
     if (value instanceof ArrayBuffer) return new Uint8Array(value);

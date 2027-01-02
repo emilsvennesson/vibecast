@@ -779,6 +779,14 @@ fn initialize(host: Rc<Host>, html: &str) -> Result<Page> {
         ctx.globals()
             .set("__encodeUtf8", Function::new(ctx.clone(), encode_utf8)?)?;
         ctx.globals().set(
+            "__utf8Prefix",
+            Function::new(ctx.clone(), |text: String, capacity: usize| {
+                text[..text.floor_char_boundary(capacity)]
+                    .encode_utf16()
+                    .count()
+            })?,
+        )?;
+        ctx.globals().set(
             "__decodeUtf8",
             Function::new(ctx.clone(), |encoded: String| {
                 STANDARD

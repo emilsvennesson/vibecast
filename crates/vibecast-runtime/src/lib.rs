@@ -1715,6 +1715,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn text_encoder_writes_only_complete_utf8_sequences() {
+        let (_server, resolver) = fixture(
+            r#"
+          const encoder = new TextEncoder();
+          if (encoder.encoding !== "utf-8" || encoder.encode().length ||
+              encoder.encode("å\ud800").join() !== "195,165,239,191,189") throw Error();
+          const dest = new Uint8Array(8).fill(42);
+          const partial = encoder.encodeInto("a😀ö",dest.subarray(1,7));
+          if (partial.read !== 3 || partial.written !== 5 ||
+              dest.join() !== "42,97,240,159,152,128,42,42") throw Error();
+          cast.framework.CastReceiverContext.getInstance().start();
+        "#,
+        )
+        .await;
+        resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn binary_fetch_and_xhr_preserve_views_blobs_and_invalid_utf8() {
         use wiremock::matchers::{header, method};
         let (server, resolver) = fixture(
