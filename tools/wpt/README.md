@@ -166,6 +166,11 @@ The CENC integration test compares the reassembled video byte for byte
 with the fixture. The test player supplies only the representation's
 default key to FFprobe. FFprobe 8.1.2 reports video decoding errors even
 with a successful exit code, so the runner withholds playback progress.
+A separate FFprobe 8.1.2 run supplied both licensed fixture keys through
+the [MOV demuxer's key dictionary](https://ffmpeg.org/ffmpeg-formats.html#mov_002fmp4_002f3gp).
+The single-key control decoded 360 frames. The rotating video still
+produced H.264 errors. The experiment used temporary files for the options
+and left the runner unchanged.
 
 A separate GPAC 26.07 experiment used the two public fixture keys and
 then ran FFprobe on the result. Of the 122 video packets overlapping

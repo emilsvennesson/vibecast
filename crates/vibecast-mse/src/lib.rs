@@ -160,19 +160,12 @@ impl Fragment {
 
 impl Init {
     fn parse_mp4(kind: &str, mut moov: Moov, bytes: &[u8]) -> Option<Self> {
-        let entry = moov
-            .trak
-            .first_mut()?
-            .mdia
-            .minf
-            .stbl
-            .stsd
-            .codecs
-            .first_mut()?;
+        let table = &mut moov.trak.first_mut()?.mdia.minf.stbl;
+        let entry = table.stsd.codecs.first_mut()?;
         let Codec::Unknown(tag, data) = entry else {
             return Self::parse(kind, moov);
         };
-        let (protection, codec) = cenc::Protection::parse(kind, *tag, data, bytes)?;
+        let (protection, codec) = cenc::Protection::parse(kind, *tag, data, bytes, &table.sgpd)?;
         *entry = codec;
         let mut init = Self::parse(kind, moov)?;
         init.protection = Some(protection);

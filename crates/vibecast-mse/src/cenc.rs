@@ -11,6 +11,7 @@ pub(super) struct Protection {
     kid: Uuid,
     headers: Vec<(Uuid, Range<usize>)>,
     iv_size: usize,
+    track_groups: u32,
 }
 
 fn next<'a>(input: &mut &'a [u8]) -> Option<([u8; 4], &'a [u8])> {
@@ -126,6 +127,29 @@ pub(super) fn write_movie(
     Some(())
 }
 
+// ISO BMFF 8.9. Sample group descriptions can override the default KID.
+// Every supported description must use the same IV layout as the track.
+fn encryption_groups(groups: &[mp4_atom::Sgpd], iv_size: u8) -> Option<u32> {
+    let mut matching = groups
+        .iter()
+        .filter(|g| g.grouping_type == FourCC::new(b"seig"));
+    let Some(group) = matching.next() else {
+        return Some(0);
+    };
+    if matching.next().is_some() {
+        return None;
+    }
+    for desc in &group.entries {
+        let mp4_atom::AnySampleGroupEntry::UnknownGroupingType(_, data) = &desc.entry else {
+            return None;
+        };
+        if data.len() != 20 || data[..4] != [0, 0, 1, iv_size] {
+            return None;
+        }
+    }
+    u32::try_from(group.entries.len()).ok()
+}
+
 impl Protection {
     pub fn write(&self, xml: &mut Writer<Vec<u8>>, init: &[u8]) -> std::io::Result<()> {
         xml.create_element("ContentProtection")
@@ -152,7 +176,13 @@ impl Protection {
 
     // mp4-atom exposes encv and enca as opaque entries. Decode the original
     // codec for timeline/manifest metadata only. Never serve this temporary entry.
-    pub fn parse(kind: &str, tag: FourCC, data: &[u8], init: &[u8]) -> Option<(Self, Codec)> {
+    pub fn parse(
+        kind: &str,
+        tag: FourCC,
+        data: &[u8],
+        init: &[u8],
+        groups: &[mp4_atom::Sgpd],
+    ) -> Option<(Self, Codec)> {
         let mut children = data;
         match (kind, &<[u8; 4]>::from(tag)) {
             ("audio", b"enca") => {
@@ -203,6 +233,7 @@ impl Protection {
                 kid,
                 headers: headers(init)?,
                 iv_size: usize::from(tenc[7]),
+                track_groups: encryption_groups(groups, tenc[7])?,
             },
             codec,
         ))
@@ -281,19 +312,24 @@ impl Protection {
         if sizes.is_some_and(|s| s.sample_count != count) {
             return None;
         }
-        // A sample group can override the default encryption parameters.
-        // Preserve the group mapping and KID, but never parse its records
-        // using a different IV layout than the one the decoder will see.
-        for group in &traf.sgpd {
-            if group.grouping_type == FourCC::new(b"seig") {
-                for desc in &group.entries {
-                    let mp4_atom::AnySampleGroupEntry::UnknownGroupingType(_, data) = &desc.entry
-                    else {
-                        return None;
-                    };
-                    if data.len() != 20 || data[..4] != [0, 0, 1, self.iv_size as u8] {
-                        return None;
-                    }
+        let fragment_groups = encryption_groups(&traf.sgpd, self.iv_size as u8)?;
+        for group in &traf.sbgp {
+            if group.grouping_type != FourCC::new(b"seig") {
+                continue;
+            }
+            // Index zero and any unmapped tail use the default. Track and
+            // fragment tables both start at one, with a bias for fragments.
+            let mut remaining = count;
+            for run in &group.entries {
+                remaining = remaining.checked_sub(run.sample_count)?;
+                let valid = match run.group_description_index {
+                    0 => true,
+                    index @ 1..=0xffff => index <= self.track_groups,
+                    0x10000 => false,
+                    index => index - 0x10000 <= fragment_groups,
+                };
+                if !valid {
+                    return None;
                 }
             }
         }
@@ -441,7 +477,7 @@ pub(super) fn retain_samples(traf: &mut Traf, skip: usize, count: usize) -> Opti
             start = stop;
             run.sample_count != 0
         });
-        if start != total as u64 {
+        if start > total as u64 {
             return None;
         }
     }

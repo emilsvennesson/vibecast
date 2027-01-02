@@ -22,6 +22,99 @@ fn offset(bytes: &[u8], tag: &[u8; 4]) -> usize {
 
 #[test]
 #[ignore = "requires WPT_ROOT"]
+fn track_and_fragment_key_descriptions_use_separate_indices() {
+    let input = clip("rotating");
+    let mut init = input[..offset(&input, b"moof")].to_vec();
+    let descriptions = box_bytes(&input, b"sgpd");
+    let end = offset(&init, b"stbl") + box_bytes(&init, b"stbl").len();
+    for tag in [b"moov", b"trak", b"mdia", b"minf", b"stbl"] {
+        let start = offset(&init, tag);
+        let size = box_bytes(&init, tag).len() + descriptions.len();
+        init[start..start + 4].copy_from_slice(&(size as u32).to_be_bytes());
+    }
+    init.splice(end..end, descriptions.iter().copied());
+    let mut fragments = input[offset(&input, b"moof")..].to_vec();
+    let index = offset(&fragments, b"sbgp") + 24;
+    let source = Presentation::default();
+    source.append("video", &init).unwrap();
+    fragments[index..index + 4].copy_from_slice(&3u32.to_be_bytes());
+    assert!(source.append("video", &fragments).is_none());
+    fragments[index..index + 4].copy_from_slice(&1u32.to_be_bytes());
+    source.append("video", &fragments).unwrap();
+    assert!(box_bytes(&first_segment(&source), b"sbgp") == box_bytes(&fragments, b"sbgp"));
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn invalid_key_rotation_runs_do_not_publish_media() {
+    let input = clip("rotating");
+    let group = offset(&input, b"sbgp");
+    // No track-level table, two fragment descriptions and 48 samples.
+    for (field, value) in [
+        (24, 1u32),
+        (24, 0x10000),
+        (24, 0x10003),
+        (20, 11),
+        (20, u32::MAX),
+    ] {
+        let mut damaged = input.clone();
+        damaged[group + field..group + field + 4].copy_from_slice(&value.to_be_bytes());
+        let source = Presentation::default();
+        assert!(
+            source.append("video", &damaged).is_none(),
+            "{field} {value}"
+        );
+        assert!(source.ranges("video").is_empty());
+        assert!(source.read(source.entry()).is_none());
+        source.append("video", &input).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
+fn trimming_rotating_video_retains_partial_runs_and_ungrouped_samples() {
+    let mut input = clip("rotating");
+    let group = offset(&input, b"sbgp");
+    // Use the track default for the first run and the last seven samples.
+    input[group + 24..group + 28].fill(0);
+    input[group + 52..group + 56].copy_from_slice(&1u32.to_be_bytes());
+    for (cut, expected) in [
+        (0.5, vec![(10, 0), (2, 0x10002)]),
+        (
+            1.875,
+            vec![
+                (10, 0),
+                (10, 0x10002),
+                (10, 0x10001),
+                (10, 0x10002),
+                (1, 0x10001),
+            ],
+        ),
+    ] {
+        let source = Presentation::default();
+        source.append("video", &input).unwrap();
+        assert!(source.remove("video", cut, 2.0));
+        let segment = first_segment(&source);
+        let moof = Moof::decode(&mut segment.as_slice()).unwrap();
+        let track = &moof.traf[0];
+        let mapping: Vec<_> = track.sbgp[0]
+            .entries
+            .iter()
+            .map(|r| (r.sample_count, r.group_description_index))
+            .collect();
+        assert_eq!(mapping, expected);
+        assert_eq!(track.saiz[0].sample_count, (cut * 24.) as u32);
+        assert!(box_bytes(&segment, b"sgpd") == box_bytes(&input, b"sgpd"));
+        let replay = Presentation::default();
+        replay
+            .append("video", &input[..offset(&input, b"moof")])
+            .unwrap();
+        replay.append("video", &segment).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires WPT_ROOT"]
 fn fragment_local_key_rotation_survives_dash_packaging() {
     let input = clip("rotating");
     let source = Presentation::default();

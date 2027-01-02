@@ -91,7 +91,11 @@ position. The browser adapter sends the current key status map before
 acknowledging a successful update, even if the native change event is delayed.
 
 The CENC tests verify byte preservation for rotation within a fragment.
-Decoding that fixture remains incomplete. Hardware output protection also
+Vibecast checks [sample group overrides](https://www.w3.org/TR/eme-stream-mp4/#stream-format)
+against the track and fragment description tables. Mapping runs cannot
+extend beyond the sample count. A shortened mapping leaves the remaining
+samples under the default, including after a cut. Decoding the rotating
+fixture remains incomplete. Hardware output protection also
 remains unverified.
 
 ## Direct MediaKeys transport
