@@ -2,6 +2,10 @@
 // even when load() reopens the same persistent session ID.
 (({internal,request,fail,encode,cancel,fire}) => {
   const sessions = new Map(), states = new WeakMap(), maps = new WeakMap();
+  // Only active sessions need a strong reference for player events.
+  // A CDM reset also settles closed on idle sessions and pending loads.
+  const created = new Map(), observed = new WeakMap();
+  const abandoned = new FinalizationRegistry(handle=>created.delete(handle));
   const unavailable = new Set();
   let next = 1;
   function bytes(data) {
@@ -46,6 +50,7 @@
     return state;
   }
   function activate(session,state,id) {
+    if (state.phase === "closed") throw fail("AbortError");
     if (!id) throw fail("OperationError");
     state.id = id;
     state.phase = "active";
@@ -66,13 +71,24 @@
   }
   function close(session,reason) {
     const state = states.get(session);
-    if (!sessions.delete(state.handle)) return;
+    if (state.phase === "closed") return;
+    sessions.delete(state.handle);
+    abandoned.unregister(created.get(state.handle));
+    created.delete(state.handle);
+    observed.delete(state.closed);
     state.phase = "closed";
     if (reason === "internal-error") unavailable.add(state.keysId);
     cancel(state.handle,reason);
     state.expiration = NaN;
     statuses(session,[]);
     state.resolve(reason);
+  }
+  function reset(reason,keysId) {
+    for (const ref of created.values()) {
+      const session = ref.deref();
+      if (session && (keysId === undefined || states.get(session).keysId === keysId))
+        close(session,reason);
+    }
   }
   class MediaKeySession extends EventTarget {
     constructor(token = null,keysId,sessionType) {
@@ -82,13 +98,21 @@
         statuses:new MediaKeyStatusMap(internal)};
       state.closed = new Promise(resolve=>state.resolve=resolve);
       states.set(this,state);
+      const ref = new WeakRef(this);
+      created.set(state.handle,ref);
+      abandoned.register(this,state.handle,ref);
       this.onmessage = this.onkeystatuseschange = null;
     }
     get [Symbol.toStringTag]() { return "MediaKeySession"; }
     get sessionId() { return states.get(this).id; }
     get keyStatuses() { return states.get(this).statuses; }
     get expiration() { return states.get(this).expiration; }
-    get closed() { return states.get(this).closed; }
+    get closed() {
+      const state = states.get(this);
+      // A caller can retain just the promise while waiting for a reset.
+      if (state.phase !== "closed") observed.set(state.closed,this);
+      return state.closed;
+    }
     async generateRequest(initDataType,initData) {
       if (arguments.length < 2) throw TypeError("Expected initialization data");
       const type = String(initDataType);
@@ -133,7 +157,11 @@
     const session = sessions.get(data.handle);
     if (!session) return;
     switch (data.name) {
-      case "closed": close(session,data.reason); break;
+      case "closed":
+        if (data.reason === "hardware-context-reset" || data.reason === "internal-error")
+          reset(data.reason,states.get(session).keysId);
+        else close(session,data.reason);
+        break;
       case "expiration": states.get(session).expiration = data.expiration ?? NaN; break;
       case "statuses": statuses(session,data.entries); break;
       case "message": {
@@ -151,6 +179,6 @@
       return new MediaKeySession(internal,keysId,type);
     },
     event, active:()=>sessions.size > 0,
-    disconnect() { for (const session of sessions.values()) close(session,"internal-error"); },
+    disconnect() { reset("internal-error"); },
   };
 })

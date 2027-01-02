@@ -128,7 +128,11 @@ use `requestId` zero and result type `event`. Session events carry a `handle` an
   only for a matching attachment.
 - `closed` supplies the CDM closure reason. This clears statuses, resolves
   `closed` and cancels outstanding updates. Late replies and events for
-  retired handles are ignored.
+  retired handles are ignored. A hardware context reset or an internal
+  error [closes all sessions on that MediaKeys instance](https://www.w3.org/TR/encrypted-media-2/#cdm-unavailable),
+  including idle sessions and pending loads. A hardware reset permits new
+  sessions on the same instance. An internal error prevents reuse. Other
+  MediaKeys instances stay active.
 
 Failures carry an enumerated error name. Failed attachment leaves the
 previous mapping intact. The runtime allows 32 outstanding requests per
@@ -139,7 +143,8 @@ Cast launch completes, so replies travel independently of playback reports.
 Run `uv run --locked sender.py test eme` from `tools/sender` to check
 startup, concurrent session requests before playback, license rejection
 after HTTP success, renewal, key status rotation, persistent load, cancellation,
-attachment rollback and release over the player WebSocket. The simulated player never decrypts media.
+reset isolation, recovery, stale completions, attachment rollback and
+release over the player WebSocket. The simulated player never decrypts media.
 
 A generated DASH stream with an acknowledged MediaKeys attachment carries
 `stream.eme` with `documentId`, `elementId` and `keysId`. The runtime supplies

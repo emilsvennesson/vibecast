@@ -28,7 +28,6 @@ context.addCustomMessageListener(namespace,async event=>{
     if (result[0] !== false || result[1] !== "output-restricted") throw Error("misrouted");
     await rejects(keys.setServerCertificate(new ArrayBuffer(0)),"TypeError");
     await exerciseSessions();
-    await exercisePersistent();
     const attach = video.setMediaKeys(keys);
     if (video.mediaKeys !== null) throw Error("early attachment");
     await rejects(video.setMediaKeys(null),"InvalidStateError");
@@ -87,6 +86,8 @@ async function exerciseSessions() {
       [...map].length !== 1 || !Number.isNaN(a.expiration)) throw Error("rotation");
   await b.remove();
   if (await b.closed !== "resource-evicted") throw Error("eviction");
+  await exercisePersistent();
+  if (map.get(Uint8Array.of(2)) !== "usable") throw Error("unrelated reset");
   await a.close();
   if (await a.closed !== "closed-by-application" || map.size) throw Error("close");
   await a.close();
@@ -107,6 +108,28 @@ async function exercisePersistent() {
   await rejects(missing.load("saved"),"InvalidStateError");
   const session = persistent.createSession("persistent-license");
   if (!await session.load("saved") || session.sessionId !== "saved") throw Error("load");
+  const sibling = persistent.createSession("persistent-license");
+  if (!await sibling.load("sibling")) throw Error("sibling");
+  const idle = persistent.createSession("persistent-license");
+  const observed = persistent.createSession("persistent-license").closed;
+  const pending = persistent.createSession("persistent-license");
+  const loading = rejects(pending.load("pending"),"AbortError");
   await rejects(session.update(Uint8Array.of(1)),"AbortError");
-  if (await session.closed !== "hardware-context-reset") throw Error("reset");
+  await loading;
+  for (const affected of [session,sibling,idle,pending,missing]) {
+    if (await affected.closed !== "hardware-context-reset" || affected.keyStatuses.size)
+      throw Error("incomplete reset");
+  }
+  if (await observed !== "hardware-context-reset") throw Error("unsettled closure");
+  await rejects(idle.load("saved"),"InvalidStateError");
+  if (pending.sessionId) throw Error("late activation");
+
+  // A stale event from before the reset cannot retire a replacement session.
+  const recovered = persistent.createSession("persistent-license");
+  if (!await recovered.load("recovered")) throw Error("recovery");
+  await rejects(recovered.update(Uint8Array.of(2)),"AbortError");
+  if (await recovered.closed !== "internal-error") throw Error("fatal closure");
+  try { persistent.createSession("persistent-license"); throw Error("fatal reuse"); }
+  catch (error) { if (error.name !== "InvalidStateError") throw error; }
+  keys.createSession(); // A different MediaKeys instance remains usable.
 }

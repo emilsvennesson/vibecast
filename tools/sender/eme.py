@@ -22,7 +22,7 @@ PERSISTENT = {
 
 def respond(ws, origin):
     document = certificate = keys = None
-    persistent = None
+    persistent = delayed = None
     pending = {}
     sessions = {}
     for frame in ws:
@@ -75,14 +75,30 @@ def respond(ws, origin):
                     event("message", target, messageType="license-request", message=challenge)
         elif op["name"] == "load":
             assert persistent and op["keysId"] == persistent
-            found = op["sessionId"] == "saved"
-            if found:
-                sessions[handle] = "saved"
-            reply("loaded", found)
+            name = op["sessionId"]
+            if name == "pending":
+                delayed = (handle, cmd["requestId"])
+                continue
+            if name == "missing":
+                reply("loaded", False)
+                continue
+            assert name in ("saved", "sibling", "recovered")
+            sessions[handle] = name
+            reply("loaded", True)
+            if name == "sibling":
+                event("statuses", entries=[["AQ==", "usable"]])
+            if name == "recovered":
+                event("closed", delayed[0], reason="internal-error")
         elif op["name"] == "update":
             if sessions[handle] == "saved":
+                assert delayed and set(sessions.values()) == {"first", "saved", "sibling"}
                 event("closed", reason="hardware-context-reset")
-                reply("done")  # Late completion cannot revive this session.
+                reply("done")  # Late completions cannot revive these sessions.
+                reply("loaded", True, delayed[1])
+                sessions = {h: name for h, name in sessions.items() if name == "first"}
+            elif sessions[handle] == "recovered":
+                event("closed", reason="internal-error")
+                reply("done")
                 del sessions[handle]
             elif sessions[handle] == "second":
                 assert op["response"] == "Yg=="
@@ -143,4 +159,4 @@ def exercise(cast, origin):
         cast.unregister_handler(channel)
     cast.quit_app()
     wait_for("CDM document teardown", lambda: getattr(origin, "released", False))
-    print("PASS EME launch, out-of-order replies, license rejection, renewal, rotation, closure and release")
+    print("PASS EME launch, out-of-order replies, license rejection, renewal, rotation, reset isolation, recovery and release")
