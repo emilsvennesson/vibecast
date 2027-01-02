@@ -582,8 +582,11 @@ Runs can arrive out of decode order, but must fit inside individual mdat
 payloads without overlapping. The parser waits for all referenced samples
 before publishing any track. DASH segments pack the runs in decode order.
 
-Each attached media element owns its presentation. Up to 32 sources can be attached per receiver
-with one active playback target. Detach unused sources by clearing the
+Each attached media element owns its presentation. A receiver has one
+active playback target and can keep up to 64 sources attached. They share
+a quota of 64 SourceBuffer objects. For example, 32 sources with separate
+audio and video buffers use all the slots. Removing a buffer frees its
+slot immediately. Detach unused sources by clearing the
 element's src. Revoking the object URL alone leaves its attachment intact.
 A new attachment using a revoked URL or an already attached source
 reports `NETWORK_NO_SOURCE` and `MEDIA_ERR_SRC_NOT_SUPPORTED` on the
@@ -864,11 +867,11 @@ audio switches to a 160 kbps AAC encode. The simulated player compares the
 served initialization and media bytes with the two FFmpeg encodes.
 The decoder check counts 288 video frames and at least 562 audio frames.
 Chrome and desktop Kodi also exercise natural completion. The current
-limits are 32 attached presentations, 16 MiB per append, 64 MiB shared
+media data limits are 16 MiB per append, 64 MiB shared
 across presentations and 4,096 fragments per track. Explicit detachment
 releases a presentation immediately. If an app drops its references without
 detaching, QuickJS collection releases the native presentation. Before
-rejecting an attachment or append for lack of space, the runtime checks
+rejecting an attachment, buffer allocation or append for lack of space, the runtime checks
 for unreachable presentations and retries if it reclaimed any. A revoked
 object URL alone leaves a live attachment intact.
 

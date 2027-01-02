@@ -108,8 +108,8 @@ WPT still registers and scores each test. A stalled test holds up the queue.
 Keep these results separate from the default concurrent run.
 
 A page with many independent callback tests can exhaust a receiver's
-32 startup requests or 32 attached sources. To diagnose this, start a
-fresh receiver realm for each group of tests on a single page.
+32 startup requests or its 64 shared SourceBuffer slots. To isolate
+resource pressure, start a fresh realm for each group on a single page.
 
 ```sh
 python3 tools/wpt/mse.py --serial --batch-size 10 mediasource-changetype-play-negative.html
@@ -118,8 +118,9 @@ python3 tools/wpt/mse.py --serial --batch-size 10 mediasource-changetype-play-ne
 This mode requires uniquely named callback-style `async_test` cases.
 It checks that each group sees the same list of tests and that WPT scored
 exactly the expected names. The run stops at the first failing or incomplete
-group. The negative codec-switch page passed all 49 cases in five groups.
-This does not count as a full-page pass.
+group. Batched results do not count as a full-page pass. The negative
+codec-switch page also passes all 49 cases in one realm with `--serial`
+alone.
 
 The default mode uses FFprobe on PATH to drive pending playback tests.
 Use `--no-decode` to stop after receiver startup. The runner follows up

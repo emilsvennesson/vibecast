@@ -1329,15 +1329,20 @@ mod tests {
             URL.revokeObjectURL(video.src);
             await opened;
             const buffer=source.addSourceBuffer("audio/mp4");
-            return {video,buffer};
+            return {video,source,buffer};
           }
           c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
             const held=[];
-            for(let i=0;i<32;i++) held.push(await attach());
+            for(let i=0;i<64;i++) held.push(await attach());
             try { await attach(); throw Error("missing quota"); }
             catch(e) { if(e.name!=="QuotaExceededError") throw e; }
+            const videoType='video/mp4; codecs="avc1.42c01e"';
+            try { held[0].source.addSourceBuffer(videoType); throw Error("missing buffer quota"); }
+            catch(e) { if(e.name!=="QuotaExceededError") throw e; }
+            held[1].source.removeSourceBuffer(held[1].buffer);
+            held[0].source.addSourceBuffer(videoType);
             held.length=1;
-            for(let i=0;i<64;i++) await attach();
+            for(let i=0;i<128;i++) await attach();
             const {video,buffer}=held[0];
             await new Promise((resolve,reject)=>{
               buffer.onupdate=resolve;

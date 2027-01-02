@@ -30,7 +30,11 @@ impl MediaResources for Files {
     }
 }
 
+// Bound empty attachments too, even before an app allocates any buffers.
+const MEDIA_SLOTS: usize = 64;
+
 pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
+    ctx.globals().set("__mediaSlots", MEDIA_SLOTS)?;
     ctx.globals()
         .set("__audioSlots", vibecast_mse::AUDIO_SLOTS.to_vec())?;
     ctx.globals().set(
@@ -42,7 +46,7 @@ pub(super) fn install(ctx: &Ctx<'_>, host: &Rc<Host>) -> rquickjs::Result<()> {
         "__openMedia",
         Function::new(ctx.clone(), move || {
             let mut sources = owner.presentations.borrow_mut();
-            if sources.len() >= 32 {
+            if sources.len() >= MEDIA_SLOTS {
                 return None;
             }
             let id = uuid::Uuid::new_v4().to_string();

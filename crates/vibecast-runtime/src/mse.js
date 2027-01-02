@@ -45,6 +45,8 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
   delete globalThis.__collectMedia;
   // Revoking an object URL must not release an attached presentation.
   // Keep the native data until the attachment itself becomes unreachable.
+  const mediaSlots = __mediaSlots;
+  delete globalThis.__mediaSlots;
   const presentations = new Map();
   function releasePresentation(id) {
     if (presentations.delete(id)) end(id,true);
@@ -496,12 +498,22 @@ globalThis.__installMediaSource = (handles, scheduleMedia, canDisplayType, posit
       setDuration(this,Math.max(value,end));
       if (this.element.currentTime > this.duration) this.element.currentTime = this.duration;
     }
+    static #hasBufferSlot() {
+      let count = 0;
+      for (const ref of presentations.values()) {
+        const source = ref.deref();
+        if (source) count += source.#buffers[items].length;
+      }
+      return count < mediaSlots;
+    }
     addSourceBuffer(type) {
       if (!(#buffers in this)) throw TypeError();
       if (!arguments.length || type === "") throw TypeError();
       const kind = bufferKind(type);
       if (!kind) throw new DOMException("Unsupported media configuration","NotSupportedError");
       if (this.sent || [...this.sourceBuffers].some(b => kind === "mux" || b.kind === "mux" || b.kind === kind)) throw new QuotaExceededError("Cannot add another track");
+      if (!MediaSource.#hasBufferSlot() && !(reclaim() && MediaSource.#hasBufferSlot()))
+        throw new QuotaExceededError("Too many source buffers");
       if (this.readyState !== "open") throw invalidState();
       const BufferType = this instanceof managed.ManagedMediaSource ? managed.ManagedSourceBuffer : SourceBuffer;
       const buffer = new BufferType(internal,this,kind,type);
