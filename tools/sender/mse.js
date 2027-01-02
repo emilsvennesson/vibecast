@@ -201,10 +201,16 @@ context.addCustomMessageListener(namespace,async event=>{
       let metadata = 0;
       audio.onloadedmetadata = ()=>metadata++;
       const secondary = other.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
-      for (const name of event.data.tracks[1].slice(0,2))
-        await append(secondary,await (await fetch("/"+name)).arrayBuffer());
+      const [header,first,second] = event.data.tracks[1];
+      await append(secondary,await (await fetch("/"+header)).arrayBuffer());
       if (metadata !== 1 || audio.readyState !== audio.HAVE_METADATA || Number.isNaN(other.duration))
         throw Error("metadata before playback");
+      const readiness = [];
+      for (const name of ["loadeddata","canplay","seeking","seeked"])
+        audio.addEventListener(name,()=>readiness.push(name));
+      await append(secondary,await (await fetch("/"+first)).arrayBuffer());
+      if (!audio.paused || audio.readyState < audio.HAVE_FUTURE_DATA ||
+          readiness.join() !== "loadeddata,canplay") throw Error("paused readiness");
       if (source.readyState !== "open" || secondary.buffered.end(0) >= buffers[1].buffered.end(0))
         throw Error("shared source state");
       if (other.activeSourceBuffers[0] !== secondary) throw Error("missing active buffer");
@@ -217,6 +223,17 @@ context.addCustomMessageListener(namespace,async event=>{
       await append(secondary,init);
       if (secondary.buffered.end(0) !== oldEnd || metadata !== 1)
         throw Error("repeated initialization changed buffered media");
+      other.duration = 6;
+      audio.currentTime = 3;
+      if (!audio.seeking) throw Error("pending seek");
+      await Promise.resolve();
+      if (audio.readyState !== audio.HAVE_METADATA || readiness.at(-1) !== "seeking")
+        throw Error("unbuffered seek");
+      await append(secondary,await (await fetch("/"+second)).arrayBuffer());
+      if (audio.seeking || !audio.paused || audio.currentTime !== 3 ||
+          audio.readyState < audio.HAVE_CURRENT_DATA ||
+          readiness.join() !== "loadeddata,canplay,seeking,canplay,seeked")
+        throw Error("paused seek completion");
       expectError("NotFoundError",()=>source.removeSourceBuffer(secondary));
       const events = [];
       secondary.onabort = ()=>events.push("abort");

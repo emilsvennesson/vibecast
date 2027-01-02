@@ -29,6 +29,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   const last = r => r.end(r.length-1);
   const attached = new WeakMap();
   const sizes = new WeakMap();
+  const queuedSeeks = new WeakSet();
+  const awaitingSeek = new WeakSet();
   Object.defineProperties(HTMLVideoElement.prototype, {
     videoWidth: {get() { return sizes.get(this)?.[0] ?? 0; }},
     videoHeight: {get() { return sizes.get(this)?.[1] ?? 0; }},
@@ -49,15 +51,40 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     return el.currentTime < el.buffered.end(index) &&
       (start <= el.currentTime || (index === 0 && start <= 1));
   }
+  function bufferedAtPlayhead(el) {
+    for (let i = 0; i < el.buffered.length; i++) {
+      if (coversPosition(el,i)) return true;
+    }
+    return false;
+  }
+  function updateReadiness(source) {
+    const el = source.element;
+    if (!el.readyState || el.error) return;
+    if (!bufferedAtPlayhead(el)) {
+      if (el.seeking) el.readyState = HTMLMediaElement.HAVE_METADATA;
+      return;
+    }
+    if (!source.loadedData) {
+      source.loadedData = true;
+      queue(el,"loadeddata");
+    }
+    if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+      el.readyState = HTMLMediaElement.HAVE_FUTURE_DATA;
+      queue(el,"canplay");
+    }
+    // A paused element may never load a player. Once a load is requested,
+    // the player confirms the seek with its first position report.
+    if (el.seeking && !source.sent && !source.requested) {
+      el.seeking = false;
+      queue(el,"timeupdate");
+      queue(el,"seeked");
+    }
+  }
   function start(source) {
     const el = source.element;
-    if (el.error || !source.requested || source.sent || !el.buffered.length ||
+    if (el.error || !source.requested || source.sent || queuedSeeks.has(el) || !el.buffered.length ||
         ![...source.sourceBuffers].every(initialized)) return;
-    if (source.refill != null) {
-      let i = 0;
-      while (i < el.buffered.length && el.buffered.end(i) <= el.currentTime) i++;
-      if (i === el.buffered.length || !coversPosition(el,i)) return;
-    }
+    if ((el.seeking || source.refill != null) && !bufferedAtPlayhead(el)) return;
     source.sent = true;
     load(el,source.id,source.duration,source.refill);
     source.refill = null;
@@ -240,7 +267,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       this.#reopen();
       this.updating = true;
       Promise.resolve().then(() => {
-        if (generation !== this.#generation) return;
+        // A synchronous abort cancels the work, not the queued event.
         fire(this,"updatestart");
         if (generation !== this.#generation) return;
         const ok = action();
@@ -251,6 +278,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
         this.updating = false;
         if (ok) {
           updateRanges(this.source);
+          updateReadiness(this.source);
           start(this.source);
         }
         if (appendFailed) {
@@ -260,8 +288,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
           fail(source,"decode");
           return;
         }
-        fire(this,ok ? "update" : "error");
-        fire(this,"updateend");
+        queue(this,ok ? "update" : "error");
+        queue(this,"updateend");
       });
     }
   }
@@ -369,7 +397,10 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
           el.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) {
         const previous = el.readyState;
         el.readyState = HTMLMediaElement.HAVE_ENOUGH_DATA;
-        if (previous < HTMLMediaElement.HAVE_CURRENT_DATA) queue(el,"loadeddata");
+        if (!this.loadedData) {
+          this.loadedData = true;
+          queue(el,"loadeddata");
+        }
         if (previous < HTMLMediaElement.HAVE_FUTURE_DATA) queue(el,"canplay");
         queue(el,"canplaythrough");
       }
@@ -440,6 +471,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     el.duration = NaN;
     el.buffered = el.seekable = ranges();
     el.currentSrc = url;
+    source.loadedData = false;
     source.requested = el.autoplay || el.hasAttribute("autoplay");
     source.sent = false;
     source.refill = null;
@@ -461,17 +493,23 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
   Object.assign(globalThis,{MediaSource,SourceBuffer,SourceBufferList});
   // currentTime changes synchronously. Coalesce writes from the same
   // task before asking the player to seek.
-  const queuedSeeks = new WeakSet();
-  const awaitingSeek = new WeakSet();
   function requestSeek(el, send) {
     const source = attached.get(el);
-    if (!source) return false;
+    if (!source || !el.readyState || el.ended || (source.sent && !send)) return false;
+    if (el.currentTime > source.duration) el._time = source.duration;
     el.seeking = true;
     if (!queuedSeeks.has(el)) {
       queuedSeeks.add(el);
       Promise.resolve().then(() => {
         queuedSeeks.delete(el);
         if (attached.get(el) !== source) return;
+        if (!source.sent) {
+          fire(el,"seeking");
+          if (attached.get(el) !== source) return;
+          updateReadiness(source);
+          start(source);
+          return;
+        }
         // A short initial track skew must not trigger an out-of-buffer refill.
         const first = el.buffered.length ? el.buffered.start(0) : 0;
         awaitingSeek.add(el);
@@ -512,8 +550,8 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     if (el.ended) {
       // The player released its load, but the MediaSource still owns the data.
       active.sent = false;
-      el.ended = false;
       if (el.currentTime >= el.duration) el.currentTime = 0;
+      el.ended = false;
     }
     if (active.sent) return false;
     active.requested = true;

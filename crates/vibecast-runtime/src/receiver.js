@@ -501,7 +501,8 @@
       if (!Number.isFinite(value) || value < 0) return;
       this._time = value;
       mediaSource.resize(this);
-      if (activeElement === this && !mediaSource.requestSeek(this, player.seek)) player.seek(value);
+      const send = activeElement === this ? player.seek : null;
+      if (!mediaSource.requestSeek(this,send)) send?.(value);
     },
   });
   proto.load = function() {
