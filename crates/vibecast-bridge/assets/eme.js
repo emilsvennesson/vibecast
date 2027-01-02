@@ -16,7 +16,7 @@ class BrowserEme {
       .flatMap(contentType => ["cenc","cbcs","cbcs-1-9"].map(encryptionScheme =>
         ({contentType,encryptionScheme})));
     const videoCapabilities = capabilities("video", [
-      "avc1.4d401e","avc1.640028","avc1.640029","avc1.64002a",
+      "avc1.4d401e","avc1.4d401f","avc1.640028","avc1.640029","avc1.64002a",
       "vp09.00.10.08","vp09.00.20.08","av01.0.05M.08",
       ...["40","41","50","51"].flatMap(level => [`vp09.00.${level}.08`,`vp09.02.${level}.10`]),
       ...["08","09","12","13"].flatMap(level => [`av01.0.${level}M.08`,`av01.0.${level}M.10`]),

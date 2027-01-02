@@ -48,6 +48,8 @@ def assets():
 
 PAGE = b"""<script>
 const c = cast.framework.CastReceiverContext.getInstance(), p = c.getPlayerManager();
+const applicationManaged = APPLICATION_MANAGED;
+const contentType = 'video/mp4; codecs="avc1.4d401f"';
 const config = {
   licenseUrl: 'https://cwip-shaka-proxy.appspot.com/no_auth',
   protectionSystem: cast.framework.ContentProtection.WIDEVINE,
@@ -59,12 +61,40 @@ p.setMessageInterceptor('LOAD', r => {
   r.media.contentUrl = location.origin + '/test.mpd';
   return r;
 });
+async function acquire(keys, event) {
+  const session = keys.createSession();
+  // A CDM may need multiple exchanges before it reports a usable key.
+  const usable = new Promise((resolve, reject) => {
+    session.onkeystatuseschange = () => {
+      if ([...session.keyStatuses.values()].includes("usable")) resolve();
+    };
+    session.onmessage = async request => {
+      try {
+        await fetch('/challenge');
+        const response = await fetch(config.licenseUrl, {method:'POST', body:request.message});
+        if (!response.ok) throw Error();
+        await session.update(await response.arrayBuffer());
+      } catch (error) { reject(error); }
+    };
+  });
+  await session.generateRequest(event.initDataType, event.initData);
+  await usable;
+  await fetch('/usable');
+}
 c.addCustomMessageListener('urn:x-cast:test.wv', async () => {
   const v = document.createElement('video'), m = new MediaSource();
+  let encrypted;
+  if (applicationManaged) {
+    const access = await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+      initDataTypes:['cenc'], videoCapabilities:[{contentType, encryptionScheme:'cenc'}],
+    }]);
+    await v.setMediaKeys(await access.createMediaKeys());
+    encrypted = new Promise(resolve => v.onencrypted = resolve);
+  }
   const opened = new Promise(resolve => m.onsourceopen = resolve);
   v.src = URL.createObjectURL(m);
   await opened;
-  const b = m.addSourceBuffer('video/mp4; codecs="avc1.4d401f"');
+  const b = m.addSourceBuffer(contentType);
   const data = await (await fetch('/test.mp4')).arrayBuffer();
   await new Promise((resolve, reject) => {
     b.onupdateend = resolve;
@@ -72,15 +102,17 @@ c.addCustomMessageListener('urn:x-cast:test.wv', async () => {
     b.appendBuffer(data);
   });
   m.endOfStream();
+  if (applicationManaged) await acquire(v.mediaKeys, await encrypted);
   v.play();
 });
-c.start({playbackConfig:config});
+c.start(applicationManaged ? {} : {playbackConfig:config});
 </script>"""
 
 
 def run(chrome, kodi, mode, manifest, video):
     print("testing", mode, flush=True)
-    challenge, licensed = threading.Event(), threading.Event()
+    application = mode == "application"
+    challenge, licensed, usable = threading.Event(), threading.Event(), threading.Event()
 
     class Handler(Origin):
         def do_GET(self):
@@ -94,6 +126,8 @@ def run(chrome, kodi, mode, manifest, video):
                 challenge.set()
             elif self.path == "/licensed":
                 licensed.set()
+            elif self.path == "/usable":
+                usable.set()
             super().do_GET()
 
     with ExitStack() as stack:
@@ -104,19 +138,21 @@ def run(chrome, kodi, mode, manifest, video):
         origin.live_receiver = origin.dash = False
         origin.gaps = None
         page = PAGE.replace(b"/no_auth", b"/header_auth") if mode == "reject" else PAGE
+        page = page.replace(b"APPLICATION_MANAGED", b"true" if application else b"false")
         origin.meter = {
             "/wv": ("text/html", page),
             "/test.mpd": ("application/dash+xml", manifest),
             "/test.mp4": ("video/mp4", video),
             "/challenge": ("text/plain", b"ok"),
             "/licensed": ("text/plain", b"ok"),
+            "/usable": ("text/plain", b"ok"),
         }
         threading.Thread(target=origin.serve_forever, daemon=True).start()
         stack.callback(origin.shutdown)
         probe = {}
         cast, _ = start(stack, origin, chrome, kodi, None, True, False, probe, "1920x1080")
         launch(cast, IDS["default"])
-        if mode == "generated":
+        if mode == "generated" or application:
             send(cast, "urn:x-cast:test.wv", {"type": "start"})
         else:
             send(cast, MEDIA, dict(type="LOAD", autoplay=True, media=dict(
@@ -131,7 +167,12 @@ def run(chrome, kodi, mode, manifest, video):
                 raise RuntimeError("unexpected license response or protected playback")
             print("PASS rejected license and Cast ERROR")
             return
-        wait_for("license response", licensed.is_set, 30)
+        if application:
+            wait_for("usable session key", usable.is_set, 30)
+            if licensed.is_set():
+                raise RuntimeError("unexpected CAF license callback")
+        else:
+            wait_for("license response", licensed.is_set, 30)
         wait_for("clear lead", lambda: 0.1 < read()["time"] < 12)
         mc.seek(16)
         # Clear samples end at 12s. Observe the actual player after the seek.
@@ -171,5 +212,8 @@ if __name__ == "__main__":
     if args.save_video:
         with args.save_video.open("xb") as file:
             file.write(video)
-    for mode in ("direct", "generated", "reject"):
+    modes = ["direct", "generated", "reject"]
+    if args.chrome:
+        modes.append("application")
+    for mode in modes:
         run(args.chrome, args.kodi, mode, manifest, video)

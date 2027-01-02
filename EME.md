@@ -23,8 +23,16 @@ Kodi 22.0 beta 1 on macOS with inputstream.adaptive 22.3.25 and Widevine
 4.10.3050.0 also passed both paths and reported Cast ERROR on rejection.
 The disposable add-on observer sampled the active stream and Kodi's player
 clock past 18s after the seek. Kodi does not provide Chrome's frame counters
-in this test. Both runs exercise player-managed licensing. Application-managed
-Widevine, Shield L1, protected UHD and audio still need device checks.
+in this test. Both paths exercise player-managed licensing.
+
+A separate Chrome run checks application-managed Widevine with generated
+DASH. The browser probes AVC Main Level 3.1 (`avc1.4d401f`) alongside its
+other supported MP4 types. The receiver attaches MediaKeys, listens for the
+encrypted event and obtains a license through its own temporary session.
+The CDM required two message exchanges in testing. Resolving the first
+`update()` did not imply a usable key. The test waits for a usable status
+and checks decoded frames after seeking into protected video. Shield L1,
+protected UHD, audio and renewal still need device checks.
 
 ## Current MP4 coverage
 

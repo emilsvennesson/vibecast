@@ -292,6 +292,12 @@ A third run uses the header-protected endpoint without a header and expects
 a Cast error and no successful license callback. Chrome also requires Shaka
 6007. The test records callback occurrence without logging license data.
 
+Chrome also runs an application-managed EME case. The receiver listens
+for `encrypted`, generates a temporary session request and forwards each
+CDM message to the public endpoint. Playback starts only after the CDM
+reports a usable key. A successful CAF license callback fails this case.
+Kodi uses player-managed licensing and skips the direct session test.
+
 To repeat the packaging test offline, add `--save-video /tmp/sintel-test.mp4`
 to the Widevine command with an unused path. Then run from the repository root
 
@@ -342,6 +348,9 @@ service login or saved account.
 | Custom-message fixture | macOS with Chrome | Timer-triggered playback without a media LOAD passed |
 | Live SVT Play, public programme ID only | macOS with Chrome and Kodi, ARM64 Android TV with desktop Chrome | Receiver resolved media and both playback clock checks and controls passed |
 | Live YouTube, signed out, PyChromecast controller | macOS with Chrome and Kodi, ARM64 Android TV with desktop Chrome | Paired, played a 19-second public clip, joined from another sender, paused, sought, resumed and stopped |
+| Signed-out YouTube fireplace | macOS Chrome on a virtual UHD display | Decoded 3840×2160 for five seconds and passed join, pause, seek, resume and stop |
+| Sintel Widevine, player-managed | macOS Chrome and Kodi | Direct and generated DASH passed the protected seek and license rejection checks |
+| Sintel Widevine, application-managed | macOS Chrome | Generated DASH reached a usable key and decoded protected video after seeking |
 | Live Viaplay | macOS and ARM64 Android TV with desktop Chrome | Launched and replied `AUTHORIZATION_REQUIRED` to an unauthenticated setup |
 | Viaplay trailer, authenticated test sender | macOS with Chrome | HD and UHD profiles both played clear DASH and passed join, pause, seek, resume and stop |
 | Viaplay live World Darts Championship, authenticated test sender | macOS with Chrome Widevine | UHD profile played protected DASH, second sender joined, clock advanced before and after pause/resume, stop passed |

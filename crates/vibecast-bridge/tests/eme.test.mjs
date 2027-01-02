@@ -104,7 +104,7 @@ test("the browser advertises only the CENC codecs accepted together by the CDM",
 });
 
 test("direct EME only offers MP4 types the player can buffer",async()=>{
-  for (const codec of ["hvc1.1.6.L120.B0","hev1.2.4.L153.B0","av01.0.05M.08","mp4a.40.2","ac-3","ec-3",
+  for (const codec of ["avc1.4d401f","hvc1.1.6.L120.B0","hev1.2.4.L153.B0","av01.0.05M.08","mp4a.40.2","ac-3","ec-3",
     "vp09.02.40.10","vp09.02.51.10","av01.0.08M.10","av01.0.13M.10"]) {
     const kind = ["mp4a.40.2","ac-3","ec-3"].includes(codec) ? "audio" : "video";
     const contentType = kind+'/mp4; codecs="'+codec+'"';
