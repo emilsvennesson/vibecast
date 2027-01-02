@@ -72,6 +72,8 @@ class Fixture(SimpleHTTPRequestHandler):
                     + b"\nif ('wptDoc' in globalThis) {globalThis.document = globalThis.wptDoc; delete globalThis.wptDoc;}")
         elif self.path == "/resources/testharnessreport.js":
             body = Path(__file__).with_name("report.js").read_bytes()
+            if self.server.readback:
+                body += b"\n" + Path(__file__).with_name("frames.js").read_bytes()
             if self.server.batch:
                 body += f"\nglobalThis.wptBatch = {json.dumps(self.server.batch)};".encode()
             if self.server.serial:
@@ -166,6 +168,7 @@ def main():
     selected = args.pages or pages
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Fixture, directory=args.checkout)) as server:
         server.wrappers = wrappers
+        server.readback = args.decode and args.suite == "media-source" and bool(shutil.which("ffmpeg"))
         server.serial = args.serial
         server.batch = None
         threading.Thread(target=server.serve_forever, daemon=True).start()

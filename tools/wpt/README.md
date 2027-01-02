@@ -52,9 +52,28 @@ It decodes eight frames and verifies the final playback position.
 The native MP4 suite also appends the WPT `test-boxes` tracks, reads both
 DASH representations, reappends audio and checks the sealed presentation.
 FFmpeg compares decoded frame checksums, timestamps and durations against
-the source clips at both steps. This covers the media data behind the
-`mediasource-correct-frames` tests. Their browser assertions still require
-canvas and Web Audio and are scored separately.
+the source clips at both steps.
+
+With FFmpeg and FFprobe on PATH, the two upstream frame checks also
+run in the headless player. They count lit boxes and compare audio
+frequencies at eight positions during playback, including after an
+audio reappend.
+
+```sh
+python3 tools/wpt/mse.py --decode mediasource-correct-frames.html mediasource-correct-frames-after-reappend.html
+```
+
+The [test bindings](frames.js) support full-frame canvas reads and
+a media element feeding a mono spectrum analyser. The [test player](../../crates/vibecast-runtime/src/worker/wpt/frames.rs)
+selects the video frame by its presentation timestamp and uses FFmpeg
+to read RGBA pixels and 48 kHz PCM from the generated DASH tracks.
+RustFFT computes the spectrum of the preceding samples with a Blackman
+window. This path supports clear, single-period MP4 at timeline origin
+zero. It uses no microphone or audio output. These bindings exist only
+in the test harness and do not provide general Canvas or Web Audio
+support to receiver applications.
+
+To run the native MP4 checks separately, use
 
 ```sh
 WPT_ROOT="$PWD"/target/wpt/2aa891eb3024f058cba64dd21b947b49320ecafd cargo test --locked -p vibecast-mse --test mp4 -- --ignored

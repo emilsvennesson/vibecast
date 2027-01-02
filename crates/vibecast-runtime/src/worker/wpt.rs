@@ -4,6 +4,7 @@ use super::*;
 
 mod decode;
 mod eme;
+mod frames;
 
 #[test]
 #[ignore = "requires the WPT fixture server (python3 tools/wpt/mse.py)"]

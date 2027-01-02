@@ -526,7 +526,9 @@ the entire file in memory and does not provide MediaSource.
 The [WPT runner](../tools/wpt/README.md) runs upstream Media Source tests
 against the receiver runtime. Run `python3 tools/wpt/mse.py` from the
 repository root to see failures and incomplete pages. DASH playback
-tests use decoded frame timestamps from FFprobe by default. Pass
+tests use decoded frame timestamps from FFprobe by default. With FFmpeg
+available, the headless test player also supplies decoded pixels and audio
+spectra to the WPT frame checks before and after audio reappend. Pass
 `--no-decode` for startup checks without FFprobe.
 
 The experimental [MediaSource implementation](../crates/vibecast-runtime/src/mse.js)

@@ -80,10 +80,15 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
         settle(page, Some(player)).ok()?;
         player.key(attachment, id)
     };
+    let readback = frames::install(page)?;
     let decode = |position, current| {
-        decode(&source, position, player.is_some(), &|id| {
-            resolve(id, current)
-        })
+        decode(
+            &source,
+            position,
+            player.is_some(),
+            readback.as_deref(),
+            &|id| resolve(id, current),
+        )
     };
     let Some((mut times, mut duration, mut sealed, mut next_period)) = decode(start, None) else {
         return Ok(None);
@@ -99,6 +104,7 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
     }
     let mut count = times.len();
     let mut refreshes = 0;
+    let mut next_update = start + 1.;
     // A replacement load transitions through BUFFERING, even when
     // the previous presentation was already playing.
     let loading = serde_json::json!({"type":"state","data":{
@@ -136,10 +142,21 @@ fn play_load(page: &Page, player: Option<&eme::Player>) -> Result<Option<usize>>
         {
             break;
         }
-        if source.duration_bounds().map(|b| b[1]) != Some(duration) {
-            let Some(position) = data["currentTime"].as_f64() else {
-                break;
-            };
+        // Reappend and endOfStream can seal an unchanged duration.
+        // Poll at the generated MPD's one-second update interval and EOF.
+        let position = data["currentTime"].as_f64().ok_or(Error::Invalid)?;
+        let newly_sealed = if !sealed && (index == times.len() || position >= next_update) {
+            next_update = position + 1.;
+            source.read(source.entry()).is_some_and(|(mpd, _)| {
+                std::str::from_utf8(&mpd)
+                    .ok()
+                    .and_then(|xml| roxmltree::Document::parse(xml).ok())
+                    .is_some_and(|doc| doc.root_element().attribute("type") == Some("static"))
+            })
+        } else {
+            false
+        };
+        if newly_sealed || source.duration_bounds().map(|b| b[1]) != Some(duration) {
             if refreshes >= 4 {
                 break;
             }
@@ -231,6 +248,7 @@ fn decode(
     source: &Presentation,
     position: f64,
     one_period: bool,
+    readback: Option<&RefCell<frames::Frames>>,
     resolve: &impl Fn(uuid::Uuid) -> Option<[u8; 16]>,
 ) -> Option<(Vec<f64>, f64, bool, Option<f64>)> {
     let ranges = source.buffered()?;
@@ -319,6 +337,14 @@ fn decode(
         // Auxiliary records can precede their offset table. Let the MOV
         // demuxer seek back within the anonymous file, without URL access.
         let seekable = kid.is_some();
+        let track = if readback.is_some() {
+            if webm || kid.is_some() || start != 0. || shift != 0. {
+                return None;
+            }
+            Some(file.try_clone().ok()?)
+        } else {
+            None
+        };
         let output = probe
             .args([
                 "-v",
@@ -361,6 +387,11 @@ fn decode(
             }
         } else if frames.len() != packets {
             return None;
+        }
+        if let (Some(reader), Some(file)) = (readback, track) {
+            reader
+                .borrow_mut()
+                .track(rep.attribute("id")?, file, frames, scale)?;
         }
         for frame in frames {
             for dim in ["width", "height"] {
