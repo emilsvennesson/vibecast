@@ -36,7 +36,7 @@ exits on stdin close. Rebuild the example after changing Rust or embedded assets
 | `test mse-webm` | Switch from AVC in MP4 to VP9 in WebM with continuous AAC. Check decoded frames and packet timing across the two DASH periods with FFprobe. A second element switches from multiplexed VP9/Opus to VP9/Vorbis and checks both tracks and their shared range. Requires FFmpeg with libvpx-vp9, libopus and the native Vorbis encoder. |
 | `test mse-rate` | Switch from 48 kHz mono AAC to 32 kHz stereo at 6.016 seconds while video continues. FFprobe verifies decoded audio timestamps and channels, plus all 288 presented video frames. The simulated player also checks a transition from ADTS to variable-bitrate MP3 using FFmpeg with libmp3lame, plus the track and buffered duration of FLAC in MP4. A two-track AAC file checks language, selection across reappend and track removal. |
 | `test mse-audio` | Measure sample alignment and silence across the same switch with FFmpeg and seeded noise. Requires `--extra meter`. Optional `--kodi-gap` measures rendered output in isolated Kodi 22. |
-| `test mse-worker` | Run the multiplexed append, selection, clipping and seek checks through a dedicated worker. It transfers a MediaSourceHandle to the window and fetches and appends the fragments in the worker. FFprobe verifies both tracks through the player bridge. |
+| `test mse-worker` | Run the multiplexed append, selection, clipping and seek checks through a dedicated worker. It transfers a MediaSourceHandle to the window and appends each incoming fetch response chunk in the worker. FFprobe verifies both tracks through the player bridge. |
 | `test mse-mux` | Append AVC and AAC in one fragmented MP4 SourceBuffer and retry the second fragment, then refresh both tracks with `changeType()` at six seconds. Verify DASH tracks, packet timestamps after a negative offset, decoded frames, append windows, removal and seeking with the simulated player. Shaka and Kodi play the 12-second input through a window ending at 11.5 seconds. |
 | `test mse` | Replace buffered video, verify packet hashes and timestamps with the simulated player, then replay video in sequence mode at six seconds while switching to 160 kbps AAC via `changeType()`. Generate separate H.264 and AAC fragments with FFmpeg. A downloaded receiver appends six seconds per track, starts playback, then appends six more seconds and ends the stream. The app removes and restores a middle video fragment before playback on real players. The simulated player checks the gap during playback, stable fragment URLs, decoded frame counts with ffprobe, reopening after end of stream and a Cast seek into the gap. Use `--chrome "$CHROME"` or `--kodi /Applications/Kodi.app` to verify playback past the append boundary and natural completion. Run separately from `--all` because it requires FFmpeg. |
 | `test blob` | A downloaded receiver fetches a WAV, reads a range from its Blob URL and revokes it on load. The sender seeks and checks that a second load fails. The simulated player checks HEAD, ranges and cleanup after STOP. Use `--chrome "$chrome"` or `--kodi /Applications/Kodi.app` for real playback. |
@@ -325,8 +325,9 @@ before using it with longer material.
 Inline scripts, same-origin modules, dynamically appended same-origin scripts
 and relative version landing pages are supported. A remote HTTPS page can also
 declare HTTPS classic scripts from a CDN with a JavaScript MIME type. Script
-fetches do not follow redirects. Fetch and asynchronous XHR support text and
-JSON over GET and POST. XHR delivers incremental text while a long poll stays
+fetches do not follow redirects. Fetch and asynchronous XHR support binary,
+text and JSON over GET and POST. Fetch exposes a readable byte stream
+once the response headers arrive. XHR delivers incremental text while a long poll stays
 open. Cross-origin requests require CORS, including preflight for POST and
 explicit `Content-Type` or `X-*` headers. Each receiver has an in-memory cookie jar for
 fetch and XHR. Cross-origin credentialed reads require an exact allowed origin
@@ -334,8 +335,8 @@ and explicit credential permission. Cookies are discarded on teardown. LAN
 access is allowed. Each realm has a 64 MiB heap limit, a 2 MiB JS stack,
 up to 192 timers and eight simultaneous HTTP requests from scripts. A launch
 or event has eight seconds and 32 requests. Background HTTP requests can
-remain open for 65 seconds. Scripts are limited to 4 MiB each, other text
-responses to 2 MiB and POST bodies to 256 KiB.
+remain open for 65 seconds. Scripts are limited to 4 MiB each, fetch and binary
+XHR responses to 16 MiB, text XHR to 2 MiB and POST bodies to 256 KiB.
 
 CAF playback configuration can supply an HTTPS license URL and protection
 system to the normal player license route. The proxy runs per-load request

@@ -2071,16 +2071,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_reads_before_eof_and_releases_unfinished_transfers() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = BufReader::new(socket);
+                let mut line = String::new();
+                while socket.read_line(&mut line).await.unwrap() > 2 {
+                    line.clear();
+                }
+                // Never send the terminating chunk. The client must close the connection.
+                socket.get_mut().write_all(
+                    b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n\xff\r\n",
+                ).await.unwrap();
+                let eof = tokio::time::timeout(std::time::Duration::from_secs(3), socket.read_u8())
+                    .await
+                    .unwrap()
+                    .unwrap_err();
+                assert_eq!(eof.kind(), std::io::ErrorKind::UnexpectedEof);
+            }
+        });
+        let (_origin, resolver) = fixture(
+            &r#"
+          const c=cast.framework.CastReceiverContext.getInstance();
+          c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            for (const abort of [false,true]) {
+              const ac=new AbortController();
+              const res=await fetch("http://ADDR/live",{signal:ac.signal});
+              const reader=res.body.getReader();
+              if (res.bodyUsed || !res.body.locked) throw Error();
+              let locked=false;
+              try { res.clone(); } catch (e) { locked=e instanceof TypeError; }
+              if (!locked || (await reader.read()).value[0]!==255 || !res.bodyUsed) throw Error();
+              if (abort) {
+                const pending=reader.read();
+                ac.abort("stop");
+                if (await pending.catch(e=>e)!=="stop") throw Error();
+              } else await reader.cancel();
+            }
+            const blob=new Blob(["abc"]);
+            const res=await fetch(URL.createObjectURL(blob));
+            const reader=res.body.getReader({mode:"byob"});
+            const first=await reader.read(new Uint8Array(8));
+            if (first.value.length!==3 || !(await reader.read(new Uint8Array(1))).done ||
+                await blob.text()!=="abc") throw Error();
+            r.media.contentUrl="https://media.example/stream";
+            return r;
+          });
+          c.start();
+        "#
+            .replace("ADDR", &addr.to_string()),
+        )
+        .await;
+        let session = resolver
+            .prepare("ABCDEF01", &Default::default())
+            .await
+            .unwrap()
+            .session;
+        let media = session
+            .resolve_media(&context(), &load("live"))
+            .await
+            .unwrap();
+        assert_eq!(
+            media.streams[0].source.as_url(),
+            Some("https://media.example/stream")
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn binary_fetch_and_xhr_preserve_views_blobs_and_invalid_utf8() {
         use wiremock::matchers::{header, method};
         let (server, resolver) = fixture(
             r#"
           const c=cast.framework.CastReceiverContext.getInstance();
           c.getPlayerManager().setMessageInterceptor("LOAD",async r=>{
+            const empty=await fetch("/empty");
+            if (empty.body!==null || await empty.text()!=="" || empty.bodyUsed ||
+                (await empty.clone().arrayBuffer()).byteLength) throw Error();
             const res=await fetch("/bytes");
+            res.body.getReader().releaseLock();
             const copy=res.clone();
             const buf=await res.arrayBuffer();
-            if (!res.bodyUsed || buf.byteLength!==3000000) throw Error();
+            if (!res.bodyUsed || copy.bodyUsed || buf.byteLength!==3000000) throw Error();
             let consumed=false;
             try { await res.text(); } catch { consumed=true; }
             if (!consumed) throw Error();
@@ -2109,6 +2185,10 @@ mod tests {
         "#,
         )
         .await;
+        Mock::given(path("/empty"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
         let mut bytes = vec![0xff; 3_000_000];
         bytes[2..5].copy_from_slice(&[0, 254, 128]);
         Mock::given(path("/bytes"))

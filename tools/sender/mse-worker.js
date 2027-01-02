@@ -50,8 +50,11 @@ if (typeof window !== "undefined") {
     });
   }
   async function append(file) {
-    const bytes = await (await fetch(file)).arrayBuffer();
-    await update(()=>buffer.appendBuffer(bytes));
+    const response = await fetch(file);
+    if (!response.ok) throw Error();
+    for await (const chunk of response.body) {
+      await update(()=>buffer.appendBuffer(chunk));
+    }
   }
   onmessage = async ({data})=>{
     try {

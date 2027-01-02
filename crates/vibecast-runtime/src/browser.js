@@ -443,6 +443,7 @@
     const event = JSON.parse(raw);
     pending.get(event.id)?.(event,bytes);
   };
+  const stream = globalThis.__streamResponse = Symbol();
   globalThis.XMLHttpRequest = class XMLHttpRequest extends EventTarget {
     static HEADERS_RECEIVED = 2;
     static LOADING = 3;
@@ -497,8 +498,9 @@
         this.#change(2);
       } else if (bytes || event.chunk) {
         if (bytes) {
-          this.#parts.push(bytes);
           this.#loaded += bytes.byteLength;
+          if (this[stream]) this[stream](bytes);
+          else this.#parts.push(bytes);
         } else {
           this.responseText += event.chunk;
           if (!this.responseType || this.responseType === "text") this.response = this.responseText;
@@ -538,7 +540,7 @@
           !Object.keys(this.#headers).some(k => k.toLowerCase() === "content-type"))
         this.setRequestHeader("content-type",body.type);
       const data = this.#method === "POST" ? bytesOf(body ?? "") : null;
-      const binary = this.responseType === "arraybuffer" || this.responseType === "blob";
+      const binary = !!this[stream] || this.responseType === "arraybuffer" || this.responseType === "blob";
       if (this.url.protocol === "blob:") {
         const blob = lookup(this.url);
         const range = Object.entries(this.#headers).find(([key]) => key.toLowerCase() === "range");
@@ -555,7 +557,7 @@
           }
           headers["content-length"] = String(bytes.length);
           pending.get(id)?.({id,status:range ? 206 : 200,headers});
-          if (binary) pending.get(id)?.({id},bytes);
+          if (binary) pending.get(id)?.({id},this[stream] ? bytes.slice() : bytes);
           else pending.get(id)?.({id,chunk:__decodeUtf8(bytes.toBase64())});
           pending.get(id)?.({id,done:true,ok:true});
         });

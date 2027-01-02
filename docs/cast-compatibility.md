@@ -488,7 +488,14 @@ seconds at 20 Mb/s is about 10 MB. Concurrent requests and copies share the
 heap. Ordinary native stream relay is independent of these limits.
 
 `test load` requires single-range binary fetch and XHR before playback.
-Runtime tests cover a 3 MB binary response, sliced views, Blob uploads,
+In windows and dedicated workers, fetch resolves at headers. The bundled
+[Web Streams polyfill](../crates/vibecast-runtime/vendor/web-streams-polyfill/README.md)
+provides byte readers, BYOB reads, asynchronous iteration and tee for clones.
+The transport continues downloading up to the response limit even when
+the script pauses reading. Cancelling the last reader aborts the transfer.
+A test server sends one byte and waits for the client to close the socket,
+covering both reader cancellation and signal abort during a pending read.
+Runtime tests also cover a 3 MB binary response, sliced views, Blob uploads,
 response consumption, clones, cross-origin range reads and preflight.
 Each receiver can have 32 outstanding XHRs, with eight transferring at
 once. Aborting a fetch cancels its queued or active XHR. Tests cancel a
@@ -845,7 +852,7 @@ only DASH. The tests cover separate clear AVC and AAC tracks. They do
 not measure gapless audio at the output or establish compatibility on
 Android TV.
 
-- Add streaming response readers and redirect tests.
+- Add redirect tests.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
