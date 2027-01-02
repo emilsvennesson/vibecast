@@ -516,6 +516,9 @@ moof-relative offsets for the first run in each track. Each attached media
 element owns its presentation. Up to 32 sources can be attached per receiver
 with one active playback target. Detach unused sources by clearing the
 element's src. Revoking the object URL alone leaves its attachment intact.
+A new attachment using a revoked URL or an already attached source
+reports `NETWORK_NO_SOURCE` and `MEDIA_ERR_SRC_NOT_SUPPORTED` on the
+requesting element. The original element can continue playback.
 
 `sourceBuffers` lists all attached buffers. Each track joins
 `activeSourceBuffers` when its initialization segment arrives. Once all
@@ -541,7 +544,9 @@ ended and rejects additional appends. A failed parse also signals
 
 The [fragment parser](../crates/vibecast-mse/src/lib.rs) uses
 [mp4-atom](https://docs.rs/mp4-atom/0.18.0/mp4_atom/) to read sample
-timing, defaults and a media edit with an optional leading empty edit. A partial box stays pending
+timing, defaults and a media edit with an optional leading empty edit.
+A standalone empty edit delays the first sample by its movie-clock
+duration. A partial box stays pending
 across appends. The receiver serves initialization
 files and complete fragments at opaque bridge URLs without transcoding.
 

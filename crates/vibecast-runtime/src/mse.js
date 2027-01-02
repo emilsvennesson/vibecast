@@ -228,6 +228,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     #reopen() {
       if (this.source.readyState === "ended") {
         this.source.readyState = "open";
+        this.source.element.networkState = HTMLMediaElement.NETWORK_LOADING;
         queue(this.source,"sourceopen");
       }
     }
@@ -336,6 +337,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
       queue(this,"sourceended");
       updateRanges(this,duration);
       const el = this.element, buffered = el.buffered;
+      el.networkState = HTMLMediaElement.NETWORK_IDLE;
       // Only a continuous tail from the playhead can play through to the end.
       if (buffered.length && coversPosition(el,buffered.length-1) && last(buffered) >= duration &&
           el.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) {
@@ -355,6 +357,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     source.readyState = "ended";
     queue(source,"sourceended");
     const unsupported = el.readyState === HTMLMediaElement.HAVE_NOTHING;
+    el.networkState = unsupported ? HTMLMediaElement.NETWORK_NO_SOURCE : HTMLMediaElement.NETWORK_IDLE;
     el.error = new MediaError(unsupported ? MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED :
       error === "network" ? MediaError.MEDIA_ERR_NETWORK : MediaError.MEDIA_ERR_DECODE);
     el.paused = true;
@@ -382,28 +385,36 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     }
   }
   function attach(el) {
-    const source = lookup(el.src);
+    const url = el.src, source = lookup(url);
     detach(el);
     el.error = null;
-    if (!(source instanceof MediaSource)) return;
-    if (source.element) {
-      Promise.resolve().then(()=>fire(el,"error"));
+    el.networkState = HTMLMediaElement.NETWORK_EMPTY;
+    if ((!source && url.startsWith("blob:")) || (source instanceof MediaSource && source.element)) {
+      const error = new MediaError(MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED);
+      el.error = error;
+      el.networkState = HTMLMediaElement.NETWORK_NO_SOURCE;
+      Promise.resolve().then(() => {
+        if (el.error === error) fire(el,"error");
+      });
       return;
     }
+    if (!(source instanceof MediaSource)) return;
     const id = open();
     if (!id) throw new QuotaExceededError("Too many attached sources");
     attached.set(el, source);
     source.id = id;
     source.element = el;
+    el.networkState = HTMLMediaElement.NETWORK_NO_SOURCE;
     el.readyState = 0;
     el.duration = NaN;
     el.buffered = el.seekable = ranges();
-    el.currentSrc = el.src;
+    el.currentSrc = url;
     source.requested = el.autoplay || el.hasAttribute("autoplay");
     source.sent = false;
     source.refill = null;
     Promise.resolve().then(() => {
       if (attached.get(el) !== source || source.id !== id) return;
+      el.networkState = HTMLMediaElement.NETWORK_LOADING;
       source.readyState = "open";
       fire(source,"sourceopen");
     });
@@ -426,6 +437,7 @@ globalThis.__installMediaSource = (canDisplayType, position, load, durationChang
     if (refill != null) {
       const reopen = active.readyState === "ended";
       active.readyState = "open";
+      el.networkState = HTMLMediaElement.NETWORK_LOADING;
       active.sent = false;
       active.refill = refill;
       el.readyState = 1;

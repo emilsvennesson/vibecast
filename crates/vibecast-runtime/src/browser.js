@@ -215,6 +215,10 @@
     for (const target of [HTMLMediaElement,HTMLMediaElement.prototype])
       Object.defineProperty(target,name,{value,enumerable:true});
   }
+  for (const [value,name] of ["NETWORK_EMPTY","NETWORK_IDLE","NETWORK_LOADING","NETWORK_NO_SOURCE"].entries()) {
+    for (const target of [HTMLMediaElement,HTMLMediaElement.prototype])
+      Object.defineProperty(target,name,{value,enumerable:true});
+  }
   globalThis.HTMLVideoElement = class extends HTMLMediaElement {};
   globalThis.HTMLAudioElement = class extends HTMLMediaElement {};
   const create = (name, attrs) => {
