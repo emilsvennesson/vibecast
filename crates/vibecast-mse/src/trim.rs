@@ -133,8 +133,10 @@ impl Track {
                 )?
             }
         };
-        let mut edit = self.cut(f.start as f64 / scale, f.end as f64 / scale, true)?;
-        let index = edit.kept.partition_point(|(s, _)| s.start < f.start);
+        let mut edit = self.cut(f.start_seconds(), f.end_seconds(), true)?;
+        let index = edit
+            .kept
+            .partition_point(|(s, _)| s.start_seconds() < f.start_seconds());
         // A splice inside an existing sample can require a decoder. Never
         // publish overlapping DASH timeline entries for an unsupported cut.
         let before = self.segments[..edit.range.start]
@@ -145,8 +147,8 @@ impl Track {
             .iter()
             .chain(&self.segments[edit.range.end..])
             .next();
-        if before.is_some_and(|(s, _)| s.end > f.start)
-            || after.is_some_and(|(s, _)| s.start < f.end)
+        if before.is_some_and(|(s, _)| s.end_seconds() > f.start_seconds())
+            || after.is_some_and(|(s, _)| s.start_seconds() < f.end_seconds())
         {
             return None;
         }
@@ -206,29 +208,26 @@ impl Track {
     }
 
     fn cut(&self, start: f64, end: f64, replacing: bool) -> Option<Edit> {
-        let Some(init) = &self.init else {
-            return Some(Edit::default());
-        };
-        let scale = f64::from(init.scale);
         let first = self
             .segments
-            .partition_point(|(f, _)| f.end as f64 / scale <= start);
+            .partition_point(|(f, _)| f.end_seconds() <= start);
         let mut last = first;
         let mut kept = Vec::new();
         // Keep the prefix before start and resume decoding only at a random
         // access point at or after end, even if it is in a later fragment.
         for (f, bytes) in &self.segments[first..] {
-            if last == first && f.start as f64 / scale >= end {
+            if last == first && f.start_seconds() >= end {
                 break;
             }
-            if f.start as f64 / scale >= start && f.end as f64 / scale <= end {
+            if f.start_seconds() >= start && f.end_seconds() <= end {
                 last += 1;
                 continue;
             }
-            if f.start as f64 / scale >= end && f.starts_with_sync {
+            if f.start_seconds() >= end && f.starts_with_sync {
                 break;
             }
             let init = self.config(f.init_id)?;
+            let scale = f64::from(f.scale);
             let (moof, payload) = parse(bytes)?;
             let mut cut = None;
             let mut splice = None;

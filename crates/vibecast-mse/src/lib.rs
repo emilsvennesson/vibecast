@@ -37,7 +37,7 @@ struct State {
 struct Track {
     disabled: bool,
     decode_bias: i64,
-    last_decode: Option<(u64, u32)>,
+    last_decode: Option<(u64, u32, u32)>,
     pending: BytesMut,
     scanned: usize,
     init: Option<Init>,
@@ -67,6 +67,7 @@ struct Init {
 #[derive(Clone)]
 struct Fragment {
     init_id: u64,
+    scale: u32,
     decode: u64,
     first_pts: u64,
     last_decode: (u64, u32),
@@ -75,6 +76,20 @@ struct Fragment {
     start: u64,
     end: u64,
     size: usize,
+}
+
+impl Fragment {
+    fn start_seconds(&self) -> f64 {
+        self.start as f64 / f64::from(self.scale)
+    }
+
+    fn end_seconds(&self) -> f64 {
+        self.end as f64 / f64::from(self.scale)
+    }
+
+    fn last_seconds(&self) -> f64 {
+        self.last_pts as f64 / f64::from(self.scale)
+    }
 }
 
 impl Init {
@@ -169,15 +184,21 @@ impl Init {
         })
     }
 
-    // A track keeps one clock across periods. A new AVC sample entry
-    // needs a separate initialization file, even for the same codec string.
+    // AVC can change its decoder configuration and clock at a period boundary.
+    // Audio still shares one initialization segment across the presentation.
     fn accepts(&self, next: &Self) -> bool {
+        if self.dimensions.is_some() && next.dimensions.is_some() {
+            return self.defaults.track_id == next.defaults.track_id;
+        }
+        self.same_config(next)
+    }
+
+    fn same_config(&self, next: &Self) -> bool {
         self.scale == next.scale
             && self.defaults == next.defaults
             && self.media_time == next.media_time
             && self.delay == next.delay
-            && (self.description == next.description
-                || (self.dimensions.is_some() && next.dimensions.is_some()))
+            && self.description == next.description
     }
 
     fn fragment(&self, moof: &Moof, mut visit: impl FnMut(trim::Sample)) -> Option<Fragment> {
@@ -255,6 +276,7 @@ impl Init {
         }
         (end > start).then_some(Fragment {
             init_id: self.id,
+            scale: self.scale,
             first_pts,
             decode,
             last_decode,
@@ -279,10 +301,13 @@ impl Track {
     fn initialize(&mut self, mut next: Init, used: &mut usize) {
         self.need_sync = true;
         if let Some(old) = self.init.take() {
-            if old.description == next.description {
+            if old.same_config(&next) {
                 *used -= next.bytes.len();
                 self.init = Some(old);
                 return;
+            }
+            if old.scale != next.scale {
+                self.decode_bias = 0;
             }
             next.id = old.id + 1;
             self.previous.insert(old.id, old);
@@ -395,10 +420,10 @@ impl Track {
             return;
         };
         let f = &prepared.edit.kept[index].0;
-        self.last_decode = Some(f.last_decode);
-        timeline.advance(f, self.init.as_ref().unwrap().scale);
+        self.last_decode = Some((f.last_decode.0, f.last_decode.1, f.scale));
+        timeline.advance(f);
         if self.target == 0 {
-            self.target = (f.end - f.start).div_ceil(u64::from(self.init.as_ref().unwrap().scale));
+            self.target = (f.end - f.start).div_ceil(u64::from(f.scale));
         }
         let replacing = !prepared.edit.range.is_empty();
         self.segments
@@ -418,35 +443,28 @@ impl Track {
     }
 
     fn ranges(&self) -> Vec<TimeRange> {
-        let Some(init) = &self.init else {
-            return Vec::new();
-        };
-        let scale = f64::from(init.scale);
         let mut ranges: Vec<TimeRange> = Vec::new();
         // Coalesce sub-frame gaps between groups (e.g. audio ends
         // slightly before video). Preserve holes of a full frame or more.
-        let mut previous_end = 0;
-        let mut duration = 0;
+        let mut contiguous_until = 0.;
         for (f, _) in &self.segments {
-            let start = f.start as f64 / scale;
-            let end = f.end as f64 / scale;
-            let contiguous = f.start.saturating_sub(previous_end) < duration;
-            previous_end = f.end;
-            duration = u64::from(f.last_decode.1);
-            if let Some(last) = ranges.last_mut().filter(|_| contiguous) {
+            let start = f.start_seconds();
+            let end = f.end_seconds();
+            if let Some(last) = ranges.last_mut().filter(|_| start < contiguous_until) {
                 last.end = end;
             } else {
                 ranges.push(TimeRange { start, end });
             }
+            contiguous_until =
+                f.end.saturating_add(u64::from(f.last_decode.1)) as f64 / f64::from(f.scale);
         }
         ranges
     }
 
     fn range(&self) -> Option<[f64; 2]> {
-        let scale = f64::from(self.init.as_ref()?.scale);
         Some([
-            self.segments.first()?.0.start as f64 / scale,
-            self.segments.last()?.0.end as f64 / scale,
+            self.segments.first()?.0.start_seconds(),
+            self.segments.last()?.0.end_seconds(),
         ])
     }
 
@@ -457,9 +475,8 @@ impl Track {
             return 0;
         };
         let before = (position - target).min(end - 3.0 * target);
-        let scale = f64::from(self.init.as_ref().unwrap().scale);
         self.segments
-            .partition_point(|(f, _)| f.end as f64 / scale <= before)
+            .partition_point(|(f, _)| f.end_seconds() <= before)
     }
 }
 
@@ -468,10 +485,9 @@ impl State {
         let mut latest_start = 0.0_f64;
         let mut latest_end = 0.0_f64;
         for track in self.tracks.values() {
-            if let (Some(init), Some((tail, _))) = (&track.init, track.segments.last()) {
-                let scale = f64::from(init.scale);
-                latest_start = latest_start.max(tail.last_pts as f64 / scale);
-                latest_end = latest_end.max(tail.end as f64 / scale);
+            if let Some((tail, _)) = track.segments.last() {
+                latest_start = latest_start.max(tail.last_seconds());
+                latest_end = latest_end.max(tail.end_seconds());
             }
         }
         [latest_start, latest_end]
@@ -543,7 +559,7 @@ impl Presentation {
         let init = track.init.as_ref()?;
         let next = track
             .segments
-            .partition_point(|(f, _)| f.start as f64 / f64::from(init.scale) <= position);
+            .partition_point(|(f, _)| f.start_seconds() <= position);
         match track.segments.get(next.saturating_sub(1)) {
             Some((frame, _)) => track.config(frame.init_id)?.dimensions,
             None => init.dimensions,
@@ -838,6 +854,27 @@ impl Presentation {
                 Some((track.config(id)?.bytes.clone(), mime))
             }
             "m4s" => {
+                if kind == "video" {
+                    // The same tick can occur at different times in two periods.
+                    let (id, time) = match idx.strip_prefix("init") {
+                        Some(raw) => {
+                            let (id, time) = raw.split_once('-')?;
+                            (id.parse::<u64>().ok()?, time)
+                        }
+                        None => (0, idx),
+                    };
+                    let scale = u128::from(track.config(id)?.scale);
+                    let time = time.parse::<u64>().ok()?;
+                    let index = track
+                        .segments
+                        .binary_search_by(|(f, _)| {
+                            (u128::from(f.start) * scale)
+                                .cmp(&(u128::from(time) * u128::from(f.scale)))
+                        })
+                        .ok()?;
+                    let (f, bytes) = &track.segments[index];
+                    return (f.init_id == id).then(|| (bytes.clone(), mime));
+                }
                 if let Some((time, bounds)) = idx.split_once('-') {
                     if kind != "audio" {
                         return None;
@@ -1173,6 +1210,54 @@ mod tests {
         assert!(source.read("audio-1024-1500-3072.m4s").is_none());
         let (after, _) = source.read("audio-2048-1500-3072.m4s").unwrap();
         assert!(after.ends_with(b"mdatef"));
+    }
+
+    #[test]
+    fn equal_ticks_on_different_video_clocks_address_distinct_fragments() {
+        let source = Presentation::default();
+        let mut video = track();
+        let init = video.init.as_mut().unwrap();
+        init.media_time = 0;
+        init.scale = 2048;
+        init.dimensions = Some((320, 180));
+        let mut next = init.clone();
+        next.scale = 1024;
+        assert!(init.accepts(&next));
+        {
+            let mut state = source.0.lock().unwrap();
+            state.used = init.bytes.len();
+            state.tracks.insert("video".into(), video);
+        }
+        assert!(source.set_sequence("video", true));
+        assert!(source.set_timestamp_offset("video", 1.5));
+        let first = fragment(3072);
+        source.append("video", &first).unwrap();
+        {
+            let mut state = source.0.lock().unwrap();
+            let State { tracks, used, .. } = &mut *state;
+            *used += next.bytes.len();
+            tracks.get_mut("video").unwrap().initialize(next, used);
+        }
+        let mut second = fragment(0);
+        *second.last_mut().unwrap() = b'Z';
+        source.append("video", &second).unwrap();
+        assert_eq!(source.ranges("video"), [1.5, 6.]);
+        assert_eq!(source.read("video-3072.m4s").unwrap().0, first);
+        assert_eq!(source.timestamp_offset("video"), 3.);
+        assert!(source
+            .read("video-init1-3072.m4s")
+            .unwrap()
+            .0
+            .ends_with(b"abcdeZ"));
+        assert!(source.remove("video", 2., 4.));
+        assert_eq!(source.ranges("video"), [1.5, 2., 4., 6.]);
+        assert!(source.read("video-init1-3072.m4s").is_none());
+        assert!(source
+            .read("video-init1-4096.m4s")
+            .unwrap()
+            .0
+            .ends_with(b"cdeZ"));
+        assert!(source.read("video-4096.m4s").is_none());
     }
 
     #[test]

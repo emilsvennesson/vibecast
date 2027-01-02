@@ -11,10 +11,9 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     let mut last_start = 0.0_f64;
     for track in state.tracks.values().filter(|t| !t.disabled) {
         let tail = &track.segments.last()?.0;
-        let scale = f64::from(track.init.as_ref()?.scale);
-        last_start = last_start.max(tail.last_pts as f64 / scale);
-        common_end = common_end.min(tail.end as f64 / scale);
-        end = end.max(tail.end as f64 / scale);
+        last_start = last_start.max(tail.last_seconds());
+        common_end = common_end.min(tail.end_seconds());
+        end = end.max(tail.end_seconds());
     }
     // A DASH period can end within a sample. If the last samples overlap,
     // cover the period on every track without excluding any sample starts.
@@ -60,10 +59,9 @@ pub(super) fn manifest(state: &mut State) -> Option<Bytes> {
     // Replacing, removing or reappending fragments can change the boundaries.
     let mut starts = vec![0.];
     if let Some(video) = state.tracks.get("video").filter(|t| !t.disabled) {
-        let scale = f64::from(video.init.as_ref()?.scale);
         for pair in video.segments.windows(2) {
             if pair[0].0.init_id != pair[1].0.init_id {
-                starts.push(pair[1].0.start as f64 / scale);
+                starts.push(pair[1].0.start_seconds());
             }
         }
     }
@@ -103,29 +101,35 @@ fn write_track(
 ) -> std::io::Result<()> {
     // Keep absolute track timestamps across periods. Assign each AAC
     // sample to the period containing its start, even if its tail crosses.
-    let scale = track.init.as_ref().unwrap().scale;
-    let ticks = |seconds: f64| (seconds * f64::from(scale)).round() as u64;
-    let offset = ticks(start);
     let first = track.segments.partition_point(|(f, _)| {
         if kind == "audio" {
-            f.last_pts < offset
+            f.last_pts < (start * f64::from(f.scale)).round() as u64
         } else {
-            f.end <= offset
+            f.end_seconds() <= start
         }
     });
+    let Some((f, data)) = track.segments.get(first) else {
+        return Ok(());
+    };
+    let scale = f.scale;
+    let ticks = |seconds: f64| (seconds * f64::from(scale)).round() as u64;
+    let offset = ticks(start);
     let last = stop.map_or(track.segments.len(), |t| {
-        track.segments.partition_point(|(f, _)| f.start < ticks(t))
+        track
+            .segments
+            .partition_point(|(f, _)| f.start < (t * f64::from(f.scale)).round() as u64)
     });
+    if first >= last {
+        return Ok(());
+    }
     let limit = stop.map_or(u64::MAX, ticks);
     let slice_audio = kind == "audio" && (offset > 0 || stop.is_some());
     let media = if slice_audio {
         format!("audio-$Time$-{offset}-{limit}.m4s")
+    } else if f.init_id != 0 {
+        format!("{kind}-init{}-$Time$.m4s", f.init_id)
     } else {
         format!("{kind}-$Time$.m4s")
-    };
-    let segments = &track.segments[first..last];
-    let Some((f, data)) = segments.first() else {
-        return Ok(());
     };
     let init = track.config(f.init_id).unwrap();
     let initialization = if init.id == 0 {

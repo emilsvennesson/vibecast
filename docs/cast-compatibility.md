@@ -565,18 +565,20 @@ duration. A partial box stays pending
 across appends. The receiver serves initialization
 files and complete fragments at opaque bridge URLs without transcoding.
 
-A repeated initialization segment must keep the timescale, edit timing,
-track ID and fragment defaults. Bitrate metadata can change. New AVC
-sample descriptions can change video resolution. The AAC decoder
-configuration must stay the same. `SourceBuffer.changeType()` accepts
-supported fMP4 types with the same track layout, resets incomplete input
+A repeated initialization segment must keep the track ID. Bitrate
+metadata can change. AVC tracks can change resolution, frame rate,
+timescale, edit timing and fragment defaults. AAC tracks must retain
+their decoder configuration, clock, edit timing and fragment defaults.
+`SourceBuffer.changeType()` accepts supported fMP4 types with the same track layout, resets incomplete input
 and requires fresh initialization before media. It preserves the append
 window, mode and buffered samples.
 
 The [DASH writer](../crates/vibecast-mse/src/dash.rs) uses
 [quick-xml](https://docs.rs/quick-xml/0.43.0/quick_xml/) to publish one MPD
-with one representation per track in each period. A change of AVC sample
-description starts a new period at the first retained fragment using it.
+with one representation per track in each period. A change of AVC
+configuration or clock starts a new period at the first retained fragment using it. Video segment
+URLs distinguish configurations so equal tick counts in different time
+bases still address distinct fragments.
 The previous initialization file remains available until its last fragment
 is removed. Each SegmentTimeline uses absolute track timestamps and
 `presentationTimeOffset` maps them to the period. When an AAC frame
@@ -615,20 +617,19 @@ crossing either boundary and waits for a sync sample after a drop.
 run of retained samples per fragment and clear tracks without sample
 group metadata at the cut.
 
-`test mse-switch` changes AVC resolution from 320×180 to 640×360 at
-six seconds. The sender checks both resolutions in Chrome and a disposable
-Kodi instance. The receiver page exposes `videoWidth` and `videoHeight`
+`test mse-switch` changes AVC from 320×180 at 24 fps to 640×360 at 30 fps
+at six seconds. The two periods use different MP4 timescales. The sender
+checks both resolutions in Chrome and a disposable Kodi instance. The receiver page exposes `videoWidth` and `videoHeight`
 from the AVC sample description at the playhead. It queues `resize` when
 the dimensions change. The sender checks that buffering a future period
 does not resize the video early and that a simulated seek across the cut
 in either direction selects the right size. FFmpeg verifies the timestamps
-and dimensions of all 288
-video frames and checks for missing or duplicated AAC packets across the
-two periods. The separate `test mse-audio` probe measures rendered audio
+and dimensions of all 324 video frames and checks for missing or
+duplicated AAC packets across the two periods. The separate `test mse-audio` probe measures rendered audio
 at that boundary in a disposable Kodi 22 container using a private null sink.
-Kodi 22 RC2 with InputStream Adaptive 22.3.24 showed zero net sample shift
-at 48 kHz in one isolated run. Repeats showed a three-sample shift and
-an inconclusive signal match. A concurrent run with both desktop players
+On the original constant-24-fps fixture, Kodi 22 RC2 with InputStream
+Adaptive 22.3.24 showed zero net sample shift at 48 kHz in one isolated
+run. Repeats showed a three-sample shift and an inconclusive signal match. A concurrent run with both desktop players
 showed a 2.086 s delay. The cause is unresolved. Packet continuity is
 verified, but rendered continuity remains unconfirmed.
 
@@ -736,7 +737,7 @@ Android TV.
   Check app dependencies on persistent storage, DOM events and workers.
 - Continue the [Media Source Extensions specification](https://www.w3.org/TR/media-source-2/)
   work on reordered frames, rendered audio splice timing,
-  playing through unfilled gaps, track clock and audio configuration changes, WebM and error recovery.
+  playing through unfilled gaps, audio clock and configuration changes, WebM and error recovery.
   One audio and one video track per presentation are supported. Measure latency,
   sustained sync and memory on Android TV.
 - Treat encrypted media separately. A license hook alone does not provide

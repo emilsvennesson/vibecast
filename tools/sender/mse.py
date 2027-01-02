@@ -58,7 +58,8 @@ def generate(stack, origin, rolling, muxed, switch):
         high = root / "high"
         high.mkdir()
         if switch:
-            command = [arg.replace("320x180", "640x360") for arg in command]
+            command = [arg.replace("320x180:rate=24", "640x360:rate=30") for arg in command]
+            command[command.index("-g") + 1] = "60"
         subprocess.run([*command, "-b:a", "160k", *output[:-1], str(high / "media.mpd")], check=True)
         for path in high.glob("*.m4s"):
             origin.fragments["high-" + path.name] = path.read_bytes()
@@ -429,6 +430,7 @@ def inspect_switch(origin):
     periods = root.findall("{*}Period")
     assert len(periods) == 2
     configs = []
+    clocks = []
     audio = []
     for i, period in enumerate(periods):
         start = i * 6
@@ -457,15 +459,18 @@ def inspect_switch(origin):
                 audio.append([p["pts"] for p in packets])
                 continue
             configs.append(urls[0])
+            clocks.append(scale)
             frames = json.loads(subprocess.check_output([
                 "ffprobe", "-v", "error", "-show_frames", "-show_entries",
                 "frame=width,height,pts_time", "-of", "json", "pipe:0",
             ], input=data, timeout=20))["frames"]
-            assert len(frames) == 144
+            fps = (24, 30)[i]
+            assert len(frames) == 6 * fps
             for n, frame in enumerate(frames):
                 assert (frame["width"], frame["height"]) == (320*(i+1), 180*(i+1))
-                assert abs(float(frame["pts_time"]) - start - n/24) < 1e-6
+                assert abs(float(frame["pts_time"]) - start - n/fps) < 1e-6
     assert configs[0] != configs[1]
+    assert clocks[0] != clocks[1], clocks
     # The AAC frame straddling six seconds must be decoded exactly once.
     assert audio[0][-1] == 281 * 1024
     assert audio[0] + audio[1] == list(range(-1024, 12 * 48000, 1024))

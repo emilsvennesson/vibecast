@@ -23,13 +23,17 @@ impl Timeline {
         let mut first = f64::INFINITY;
         let mut discontinuity = false;
         for (track, f) in inputs {
-            let scale = f64::from(track.init.as_ref()?.scale);
+            let scale = f64::from(f.scale);
             first = first.min(f.first_pts as f64 / scale);
-            if let Some((last, duration)) = track.last_decode {
-                let dts =
-                    f.decode as f64 + (self.offset * scale).round() + track.decode_bias as f64;
-                let delta = dts - last as f64;
-                discontinuity |= delta < 0. || delta > 2. * f64::from(duration);
+            if let Some((last, duration, previous_scale)) = track.last_decode {
+                // Compare on a shared clock without rounding a frame boundary.
+                let dts = i128::from(f.decode)
+                    + i128::from((self.offset * scale).round() as i64)
+                    + i128::from(track.decode_bias);
+                let delta =
+                    dts * i128::from(previous_scale) - i128::from(last) * i128::from(f.scale);
+                discontinuity |=
+                    delta < 0 || delta > 2 * i128::from(duration) * i128::from(f.scale);
             }
         }
         if discontinuity && self.start.is_none() {
@@ -47,8 +51,8 @@ impl Timeline {
         Some(discontinuity)
     }
 
-    pub fn advance(&mut self, f: &Fragment, scale: u32) {
-        self.end = self.end.max(f.end as f64 / f64::from(scale));
+    pub fn advance(&mut self, f: &Fragment) {
+        self.end = self.end.max(f.end_seconds());
     }
 }
 
