@@ -772,7 +772,8 @@ def exercise_cenc(cast, origin):
     """Check encrypted delivery and a rejected synthetic request, without a CDM."""
     from urllib.request import Request
     launch(cast, IDS["default"])
-    channel = send(cast, "urn:x-cast:test.fragments", {"type": "start"})
+    direct = bool(getattr(origin, "eme_profiles", None))
+    channel = send(cast, "urn:x-cast:test.fragments", {"type": "start", "direct": direct})
     try:
         wait_for("initialization data", lambda: bool(channel.received))
         assert "encrypted" in channel.received, "missing or incorrect encrypted events"
@@ -792,6 +793,13 @@ def exercise_cenc(cast, origin):
                 raise AssertionError(f"encrypted {kind} changed in transit")
             seen.add(kind)
         assert seen == {"video", "audio"}
+        if direct:
+            assert stream["eme"] == origin.attachment and "drm" not in stream
+            media_request(cast, "STOP")
+            expect_error(stream["url"], 404)
+            print("PASS encrypted DASH bound to the acknowledged MediaKeys attachment")
+            return
+        assert "eme" not in stream
         drm = stream.get("drm")
         assert drm and drm["system"] == "com.widevine.alpha", "missing MSE license configuration"
         assert drm["licenseUrl"].startswith("http://127.0.0.1:")

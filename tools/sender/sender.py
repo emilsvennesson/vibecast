@@ -17,7 +17,7 @@ IDS = {"viaplay": "6313CF39", "default": "CC1AD845"}
 
 
 MSE_SCENARIOS = (
-    "mse", "mse-cenc", "mse-switch", "mse-hevc", "mse-av1", "mse-vp9", "mse-webm",
+    "mse", "mse-cenc", "mse-eme", "mse-switch", "mse-hevc", "mse-av1", "mse-vp9", "mse-webm",
     "mse-audio", "mse-rate", "mse-mux", "mse-worker", "mse-window", "mse-seek",
 )
 

@@ -121,6 +121,13 @@ startup, concurrent session requests before playback, license rejection
 after HTTP success, renewal, key status rotation, persistent load, cancellation,
 attachment rollback and release over the player WebSocket. The simulated player never decrypts media.
 
+A generated DASH stream with an acknowledged MediaKeys attachment carries
+`stream.eme` with `documentId`, `elementId` and `keysId`. The runtime supplies
+the document ID from the player connection. A player must match all three
+before playback. Direct control takes precedence over CAF license defaults
+on this element. Run `test mse-eme` alongside `test mse-cenc` to check both
+paths with the same encrypted samples.
+
 ## Decision
 
 Implement the [W3C EME API](https://www.w3.org/TR/encrypted-media-2/) for

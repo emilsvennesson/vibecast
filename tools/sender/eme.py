@@ -32,6 +32,9 @@ def respond(ws, origin):
             assert not sessions
             origin.released = True
             return
+        if cmd["type"] == "load":
+            origin.stream = cmd["media"]["streams"][0]
+            continue
         if cmd["type"] != "eme":
             continue
         document = document or cmd["documentId"]
@@ -112,6 +115,7 @@ def respond(ws, origin):
             reply("certificate", False, certificate)
         elif op["name"] == "setMediaKeys":
             if op["keysId"] in (None, keys):
+                origin.attachment = {"documentId": document, "elementId": op["elementId"], "keysId": op["keysId"]}
                 reply("done")
             else:
                 reply("error", "NotSupportedError")

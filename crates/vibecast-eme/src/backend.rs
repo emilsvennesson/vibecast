@@ -3,6 +3,15 @@
 use crate::{Configuration, Profile};
 use serde::{Deserialize, Serialize};
 
+/// A media element with an acknowledged MediaKeys attachment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub document_id: String,
+    pub element_id: u32,
+    pub keys_id: u32,
+}
+
 /// A player can offer direct sessions independently of its license proxy.
 pub trait Backend: Send + Sync {
     fn profiles(&self) -> &[Profile];
@@ -13,6 +22,8 @@ pub trait Backend: Send + Sync {
 /// Receiving must be cancellation safe, including when a timer wins a race.
 #[async_trait::async_trait]
 pub trait Connection {
+    /// Local to this player's transport. Used to correlate media loads.
+    fn document_id(&self) -> &str;
     fn send(&self, request_id: u32, operation: Operation) -> bool;
     async fn next(&self) -> Option<Reply>;
 }

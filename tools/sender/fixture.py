@@ -353,7 +353,7 @@ def simulate(ws, origin):
 
 
 def respond(ws, origin):
-    if origin.page == "/eme":
+    if getattr(origin, "eme_profiles", None):
         import eme
         return eme.respond(ws, origin)
     root = origin.root
@@ -1727,7 +1727,7 @@ def exercise(cast, name, origin, player, cast_port, dynamic):
         return exercise_load(cast, origin, cast_port)
     if name in MSE_SCENARIOS:
         import mse
-        if name == "mse-cenc":
+        if name in ("mse-cenc", "mse-eme"):
             return mse.exercise_cenc(cast, origin)
         return mse.exercise(cast, origin, player, name == "mse-seek")
     if name == "blob":
@@ -1975,12 +1975,15 @@ def run(
             import eme
             origin.page = "/eme"
             origin.eme_profiles = [eme.PROFILE, eme.PERSISTENT]
-        elif name == "mse-cenc":
+        elif name in ("mse-cenc", "mse-eme"):
             if chrome or kodi or android:
                 raise SystemExit("mse-cenc requires the headless test player")
             import mse
             origin.page = "/mse-cenc"
             origin.fragments = mse.encrypted_clips()
+            if name == "mse-eme":
+                import eme
+                origin.eme_profiles = [eme.PROFILE]
         elif name in MSE_SCENARIOS:
             import mse
             origin.page = "/mse"

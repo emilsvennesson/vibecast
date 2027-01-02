@@ -516,7 +516,8 @@
   let presentationLicense;
   function loadPresentation(el, presentation, refill) {
     const data = {media,currentTime:el.currentTime,autoplay:refill == null || !el.paused};
-    enqueue({type:"load",presentation,refill,data:{data,...presentationLicense}});
+    const eme = globalThis.__emeAttachment?.(el);
+    enqueue({type:"load",presentation,refill,eme,data:{data,...(eme ? {} : presentationLicense)}});
   }
   const mediaSource = __installMediaSource(messaging.handles,fn => mediaTasks.push(fn),canDisplayType,caps.width,caps.height,hevcProfiles,
     el => activeElement === el ? state.currentTime ?? 0 : 0, (el,id,duration,refill) => {

@@ -32,6 +32,10 @@
   const sessions = installSessions({internal,request,fail,encode,cancel,fire});
   const parse = JSON.parse;
   globalThis.__emeActive = sessions.active;
+  globalThis.__emeAttachment = element => {
+    const keys = attachments.get(element);
+    if (keys) return [elements.get(element),handles.get(keys)];
+  };
   globalThis.__emePending = () => pending.size > 0;
   globalThis.__emeEvent = () => {
     const data = receive();

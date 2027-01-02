@@ -837,6 +837,7 @@ pub(crate) fn to_payload(media: &PlaybackMedia) -> PlaybackMediaPayload {
             .streams
             .iter()
             .map(|stream| PlaybackStreamPayload {
+                eme: None,
                 relay_url: None,
                 // Proxied streams are rewritten to `Url` before this point; an
                 // inline manifest that reached here unrewritten (no proxy base)

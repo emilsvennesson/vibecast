@@ -76,6 +76,10 @@ struct Document {
 
 #[async_trait::async_trait]
 impl Connection for Document {
+    fn document_id(&self) -> &str {
+        &self.id
+    }
+
     fn send(&self, request_id: u32, operation: Operation) -> bool {
         if !self.routes.lock().unwrap().contains_key(&self.id) {
             return false;

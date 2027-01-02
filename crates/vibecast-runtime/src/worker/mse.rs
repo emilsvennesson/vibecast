@@ -5,9 +5,18 @@ use rquickjs::{convert::List, Ctx, Function};
 use std::{rc::Rc, sync::Arc};
 use vibecast_sdk::{MediaBuffer, MediaResources};
 
-pub(super) struct Files(pub Arc<vibecast_mse::Presentation>);
+pub(super) struct Files(
+    pub Arc<vibecast_mse::Presentation>,
+    pub Option<vibecast_eme::backend::Attachment>,
+);
 
 impl MediaResources for Files {
+    fn eme_attachment(&self) -> Option<(&str, u32, u32)> {
+        self.1
+            .as_ref()
+            .map(|a| (a.document_id.as_str(), a.element_id, a.keys_id))
+    }
+
     fn entry(&self) -> &'static str {
         self.0.entry()
     }

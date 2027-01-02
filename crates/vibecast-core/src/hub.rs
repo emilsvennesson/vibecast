@@ -1811,6 +1811,16 @@ impl DeviceHub {
                 let id = RouteId::manifest(index);
                 let route = &proxy.manifest_routes[&id];
                 if let crate::proxy::ManifestSource::Files { prefix, files } = &route.source {
+                    stream.eme = files
+                        .0
+                        .eme_attachment()
+                        .map(|(document, element_id, keys_id)| {
+                            vibecast_player_api::eme::backend::Attachment {
+                                document_id: document.to_owned(),
+                                element_id,
+                                keys_id,
+                            }
+                        });
                     stream.url = format!("{base}/media/{prefix}{}", files.0.entry());
                     stream.headers.clear();
                     continue;

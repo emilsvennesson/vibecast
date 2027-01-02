@@ -5,6 +5,12 @@ const source = new MediaSource();
 let reply;
 context.addCustomMessageListener(namespace, async event => {
   reply = type => context.sendCustomMessage(namespace, event.senderId, {type});
+  if (event.data.direct) {
+    const access = await navigator.requestMediaKeySystemAccess("example.fixture",[{
+      initDataTypes:["cenc"],videoCapabilities:[{contentType:'video/mp4; codecs="avc1.4d401e"',encryptionScheme:"cenc"}],
+    }]);
+    await video.setMediaKeys(await access.createMediaKeys());
+  }
   const headers = [];
   video.onencrypted = event => {
     if (event instanceof MediaEncryptedEvent && event.isTrusted && event.target === video &&

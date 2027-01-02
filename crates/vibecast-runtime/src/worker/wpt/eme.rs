@@ -47,6 +47,10 @@ fn license_request(data: &str) -> Option<String> {
 
 #[async_trait::async_trait]
 impl Connection for Port {
+    fn document_id(&self) -> &str {
+        "wpt"
+    }
+
     fn send(&self, request_id: u32, op: Operation) -> bool {
         let mut event = None;
         let result = match op {

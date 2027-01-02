@@ -71,6 +71,10 @@ pub struct MediaBuffer {
 
 /// A load-local resource provider. Return only files owned by this presentation.
 pub trait MediaResources: Send + Sync {
+    /// Direct CDM attachment (player document, element, keys) for this presentation.
+    fn eme_attachment(&self) -> Option<(&str, u32, u32)> {
+        None
+    }
     /// Relative name of the initial manifest.
     fn entry(&self) -> &'static str;
     /// Sorted, disjoint retained ranges. An empty list means no playable media.

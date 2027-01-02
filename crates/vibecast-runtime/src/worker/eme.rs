@@ -12,6 +12,29 @@ pub(super) struct Port {
     response: Cell<Option<String>>,
 }
 
+impl Port {
+    pub(super) fn attachment(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<Option<vibecast_eme::backend::Attachment>> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let (element_id, keys_id) = serde_json::from_value::<(u32, u32)>(value.clone())
+            .map_err(|_| super::Error::Invalid)?;
+        let port = self
+            .connection
+            .get()
+            .filter(|_| !self.disconnected.get())
+            .ok_or(super::Error::Invalid)?;
+        Ok(Some(vibecast_eme::backend::Attachment {
+            document_id: port.document_id().to_owned(),
+            element_id,
+            keys_id,
+        }))
+    }
+}
+
 impl Host {
     pub(super) async fn next_event(&self) -> (String, Option<Vec<u8>>) {
         let Some(connection) = self

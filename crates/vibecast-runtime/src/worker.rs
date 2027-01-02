@@ -470,6 +470,7 @@ async fn prepare(
                                         vibecast_sdk::StreamSource::Files(
                                             vibecast_sdk::MediaFiles(Arc::new(mse::Files(
                                                 source.clone(),
+                                                host.eme.attachment(&action["eme"])?,
                                             ))),
                                         ),
                                     );
